@@ -1,0 +1,9 @@
+{
+  "description": "Seven USD accounts (2 with transactions, 5 manual) with monthly balance history — good for net worth and screenshots.",
+  "accounts": [
+    {"file": "checking.csv", "name": "Chase Checking", "type": "depository"},
+    {"file": "credit_card.csv", "name": "Sapphire Credit", "type": "credit"}
+  ],
+  "sql": ["net_worth.sql"],
+  "plugins": ["budget", "goals", "subscriptions", "cashflow", "emergency-fund", "net-worth"]
+}

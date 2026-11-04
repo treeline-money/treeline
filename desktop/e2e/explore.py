@@ -20,11 +20,15 @@ Usage:
     # Dump outerHTML of an element (or document.body if no selector)
     uv run python explore.py html 'aside.sidebar'
 
+    # Wait for an element (optionally containing text) before screenshotting
+    uv run python explore.py wait '.row-balance' --text 'R$'
+
     # Stop
     uv run python explore.py kill
 
-Sandbox TREELINE_DIR defaults to ~/.treeline-e2e-sandbox — seeded once with
-CSVs + community plugins (same SEED as test_smoke.py).
+Sandbox TREELINE_DIR defaults to ~/.treeline-e2e-sandbox. It's seeded on first
+launch and reused after that. Pass `launch --fresh --seed <name>` to wipe it and
+reseed from seeds/<name>.json (default, net-worth, multi-currency).
 """
 
 from __future__ import annotations
@@ -32,6 +36,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -39,12 +44,15 @@ import time
 from pathlib import Path
 
 from selenium import webdriver
+from selenium.common.exceptions import TimeoutException
 from selenium.webdriver.common.by import By
+from selenium.webdriver.support.ui import WebDriverWait
 
 from conftest import (
     DESKTOP_DIR,
     WEBDRIVER_PORT,
     WEBDRIVER_URL,
+    load_named_seed,
     seed_from_config,
     wait_for_webdriver,
 )
@@ -52,15 +60,7 @@ from conftest import (
 SANDBOX_DIR = Path(os.environ.get("TREELINE_EXPLORE_DIR", str(Path.home() / ".treeline-e2e-sandbox")))
 PID_FILE = SANDBOX_DIR / ".explore.pid"
 LOG_FILE = SANDBOX_DIR / ".explore.log"
-SEEDED_MARKER = SANDBOX_DIR / ".seeded"
-
-DEFAULT_SEED = {
-    "accounts": [
-        {"file": "checking.csv", "name": "Test Checking", "type": "depository"},
-        {"file": "credit_card.csv", "name": "Test Credit Card", "type": "credit"},
-    ],
-    "plugins": ["budget", "goals", "subscriptions", "cashflow", "emergency-fund"],
-}
+SEEDED_MARKER = SANDBOX_DIR / ".seeded"  # contains the seed name
 
 
 def webdriver_is_up() -> bool:
@@ -74,13 +74,44 @@ def webdriver_is_up() -> bool:
         return False
 
 
-def ensure_sandbox() -> None:
+def wipe_sandbox() -> None:
+    # Guard against a TREELINE_EXPLORE_DIR pointed at real data (e.g. ~/.treeline)
+    if SANDBOX_DIR.resolve() == (Path.home() / ".treeline").resolve() or "e2e" not in SANDBOX_DIR.name:
+        sys.exit(f"Refusing to wipe {SANDBOX_DIR}: directory name must contain 'e2e'.")
+    shutil.rmtree(SANDBOX_DIR, ignore_errors=True)
+
+
+def ensure_sandbox(seed_name: str | None, fresh: bool) -> None:
+    if fresh:
+        print(f"Wiping sandbox at {SANDBOX_DIR}...")
+        wipe_sandbox()
     SANDBOX_DIR.mkdir(parents=True, exist_ok=True)
     if SEEDED_MARKER.exists():
+        current = SEEDED_MARKER.read_text().strip() or "unknown (pre-named seeds)"
+        if seed_name and seed_name != current:
+            sys.exit(
+                f"Sandbox is seeded with '{current}', not '{seed_name}'. "
+                f"Use `launch --fresh --seed {seed_name}` to reseed."
+            )
+        print(f"Reusing sandbox (seed: {current})")
+    else:
+        name = seed_name or "default"
+        print(f"Seeding sandbox at {SANDBOX_DIR} with '{name}'...")
+        seed_from_config(str(SANDBOX_DIR), load_named_seed(name))
+        SEEDED_MARKER.write_text(name)
+    disable_demo_mode()
+
+
+def disable_demo_mode() -> None:
+    """Demo mode swaps in demo.duckdb, so checks would silently run against demo data."""
+    settings_path = SANDBOX_DIR / "settings.json"
+    if not settings_path.exists():
         return
-    print(f"Seeding sandbox at {SANDBOX_DIR} (one-time)...")
-    seed_from_config(str(SANDBOX_DIR), DEFAULT_SEED)
-    SEEDED_MARKER.touch()
+    settings = json.loads(settings_path.read_text())
+    if settings.get("app", {}).get("demoMode"):
+        settings["app"]["demoMode"] = False
+        settings_path.write_text(json.dumps(settings, indent=2))
+        print("Note: demo mode was on in the sandbox — turned it off.")
 
 
 def cmd_launch(args) -> None:
@@ -89,7 +120,7 @@ def cmd_launch(args) -> None:
         print("Run `explore.py kill` first if you want to restart.")
         return
 
-    ensure_sandbox()
+    ensure_sandbox(args.seed, args.fresh)
 
     env = {
         **os.environ,
@@ -143,6 +174,8 @@ def cmd_status(args) -> None:
     if pid_exists:
         print(f"PID file:  {PID_FILE.read_text().strip()}")
     print(f"Sandbox:   {SANDBOX_DIR}")
+    seed = SEEDED_MARKER.read_text().strip() if SEEDED_MARKER.exists() else "not seeded"
+    print(f"Seed:      {seed or 'unknown (pre-named seeds)'}")
     print(f"Logs:      {LOG_FILE}")
 
 
@@ -173,6 +206,29 @@ def cmd_click(args) -> None:
         elem = drv.find_element(By.CSS_SELECTOR, args.selector)
         elem.click()
         print(f"Clicked {args.selector}")
+    finally:
+        drv.quit()
+
+
+def cmd_wait(args) -> None:
+    drv = with_driver()
+    drv.implicitly_wait(0)
+    js = """
+        const [selector, text, gone] = arguments;
+        const matches = [...document.querySelectorAll(selector)]
+            .filter(e => !text || e.textContent.includes(text));
+        return gone ? matches.length === 0 : matches.length > 0;
+    """
+    try:
+        WebDriverWait(drv, args.timeout, poll_frequency=0.2).until(
+            lambda d: d.execute_script(js, args.selector, args.text, args.gone)
+        )
+        what = f"{args.selector}" + (f" containing {args.text!r}" if args.text else "")
+        print(f"{'Gone' if args.gone else 'Found'}: {what}")
+    except TimeoutException:
+        state = "still present" if args.gone else "not found"
+        print(f"Timed out after {args.timeout}s: {args.selector} {state}", file=sys.stderr)
+        sys.exit(1)
     finally:
         drv.quit()
 
@@ -208,7 +264,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Drive the Treeline desktop app via WebDriver.")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    sub.add_parser("launch", help="Start the app in the background (reuses sandbox)")
+    p_launch = sub.add_parser("launch", help="Start the app in the background (reuses sandbox)")
+    p_launch.add_argument("--seed", help="Seed name from seeds/<name>.json (default: 'default' on first seed)")
+    p_launch.add_argument("--fresh", action="store_true", help="Wipe the sandbox and reseed before launching")
     sub.add_parser("kill", help="Stop the running app")
     sub.add_parser("status", help="Show app + sandbox status")
 
@@ -217,6 +275,12 @@ def main() -> None:
 
     p_click = sub.add_parser("click", help="Click an element by CSS selector")
     p_click.add_argument("selector")
+
+    p_wait = sub.add_parser("wait", help="Wait until an element (optionally containing text) appears")
+    p_wait.add_argument("selector")
+    p_wait.add_argument("--text", help="Only match elements whose text includes this")
+    p_wait.add_argument("--gone", action="store_true", help="Wait for the element to disappear instead")
+    p_wait.add_argument("--timeout", type=float, default=10)
 
     p_eval = sub.add_parser("eval", help="Run JS in the webview (use `return` to get a value)")
     p_eval.add_argument("js")
@@ -232,6 +296,7 @@ def main() -> None:
         "status": cmd_status,
         "screenshot": cmd_screenshot,
         "click": cmd_click,
+        "wait": cmd_wait,
         "eval": cmd_eval,
         "html": cmd_html,
     }

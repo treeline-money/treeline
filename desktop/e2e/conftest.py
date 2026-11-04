@@ -30,6 +30,7 @@ PLUGIN_DIRS = {
     "subscriptions": PLUGINS_PARENT_DIR / "plugin-subscriptions",
     "cashflow": PLUGINS_PARENT_DIR / "plugin-cashflow",
     "emergency-fund": PLUGINS_PARENT_DIR / "plugin-emergency-fund",
+    "net-worth": PLUGINS_PARENT_DIR / "plugin-net-worth",
 }
 
 # Find the tl CLI binary
@@ -37,6 +38,15 @@ TL_BINARY = os.environ.get(
     "TL_BINARY",
     str(DESKTOP_DIR.parent / "target" / "debug" / "tl"),
 )
+
+
+def load_named_seed(name: str) -> dict:
+    """Load a named seed config from seeds/<name>.json."""
+    path = SEEDS_DIR / f"{name}.json"
+    if not path.exists():
+        available = sorted(p.stem for p in SEEDS_DIR.glob("*.json"))
+        raise ValueError(f"Unknown seed '{name}'. Available: {', '.join(available)}")
+    return json.loads(path.read_text())
 
 
 def wait_for_webdriver(timeout=60):
@@ -56,6 +66,11 @@ def wait_for_webdriver(timeout=60):
 
 def run_tl(treeline_dir: str, *args):
     """Run a tl CLI command against the given treeline directory."""
+    if not Path(TL_BINARY).exists():
+        raise RuntimeError(
+            f"tl binary not found at {TL_BINARY}. Build it with `cargo build -p treeline-cli` "
+            f"from the repo root, or set TL_BINARY."
+        )
     env = {
         **os.environ,
         "TREELINE_DIR": treeline_dir,
@@ -110,9 +125,7 @@ def seed_from_config(treeline_dir: str, seed: dict):
 
     # 2. Run SQL seeds
     for sql_file in seed.get("sql", []):
-        sql_path = SEEDS_DIR / sql_file
-        sql = sql_path.read_text()
-        run_tl(treeline_dir, "query", "--allow-writes", sql)
+        run_tl(treeline_dir, "query", "--allow-writes", "--file", str(SEEDS_DIR / sql_file))
         print(f"  Ran {sql_file}")
 
     # 3. Install plugins from sibling checkouts (no GitHub downloads)

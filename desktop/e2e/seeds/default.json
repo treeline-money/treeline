@@ -1,0 +1,8 @@
+{
+  "description": "Two CSV-imported USD accounts (checking + credit card) and the first-party plugins. Same data as test_smoke.py.",
+  "accounts": [
+    {"file": "checking.csv", "name": "Test Checking", "type": "depository"},
+    {"file": "credit_card.csv", "name": "Test Credit Card", "type": "credit"}
+  ],
+  "plugins": ["budget", "goals", "subscriptions", "cashflow", "emergency-fund", "net-worth"]
+}

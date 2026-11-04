@@ -1,0 +1,9 @@
+{
+  "description": "The net-worth data plus a BRL account (Nubank Conta) and a EUR account (N26 Girokonto).",
+  "accounts": [
+    {"file": "checking.csv", "name": "Chase Checking", "type": "depository"},
+    {"file": "credit_card.csv", "name": "Sapphire Credit", "type": "credit"}
+  ],
+  "sql": ["net_worth.sql", "multi_currency.sql"],
+  "plugins": ["budget", "goals", "subscriptions", "cashflow", "emergency-fund", "net-worth"]
+}
