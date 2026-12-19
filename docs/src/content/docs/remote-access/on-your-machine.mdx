@@ -11,7 +11,7 @@ The lightest way to reach Treeline from other devices and AI agents is to serve 
 tl serve
 ```
 
-On first run this creates a master token at `~/.treeline/hub-token` and prints it. The token is only used to authorize new devices and agents at the `/authorize` page — you don't paste it anywhere else. (Set `TL_HUB_TOKEN` if you'd rather pin a specific value.)
+On first run this creates a master token at `~/.treeline/hub-token` and prints it. Later runs only say where it's stored, so it doesn't end up in logs: `cat ~/.treeline/hub-token` shows it again. The token is only used to authorize new devices and agents at the `/authorize` page — you don't paste it anywhere else. (Set `TL_HUB_TOKEN` if you'd rather pin a specific value.)
 
 By default `tl serve` binds to `127.0.0.1:4242`, reachable only from this machine. To reach it from other devices on your network, bind to all interfaces:
 

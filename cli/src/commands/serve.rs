@@ -30,7 +30,7 @@ use tokio::sync::RwLock;
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 
-use treeline_core::services::hub::HubService;
+use treeline_core::services::hub::{HubService, TokenSource};
 use treeline_core::services::oauth::{
     ExchangeError, OAuthStore, RefreshError, ValidateError, ValidatedToken,
 };
@@ -271,7 +271,7 @@ pub fn run(host: &str, port: u16) -> Result<()> {
     let treeline_dir = get_treeline_dir();
     std::fs::create_dir_all(&treeline_dir)?;
 
-    let master_token = HubService::load_or_create_token(&treeline_dir)?;
+    let (master_token, token_source) = HubService::load_or_create_token_with_source(&treeline_dir)?;
     // Demo mode serves `demo.duckdb`, and the hub has to agree with the rest
     // of the CLI about that: the MCP tools resolve their database through
     // `get_context()`, which is demo-aware, but the has_database() gate in
@@ -288,7 +288,22 @@ pub fn run(host: &str, port: u16) -> Result<()> {
     let state = Arc::new(AppState::new(treeline_dir, hub_service, oauth_store));
 
     eprintln!("Treeline hub starting on http://{}", addr);
-    eprintln!("Master hub token: {}", master_token);
+    // Print the token's value only on the run that generated it. Hub logs are
+    // often retained (Fly, Docker, journald), so repeating it on every boot
+    // leaks it to anyone who can read them.
+    match &token_source {
+        TokenSource::Env => eprintln!("Master hub token: from TL_HUB_TOKEN"),
+        TokenSource::File(path) => {
+            eprintln!("Master hub token: stored in {}", path.display())
+        }
+        TokenSource::Generated(path) => {
+            eprintln!("Master hub token: {}", master_token);
+            eprintln!(
+                "(generated now and saved to {}; it won't be printed again)",
+                path.display()
+            );
+        }
+    }
     eprintln!("(only used at the /authorize page when linking a new device or app)");
     if !has_db {
         eprintln!();

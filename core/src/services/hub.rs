@@ -65,6 +65,17 @@ const DEVICE_LOCAL_DENYLIST: &[&str] = &[
     "logs.duckdb",
 ];
 
+/// Where the master hub token came from at startup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenSource {
+    /// `TL_HUB_TOKEN` — the operator chose it, so it is never printed.
+    Env,
+    /// An existing token file from a previous run.
+    File(PathBuf),
+    /// Generated just now (first run); printed once so the operator can copy it.
+    Generated(PathBuf),
+}
+
 /// Hub service for managing database sync
 pub struct HubService {
     treeline_dir: PathBuf,
@@ -681,6 +692,13 @@ impl HubService {
     /// 2. The token file at `treeline_dir/hub-token`.
     /// 3. A freshly generated token (also persisted).
     pub fn load_or_create_token(treeline_dir: &Path) -> Result<String> {
+        Self::load_or_create_token_with_source(treeline_dir).map(|(token, _)| token)
+    }
+
+    /// Same as [`load_or_create_token`](Self::load_or_create_token), but also
+    /// reports where the token came from, so `tl serve` can avoid printing a
+    /// token the operator already knows into (often retained) logs.
+    pub fn load_or_create_token_with_source(treeline_dir: &Path) -> Result<(String, TokenSource)> {
         let token_path = Self::token_path(treeline_dir);
 
         if let Ok(env_token) = std::env::var("TL_HUB_TOKEN") {
@@ -688,7 +706,7 @@ impl HubService {
             if !env_token.is_empty() {
                 Self::write_token_file(&token_path, &env_token)
                     .context("Failed to persist TL_HUB_TOKEN to hub token file")?;
-                return Ok(env_token);
+                return Ok((env_token, TokenSource::Env));
             }
         }
 
@@ -705,14 +723,14 @@ impl HubService {
                     use std::os::unix::fs::PermissionsExt;
                     let _ = fs::set_permissions(&token_path, fs::Permissions::from_mode(0o600));
                 }
-                return Ok(token);
+                return Ok((token, TokenSource::File(token_path)));
             }
         }
 
         // Generate a new token
         let token = Self::generate_token();
         Self::write_token_file(&token_path, &token)?;
-        Ok(token)
+        Ok((token, TokenSource::Generated(token_path)))
     }
 
     /// Generate a random auth token

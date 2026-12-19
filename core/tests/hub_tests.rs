@@ -9,7 +9,7 @@ use tempfile::TempDir;
 
 use treeline_core::adapters::duckdb::DuckDbRepository;
 use treeline_core::config::HubConfig;
-use treeline_core::services::hub::{HubService, SyncBundle};
+use treeline_core::services::hub::{HubService, SyncBundle, TokenSource};
 
 // ============================================================================
 // Test Helpers
@@ -76,6 +76,29 @@ fn test_token_file_stays_owner_only_on_overwrite() {
     let path = temp_dir.path().join("hub-token");
     assert_eq!(token_mode(&path), 0o600, "overwrite must keep owner-only");
     assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), "abcd1234");
+}
+
+#[test]
+fn test_token_source_generated_then_file_then_env() {
+    // `tl serve` prints the token only when it was just generated; this pins
+    // the source reporting that decision relies on.
+    let _g = ENV_GUARD.lock().unwrap();
+    let temp_dir = TempDir::new().unwrap();
+    let path = temp_dir.path().join("hub-token");
+    std::env::remove_var("TL_HUB_TOKEN");
+
+    let (t1, s1) = HubService::load_or_create_token_with_source(temp_dir.path()).unwrap();
+    assert_eq!(s1, TokenSource::Generated(path.clone()));
+
+    let (t2, s2) = HubService::load_or_create_token_with_source(temp_dir.path()).unwrap();
+    assert_eq!(s2, TokenSource::File(path.clone()));
+    assert_eq!(t1, t2);
+
+    std::env::set_var("TL_HUB_TOKEN", "from-env-token");
+    let (t3, s3) = HubService::load_or_create_token_with_source(temp_dir.path()).unwrap();
+    std::env::remove_var("TL_HUB_TOKEN");
+    assert_eq!(s3, TokenSource::Env);
+    assert_eq!(t3, "from-env-token");
 }
 
 #[test]
