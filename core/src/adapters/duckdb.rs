@@ -16,6 +16,16 @@ use uuid::Uuid;
 use crate::domain::{Account, AutoTagRule, BalanceSnapshot, Transaction};
 use crate::services::MigrationService;
 
+/// Number of database connections this process has opened. Each one is a
+/// fresh DuckDB instance (plus attach/decrypt for encrypted files), so tests
+/// use this to keep hot paths like sync from regressing to one per row.
+static CONNECTIONS_OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// See [`CONNECTIONS_OPENED`].
+pub fn connections_opened() -> u64 {
+    CONNECTIONS_OPENED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Optional cap on how much memory each DuckDB database instance may use,
 /// e.g. `TL_DUCKDB_MEMORY_LIMIT=96MB`. Unset means DuckDB's default (80% of
 /// physical RAM), which is right for desktops but lets a hub on a small VM
@@ -60,6 +70,12 @@ pub fn ensure_encryption_support(conn: &Connection) -> Result<()> {
     // it requires network access. If it fails entirely, encryption will still work
     // on systems where the crypto module is already available (e.g., macOS with
     // cached extensions).
+    // LOAD first: on every open after the first-ever one the extension is
+    // already installed, and skipping INSTALL saves a statement per
+    // connection (sync opens many). Fall back to INSTALL + LOAD otherwise.
+    if conn.execute_batch("LOAD httpfs").is_ok() {
+        return Ok(());
+    }
     let _ = conn.execute_batch("INSTALL httpfs");
     conn.execute_batch("LOAD httpfs").context(
         "Failed to load httpfs extension for encryption support. \
@@ -279,6 +295,7 @@ impl DuckDbRepository {
         encryption_key: Option<&str>,
         read_only: bool,
     ) -> Result<Connection> {
+        CONNECTIONS_OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // IMPORTANT: Disable extension autoloading to avoid macOS code signing issues
         // (cached extensions in ~/.duckdb/extensions may have different Team IDs)
         let conn = if let Some(key) = encryption_key {
@@ -481,88 +498,108 @@ impl DuckDbRepository {
     }
 
     pub fn upsert_account(&self, account: &Account) -> Result<()> {
+        self.with_connection_write(|conn| Self::upsert_account_on(conn, account))
+    }
+
+    /// Upsert many accounts over one connection and one checkpoint.
+    ///
+    /// Sync used to call `upsert_account` per account, and every call opens
+    /// a fresh DuckDB instance (re-attaching and re-decrypting an encrypted
+    /// file) and checkpoints. On a small hub VM that cost seconds per account.
+    /// Statements still auto-commit one by one, exactly as before.
+    pub fn bulk_upsert_accounts(&self, accounts: &[Account]) -> Result<()> {
+        if accounts.is_empty() {
+            return Ok(());
+        }
         self.with_connection_write(|conn| {
-            // Write empty JSON for external_ids - kept for backwards compat with DB schema
-            let external_ids = "{}";
-            let sf_extra = account.sf_extra.as_ref().map(|v| v.to_string());
-
-            // Use COALESCE to preserve user-edited values like Python CLI does
-            // Note: balance is stored in balance_snapshots, not in accounts table (matching Python schema)
-            // Classification is preserved on sync - we only set it if the user hasn't already set one
-            conn.execute(
-                "INSERT INTO sys_accounts (account_id, name, nickname, account_type, classification, currency,
-                                           external_ids, institution_name, institution_url, institution_domain,
-                                           created_at, updated_at, is_manual,
-                                           sf_id, sf_name, sf_currency, sf_balance, sf_available_balance,
-                                           sf_balance_date, sf_org_name, sf_org_url, sf_org_domain, sf_extra,
-                                           lf_id, lf_name, lf_institution_name, lf_institution_logo,
-                                           lf_provider, lf_currency, lf_status)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT (account_id) DO UPDATE SET
-                    name = EXCLUDED.name,
-                    nickname = COALESCE(sys_accounts.nickname, EXCLUDED.nickname),
-                    account_type = COALESCE(sys_accounts.account_type, EXCLUDED.account_type),
-                    classification = COALESCE(sys_accounts.classification, EXCLUDED.classification),
-                    currency = EXCLUDED.currency,
-                    external_ids = EXCLUDED.external_ids,
-                    institution_name = COALESCE(EXCLUDED.institution_name, sys_accounts.institution_name),
-                    institution_url = COALESCE(EXCLUDED.institution_url, sys_accounts.institution_url),
-                    institution_domain = COALESCE(EXCLUDED.institution_domain, sys_accounts.institution_domain),
-                    updated_at = EXCLUDED.updated_at,
-                    is_manual = COALESCE(sys_accounts.is_manual, EXCLUDED.is_manual),
-                    sf_id = COALESCE(EXCLUDED.sf_id, sys_accounts.sf_id),
-                    sf_name = COALESCE(EXCLUDED.sf_name, sys_accounts.sf_name),
-                    sf_currency = COALESCE(EXCLUDED.sf_currency, sys_accounts.sf_currency),
-                    sf_balance = COALESCE(EXCLUDED.sf_balance, sys_accounts.sf_balance),
-                    sf_available_balance = COALESCE(EXCLUDED.sf_available_balance, sys_accounts.sf_available_balance),
-                    sf_balance_date = COALESCE(EXCLUDED.sf_balance_date, sys_accounts.sf_balance_date),
-                    sf_org_name = COALESCE(EXCLUDED.sf_org_name, sys_accounts.sf_org_name),
-                    sf_org_url = COALESCE(EXCLUDED.sf_org_url, sys_accounts.sf_org_url),
-                    sf_org_domain = COALESCE(EXCLUDED.sf_org_domain, sys_accounts.sf_org_domain),
-                    sf_extra = COALESCE(EXCLUDED.sf_extra, sys_accounts.sf_extra),
-                    lf_id = COALESCE(EXCLUDED.lf_id, sys_accounts.lf_id),
-                    lf_name = COALESCE(EXCLUDED.lf_name, sys_accounts.lf_name),
-                    lf_institution_name = COALESCE(EXCLUDED.lf_institution_name, sys_accounts.lf_institution_name),
-                    lf_institution_logo = COALESCE(EXCLUDED.lf_institution_logo, sys_accounts.lf_institution_logo),
-                    lf_provider = COALESCE(EXCLUDED.lf_provider, sys_accounts.lf_provider),
-                    lf_currency = COALESCE(EXCLUDED.lf_currency, sys_accounts.lf_currency),
-                    lf_status = COALESCE(EXCLUDED.lf_status, sys_accounts.lf_status)",
-                params![
-                    account.id.to_string(),
-                    account.name,
-                    account.nickname,
-                    account.account_type.as_ref().map(|t| t.to_string()),
-                    account.classification.as_ref().map(|c| c.to_string()),
-                    account.currency,
-                    external_ids,
-                    account.institution_name,
-                    account.institution_url,
-                    account.institution_domain,
-                    account.created_at.to_rfc3339(),
-                    account.updated_at.to_rfc3339(),
-                    account.is_manual,
-                    account.sf_id,
-                    account.sf_name,
-                    account.sf_currency,
-                    account.sf_balance,
-                    account.sf_available_balance,
-                    account.sf_balance_date,
-                    account.sf_org_name,
-                    account.sf_org_url,
-                    account.sf_org_domain,
-                    sf_extra,
-                    account.lf_id,
-                    account.lf_name,
-                    account.lf_institution_name,
-                    account.lf_institution_logo,
-                    account.lf_provider,
-                    account.lf_currency,
-                    account.lf_status,
-                ],
-            )?;
-
+            for account in accounts {
+                Self::upsert_account_on(conn, account)?;
+            }
             Ok(())
         })
+    }
+
+    fn upsert_account_on(conn: &Connection, account: &Account) -> Result<()> {
+        // Write empty JSON for external_ids - kept for backwards compat with DB schema
+        let external_ids = "{}";
+        let sf_extra = account.sf_extra.as_ref().map(|v| v.to_string());
+
+        // Use COALESCE to preserve user-edited values like Python CLI does
+        // Note: balance is stored in balance_snapshots, not in accounts table (matching Python schema)
+        // Classification is preserved on sync - we only set it if the user hasn't already set one
+        conn.execute(
+            "INSERT INTO sys_accounts (account_id, name, nickname, account_type, classification, currency,
+                                       external_ids, institution_name, institution_url, institution_domain,
+                                       created_at, updated_at, is_manual,
+                                       sf_id, sf_name, sf_currency, sf_balance, sf_available_balance,
+                                       sf_balance_date, sf_org_name, sf_org_url, sf_org_domain, sf_extra,
+                                       lf_id, lf_name, lf_institution_name, lf_institution_logo,
+                                       lf_provider, lf_currency, lf_status)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (account_id) DO UPDATE SET
+                name = EXCLUDED.name,
+                nickname = COALESCE(sys_accounts.nickname, EXCLUDED.nickname),
+                account_type = COALESCE(sys_accounts.account_type, EXCLUDED.account_type),
+                classification = COALESCE(sys_accounts.classification, EXCLUDED.classification),
+                currency = EXCLUDED.currency,
+                external_ids = EXCLUDED.external_ids,
+                institution_name = COALESCE(EXCLUDED.institution_name, sys_accounts.institution_name),
+                institution_url = COALESCE(EXCLUDED.institution_url, sys_accounts.institution_url),
+                institution_domain = COALESCE(EXCLUDED.institution_domain, sys_accounts.institution_domain),
+                updated_at = EXCLUDED.updated_at,
+                is_manual = COALESCE(sys_accounts.is_manual, EXCLUDED.is_manual),
+                sf_id = COALESCE(EXCLUDED.sf_id, sys_accounts.sf_id),
+                sf_name = COALESCE(EXCLUDED.sf_name, sys_accounts.sf_name),
+                sf_currency = COALESCE(EXCLUDED.sf_currency, sys_accounts.sf_currency),
+                sf_balance = COALESCE(EXCLUDED.sf_balance, sys_accounts.sf_balance),
+                sf_available_balance = COALESCE(EXCLUDED.sf_available_balance, sys_accounts.sf_available_balance),
+                sf_balance_date = COALESCE(EXCLUDED.sf_balance_date, sys_accounts.sf_balance_date),
+                sf_org_name = COALESCE(EXCLUDED.sf_org_name, sys_accounts.sf_org_name),
+                sf_org_url = COALESCE(EXCLUDED.sf_org_url, sys_accounts.sf_org_url),
+                sf_org_domain = COALESCE(EXCLUDED.sf_org_domain, sys_accounts.sf_org_domain),
+                sf_extra = COALESCE(EXCLUDED.sf_extra, sys_accounts.sf_extra),
+                lf_id = COALESCE(EXCLUDED.lf_id, sys_accounts.lf_id),
+                lf_name = COALESCE(EXCLUDED.lf_name, sys_accounts.lf_name),
+                lf_institution_name = COALESCE(EXCLUDED.lf_institution_name, sys_accounts.lf_institution_name),
+                lf_institution_logo = COALESCE(EXCLUDED.lf_institution_logo, sys_accounts.lf_institution_logo),
+                lf_provider = COALESCE(EXCLUDED.lf_provider, sys_accounts.lf_provider),
+                lf_currency = COALESCE(EXCLUDED.lf_currency, sys_accounts.lf_currency),
+                lf_status = COALESCE(EXCLUDED.lf_status, sys_accounts.lf_status)",
+            params![
+                account.id.to_string(),
+                account.name,
+                account.nickname,
+                account.account_type.as_ref().map(|t| t.to_string()),
+                account.classification.as_ref().map(|c| c.to_string()),
+                account.currency,
+                external_ids,
+                account.institution_name,
+                account.institution_url,
+                account.institution_domain,
+                account.created_at.to_rfc3339(),
+                account.updated_at.to_rfc3339(),
+                account.is_manual,
+                account.sf_id,
+                account.sf_name,
+                account.sf_currency,
+                account.sf_balance,
+                account.sf_available_balance,
+                account.sf_balance_date,
+                account.sf_org_name,
+                account.sf_org_url,
+                account.sf_org_domain,
+                sf_extra,
+                account.lf_id,
+                account.lf_name,
+                account.lf_institution_name,
+                account.lf_institution_logo,
+                account.lf_provider,
+                account.lf_currency,
+                account.lf_status,
+            ],
+        )?;
+
+        Ok(())
     }
 
     /// Delete an account and all associated data (transactions, balance snapshots)
@@ -2065,6 +2102,24 @@ impl DuckDbRepository {
 
         // Lock is released when _lock drops
         Ok(())
+    }
+
+    /// Share of the database file's blocks that are free (0.0..=1.0), i.e.
+    /// how much a compaction would reclaim.
+    pub fn free_block_ratio(&self) -> Result<f64> {
+        self.with_connection(|conn| {
+            let (free, total): (i64, i64) = conn.query_row(
+                "SELECT free_blocks, total_blocks FROM pragma_database_size()
+                 WHERE database_name = current_database()",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            Ok(if total > 0 {
+                free as f64 / total as f64
+            } else {
+                0.0
+            })
+        })
     }
 
     pub fn get_db_size(&self) -> Result<u64> {

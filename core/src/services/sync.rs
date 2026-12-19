@@ -16,6 +16,10 @@ use crate::adapters::simplefin::SimpleFINProvider;
 use crate::ports::{DataAggregationProvider, IntegrationProvider};
 use crate::services::{CompactService, TagService};
 
+/// Auto-compact after sync only once at least this share of the database
+/// file's blocks are free. `tl compact` still compacts unconditionally.
+const AUTO_COMPACT_MIN_FREE_RATIO: f64 = 0.2;
+
 /// Sync service for account and transaction synchronization
 pub struct SyncService {
     repository: Arc<DuckDbRepository>,
@@ -113,11 +117,20 @@ impl SyncService {
             results.push(result);
         }
 
-        // Best-effort auto-compact after a real sync. Failures here shouldn't
-        // bubble up and fail the sync itself.
+        // Best-effort auto-compact after a real sync, but only when there is
+        // space worth reclaiming: compaction rewrites the whole database file,
+        // which on a small hub VM is a large share of a sync's time and memory.
+        // Failures here shouldn't bubble up and fail the sync itself.
         if !dry_run {
-            if let Err(e) = CompactService::new(self.repository.clone()).compact() {
-                eprintln!("Warning: auto-compact after sync failed: {}", e);
+            let worth_it = self
+                .repository
+                .free_block_ratio()
+                .map(|ratio| ratio >= AUTO_COMPACT_MIN_FREE_RATIO)
+                .unwrap_or(true);
+            if worth_it {
+                if let Err(e) = CompactService::new(self.repository.clone()).compact() {
+                    eprintln!("Warning: auto-compact after sync failed: {}", e);
+                }
             }
         }
 
@@ -261,8 +274,11 @@ impl SyncService {
             Vec::new()
         };
 
-        // Process accounts
+        // Process accounts. Upserts are collected and written over a single
+        // connection below: one connection per account was the main cost of a
+        // sync on encrypted databases and small hub VMs.
         let mut accounts_synced = 0i64;
+        let mut accounts_to_upsert = Vec::new();
         for mut account in accounts_result.accounts {
             // Get external ID from provider-specific column
             let ext_id = match name {
@@ -290,21 +306,20 @@ impl SyncService {
             if let Some(&existing_id) = external_to_internal.get(&ext_id) {
                 // Existing account - update ID
                 account.id = existing_id;
-                if !dry_run {
-                    self.repository.upsert_account(&account)?;
-                }
             } else {
                 // New account
                 external_to_internal.insert(ext_id, account.id);
                 accounts_synced += 1;
-                if !dry_run {
-                    self.repository.upsert_account(&account)?;
-                }
             }
+            accounts_to_upsert.push(account);
+        }
+        if !dry_run {
+            self.repository.bulk_upsert_accounts(&accounts_to_upsert)?;
         }
 
         // Save balance snapshots (skip disabled accounts)
         if !dry_run {
+            let mut snapshots_to_insert = Vec::new();
             for snapshot in accounts_result.balance_snapshots {
                 if let Some(ext_id) = orig_to_ext.get(&snapshot.account_id) {
                     // Skip disabled accounts
@@ -322,8 +337,21 @@ impl SyncService {
                     if let Some(&internal_id) = external_to_internal.get(ext_id) {
                         let mut updated = snapshot;
                         updated.account_id = internal_id;
-                        let _ = self.repository.add_balance_snapshot(&updated);
+                        snapshots_to_insert.push(updated);
                     }
+                }
+            }
+            // One connection for all snapshots. Snapshot failures have always
+            // been non-fatal and independent of each other, so if the batch
+            // fails, retry one by one and let the others land (rows that
+            // already landed are rejected by the primary key, so no duplicates).
+            if self
+                .repository
+                .bulk_insert_balance_snapshots(&snapshots_to_insert)
+                .is_err()
+            {
+                for snapshot in &snapshots_to_insert {
+                    let _ = self.repository.add_balance_snapshot(snapshot);
                 }
             }
         }
