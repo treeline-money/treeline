@@ -4,6 +4,13 @@ import starlight from '@astrojs/starlight';
 
 // https://astro.build/config
 export default defineConfig({
+	// Pages that moved or were removed. Old URLs live on in search results,
+	// AI assistants' answers and bookmarks, so keep them resolving.
+	redirects: {
+		'/integrations/mcp': '/ai-agents/mcp-server/',
+		'/integrations/openclaw': '/ai-agents/openclaw/',
+		'/ai-agents/user-skills': '/ai-agents/query-cookbook/',
+	},
 	integrations: [
 		starlight({
 			title: 'treeline',
