@@ -19,6 +19,10 @@ Whatever you run it on — a provider, a VPS, or your homelab — a Hub needs fi
 Step 3 is the one people miss. Without a persistent volume, your database lives in the container's ephemeral filesystem and is **wiped on every restart or redeploy**.
 :::
 
+:::tip[Small machines]
+On a VM with 512 MB of RAM or less, set `TL_DUCKDB_MEMORY_LIMIT=96MB` (any size DuckDB accepts, like `128MB`). Without it, DuckDB may use up to 80% of the machine's memory, and a sync on a 256 MB VM can be killed for running out of memory.
+:::
+
 These map directly onto **Render**, **Railway**, a **Docker-capable VPS**, or any container platform — deploy the image, attach a disk at `/root/.treeline`, set the env var, expose 4242, and use the platform's HTTPS domain.
 
 ## Example: Fly.io

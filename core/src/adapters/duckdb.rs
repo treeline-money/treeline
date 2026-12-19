@@ -16,6 +16,31 @@ use uuid::Uuid;
 use crate::domain::{Account, AutoTagRule, BalanceSnapshot, Transaction};
 use crate::services::MigrationService;
 
+/// Optional cap on how much memory each DuckDB database instance may use,
+/// e.g. `TL_DUCKDB_MEMORY_LIMIT=96MB`. Unset means DuckDB's default (80% of
+/// physical RAM), which is right for desktops but lets a hub on a small VM
+/// (256 MB) get OOM-killed mid-sync. With a cap, DuckDB evicts buffers or
+/// spills to disk instead of growing past it.
+pub const MEMORY_LIMIT_ENV: &str = "TL_DUCKDB_MEMORY_LIMIT";
+
+/// DuckDB config shared by every connection this repository opens.
+///
+/// IMPORTANT: extension autoloading stays disabled to avoid macOS code
+/// signing issues (cached extensions in ~/.duckdb/extensions may have
+/// different Team IDs).
+fn base_config() -> Result<duckdb::Config> {
+    let mut config = duckdb::Config::default().enable_autoload_extension(false)?;
+    if let Ok(limit) = std::env::var(MEMORY_LIMIT_ENV) {
+        let limit = limit.trim();
+        if !limit.is_empty() {
+            config = config.max_memory(limit).with_context(|| {
+                format!("Invalid {MEMORY_LIMIT_ENV} value '{limit}' (expected a size like 96MB)")
+            })?;
+        }
+    }
+    Ok(config)
+}
+
 /// Ensure the DuckDB connection has full encryption support (not just read-only).
 ///
 /// DuckDB 1.4.2+ disabled mbedtls for write encryption (CVE-2025-64429) and requires
@@ -258,7 +283,7 @@ impl DuckDbRepository {
         // (cached extensions in ~/.duckdb/extensions may have different Team IDs)
         let conn = if let Some(key) = encryption_key {
             // Encrypted database: open in-memory first, then ATTACH encrypted file
-            let config = duckdb::Config::default().enable_autoload_extension(false)?;
+            let config = base_config()?;
             let conn = Connection::open_in_memory_with_flags(config)?;
             // Ensure OpenSSL crypto module is available for encrypted database access
             ensure_encryption_support(&conn)?;
@@ -274,7 +299,7 @@ impl DuckDbRepository {
             conn.execute("USE main_db", [])?;
             conn
         } else {
-            let mut config = duckdb::Config::default().enable_autoload_extension(false)?;
+            let mut config = base_config()?;
             if read_only {
                 config = config.access_mode(duckdb::AccessMode::ReadOnly)?;
             }
@@ -1974,7 +1999,7 @@ impl DuckDbRepository {
 
         // Create a new in-memory connection for the compact operation
         // This allows us to attach both source and target databases
-        let config = duckdb::Config::default().enable_autoload_extension(false)?;
+        let config = base_config()?;
         let compact_conn = Connection::open_in_memory_with_flags(config)?;
 
         // Ensure OpenSSL crypto module is available if database is encrypted
