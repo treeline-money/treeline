@@ -148,8 +148,12 @@ impl SimpleFINClient {
     }
 
     /// Get accounts from SimpleFIN
+    ///
+    /// `balances-only=1` asks the bridge to omit transactions: sync fetches
+    /// them in a separate, date-bounded `get_transactions` call, so without it
+    /// every sync downloaded the default transaction window twice.
     pub fn get_accounts(&self) -> Result<SyncedAccounts> {
-        let url = format!("{}/accounts", self.base_url);
+        let url = format!("{}/accounts?balances-only=1", self.base_url);
 
         let response = self
             .client
