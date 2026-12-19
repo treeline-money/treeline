@@ -177,6 +177,9 @@ pub fn get_base_url() -> String {
     std::env::var(LUNCHFLOW_BASE_URL_ENV).unwrap_or_else(|_| LUNCHFLOW_PRODUCTION_URL.to_string())
 }
 
+/// Most Lunchflow requests (balances, transactions) in flight at once.
+const MAX_PARALLEL_REQUESTS: usize = 4;
+
 /// Lunchflow API client
 #[derive(Debug)]
 pub struct LunchflowClient {
@@ -236,8 +239,9 @@ impl LunchflowClient {
         let mut balance_snapshots = Vec::new();
         let mut warnings = Vec::new();
 
+        // Skip disconnected/error accounts
+        let mut active = Vec::new();
         for lf_account in api_response.accounts {
-            // Skip disconnected/error accounts
             if let Some(status) = &lf_account.status {
                 if status != "ACTIVE" {
                     warnings.push(format!(
@@ -247,11 +251,17 @@ impl LunchflowClient {
                     continue;
                 }
             }
+            active.push(lf_account);
+        }
 
-            let account = self.map_account(&lf_account);
+        // Balances are a separate request per account (~0.5 s each against
+        // the real API), so fetch a few at a time rather than one by one.
+        let balances = self.in_parallel(&active, |a| self.fetch_account_balance(&a.id));
 
-            // Fetch balance separately for each account
-            match self.fetch_account_balance(&lf_account.id) {
+        for (lf_account, balance_result) in active.iter().zip(balances) {
+            let account = self.map_account(lf_account);
+
+            match balance_result {
                 Ok((balance, currency)) => {
                     balance_snapshots.push(BalanceSnapshot {
                         id: Uuid::new_v4(),
@@ -294,6 +304,33 @@ impl LunchflowClient {
         })
     }
 
+    /// Run `f` over `items` with at most [`MAX_PARALLEL_REQUESTS`] requests in
+    /// flight, returning results in input order.
+    fn in_parallel<T, R, F>(&self, items: &[T], f: F) -> Vec<Result<R>>
+    where
+        T: Sync,
+        R: Send,
+        F: Fn(&T) -> Result<R> + Sync,
+    {
+        let mut results = Vec::with_capacity(items.len());
+        for chunk in items.chunks(MAX_PARALLEL_REQUESTS) {
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = chunk
+                    .iter()
+                    .map(|item| scope.spawn(|| f(item)))
+                    .collect();
+                for handle in handles {
+                    results.push(
+                        handle
+                            .join()
+                            .unwrap_or_else(|_| Err(anyhow::anyhow!("Lunchflow request panicked"))),
+                    );
+                }
+            });
+        }
+        results
+    }
+
     /// Fetch balance for a single account
     fn fetch_account_balance(&self, account_id: &str) -> Result<(Decimal, String)> {
         let url = format!("{}/accounts/{}/balance", self.base_url, account_id);
@@ -317,10 +354,13 @@ impl LunchflowClient {
         Ok((balance, balance_response.balance.currency))
     }
 
-    /// Fetch transactions for specific accounts
+    /// Fetch transactions for specific accounts.
     ///
-    /// Note: The Lunchflow API does not support date filtering - it returns all transactions.
-    /// The start_date and end_date parameters are kept for API compatibility but are ignored.
+    /// The API now accepts `from`/`to` date filters, but they are deliberately
+    /// not used: fetching each account's full history is how a newly linked
+    /// account gets its past transactions, and the adapter can't tell new
+    /// accounts from old ones. Sync dedupes by Lunchflow transaction id, so
+    /// re-fetched history is skipped. The dates are kept for the trait.
     pub fn get_transactions(
         &self,
         _start_date: NaiveDate,
@@ -344,8 +384,10 @@ impl LunchflowClient {
             }
         };
 
-        for account_id in ids_to_fetch {
-            match self.fetch_account_transactions(&account_id, true) {
+        let fetched =
+            self.in_parallel(&ids_to_fetch, |id| self.fetch_account_transactions(id, true));
+        for (account_id, result) in ids_to_fetch.into_iter().zip(fetched) {
+            match result {
                 Ok(txs) => {
                     for lf_tx in txs {
                         let tx = self.map_transaction(&lf_tx);
