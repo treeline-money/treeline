@@ -293,7 +293,7 @@ impl SyncBundle {
 /// Constant-time string equality for credential checks. The xor-fold
 /// touches every byte regardless of where the first mismatch is, so timing
 /// doesn't leak how much of a guessed token was correct.
-fn ct_eq(a: &str, b: &str) -> bool {
+pub(crate) fn ct_eq(a: &str, b: &str) -> bool {
     a.len() == b.len()
         && a.bytes()
             .zip(b.bytes())

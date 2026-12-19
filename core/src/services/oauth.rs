@@ -21,6 +21,8 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use super::hub::ct_eq;
+
 const STATE_FILE: &str = "oauth.json";
 
 const DEFAULT_ACCESS_TTL_DAYS: i64 = 30;
@@ -386,7 +388,7 @@ impl OAuthStore {
         let pos = state
             .authorization_codes
             .iter()
-            .position(|c| c.code == code)
+            .position(|c| ct_eq(&c.code, code))
             .ok_or(ExchangeError::UnknownCode)?;
         let record = state.authorization_codes.remove(pos);
 
@@ -460,7 +462,7 @@ impl OAuthStore {
         let record = state
             .access_tokens
             .iter()
-            .find(|t| t.token == token)
+            .find(|t| ct_eq(&t.token, token))
             .ok_or(ValidateError::Unknown)?;
 
         if Utc::now() >= record.expires_at {
@@ -496,7 +498,7 @@ impl OAuthStore {
         let record = state
             .refresh_tokens
             .iter()
-            .find(|t| t.token == refresh_token)
+            .find(|t| ct_eq(&t.token, refresh_token))
             .cloned()
             .ok_or(RefreshError::Unknown)?;
 
@@ -537,7 +539,7 @@ impl OAuthStore {
         let _guard = self.lock.lock().unwrap();
         let mut state = self.load_state()?;
         let before = state.access_tokens.len();
-        state.access_tokens.retain(|t| t.token != token);
+        state.access_tokens.retain(|t| !ct_eq(&t.token, token));
         let removed = state.access_tokens.len() < before;
         if removed {
             self.save_state(&state)?;
@@ -550,10 +552,12 @@ impl OAuthStore {
         let _guard = self.lock.lock().unwrap();
         let mut state = self.load_state()?;
         let before = state.refresh_tokens.len();
-        state.refresh_tokens.retain(|t| t.token != token);
+        state.refresh_tokens.retain(|t| !ct_eq(&t.token, token));
         let removed = state.refresh_tokens.len() < before;
         if removed {
-            state.access_tokens.retain(|t| t.refresh_token != token);
+            state
+                .access_tokens
+                .retain(|t| !ct_eq(&t.refresh_token, token));
             self.save_state(&state)?;
         }
         Ok(removed)
@@ -648,7 +652,7 @@ impl OAuthStore {
 
         let normalized = normalize_user_code(user_code);
         let session = state.device_sessions.iter().find(|s| {
-            s.user_code == normalized && matches!(s.status, DeviceSessionStatus::Pending)
+            ct_eq(&s.user_code, &normalized) && matches!(s.status, DeviceSessionStatus::Pending)
         });
 
         let info = session.map(|s| {
@@ -682,7 +686,7 @@ impl OAuthStore {
             .device_sessions
             .iter()
             .position(|s| {
-                s.user_code == normalized && matches!(s.status, DeviceSessionStatus::Pending)
+                ct_eq(&s.user_code, &normalized) && matches!(s.status, DeviceSessionStatus::Pending)
             })
             .ok_or_else(|| anyhow::anyhow!("Unknown or expired device session"))?;
 
@@ -737,7 +741,7 @@ impl OAuthStore {
         let pos = state
             .device_sessions
             .iter()
-            .position(|s| s.device_code == device_code)
+            .position(|s| ct_eq(&s.device_code, device_code))
             .ok_or(DeviceCodeError::Unknown)?;
 
         let session = state.device_sessions[pos].clone();
@@ -901,7 +905,7 @@ fn verify_pkce(verifier: &str, challenge: &str) -> bool {
     hasher.update(verifier.as_bytes());
     let hash = hasher.finalize();
     let computed = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hash);
-    computed == challenge
+    ct_eq(&computed, challenge)
 }
 
 fn prune_expired_auth_codes(state: &mut OAuthState) {
