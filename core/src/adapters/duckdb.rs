@@ -70,12 +70,8 @@ pub fn ensure_encryption_support(conn: &Connection) -> Result<()> {
     // it requires network access. If it fails entirely, encryption will still work
     // on systems where the crypto module is already available (e.g., macOS with
     // cached extensions).
-    // LOAD first: on every open after the first-ever one the extension is
-    // already installed, and skipping INSTALL saves a statement per
-    // connection (sync opens many). Fall back to INSTALL + LOAD otherwise.
-    if conn.execute_batch("LOAD httpfs").is_ok() {
-        return Ok(());
-    }
+    // Keep INSTALL before LOAD: trying LOAD first (to skip INSTALL) made
+    // `tl encrypt` hang on Windows CI.
     let _ = conn.execute_batch("INSTALL httpfs");
     conn.execute_batch("LOAD httpfs").context(
         "Failed to load httpfs extension for encryption support. \
