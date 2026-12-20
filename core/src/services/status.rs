@@ -3,9 +3,14 @@
 use std::sync::Arc;
 
 use anyhow::Result;
+use chrono::{NaiveDate, Utc};
 use serde::Serialize;
 
 use crate::adapters::duckdb::DuckDbRepository;
+
+/// A manual account whose latest balance is older than this is reported in
+/// `StatusSummary::stale_manual_balances`.
+pub const STALE_MANUAL_BALANCE_DAYS: i64 = 30;
 
 /// Status service for account summaries
 pub struct StatusService {
@@ -19,26 +24,71 @@ impl StatusService {
 
     /// Get overall status summary
     pub fn get_status(&self) -> Result<StatusSummary> {
+        self.get_status_as_of(Utc::now().date_naive())
+    }
+
+    /// Status summary with balance ages measured from `today`.
+    pub fn get_status_as_of(&self, today: NaiveDate) -> Result<StatusSummary> {
         let accounts = self.repository.get_accounts()?;
         let transaction_count = self.repository.get_transaction_count()?;
         let snapshot_count = self.repository.get_balance_snapshot_count()?;
-        let integrations = self.repository.get_integrations()?;
+        let sync_times = self.repository.get_integration_sync_times()?;
         let date_range = self.repository.get_transaction_date_range()?;
+        let snapshot_dates = self.repository.get_latest_snapshot_dates()?;
+
+        let accounts: Vec<AccountSummary> = accounts
+            .into_iter()
+            .map(|a| {
+                let id = a.id.to_string();
+                let balance_as_of = snapshot_dates.get(&id).copied();
+                AccountSummary {
+                    id,
+                    name: a.name,
+                    institution_name: a.institution_name,
+                    is_manual: a.is_manual,
+                    balance_as_of: balance_as_of.map(|d| d.format("%Y-%m-%d").to_string()),
+                }
+            })
+            .collect();
+
+        let mut stale_manual_balances: Vec<StaleBalance> = accounts
+            .iter()
+            .filter(|a| a.is_manual)
+            .filter_map(|a| {
+                // A manual account with no balance at all is listed too, so
+                // "never entered" isn't mistaken for "current".
+                let as_of = a
+                    .balance_as_of
+                    .as_deref()
+                    .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
+                let days_old = as_of.map(|d| (today - d).num_days());
+                let stale = days_old.map_or(true, |d| d > STALE_MANUAL_BALANCE_DAYS);
+                stale.then(|| StaleBalance {
+                    account_id: a.id.clone(),
+                    name: a.name.clone(),
+                    balance_as_of: as_of.map(|d| d.format("%Y-%m-%d").to_string()),
+                    days_old,
+                })
+            })
+            .collect();
+        // Never-entered first, then oldest first.
+        stale_manual_balances.sort_by_key(|b| std::cmp::Reverse(b.days_old.unwrap_or(i64::MAX)));
 
         Ok(StatusSummary {
             total_accounts: accounts.len() as i64,
             total_transactions: transaction_count,
             total_snapshots: snapshot_count,
-            total_integrations: integrations.len() as i64,
-            integration_names: integrations.iter().map(|i| i.name.clone()).collect(),
-            accounts: accounts
+            total_integrations: sync_times.len() as i64,
+            integration_names: sync_times.iter().map(|(name, _)| name.clone()).collect(),
+            integrations: sync_times
                 .into_iter()
-                .map(|a| AccountSummary {
-                    id: a.id.to_string(),
-                    name: a.name,
-                    institution_name: a.institution_name,
+                .map(|(name, last_synced_at)| IntegrationStatus {
+                    name,
+                    last_synced_at,
                 })
                 .collect(),
+            accounts,
+            stale_manual_balances,
             date_range,
         })
     }
@@ -51,8 +101,21 @@ pub struct StatusSummary {
     pub total_snapshots: i64,
     pub total_integrations: i64,
     pub integration_names: Vec<String>,
+    /// Each integration with when it last finished a clean sync.
+    pub integrations: Vec<IntegrationStatus>,
     pub accounts: Vec<AccountSummary>,
+    /// Manual accounts with no balance, or whose latest balance is more than
+    /// `STALE_MANUAL_BALANCE_DAYS` old. Never-entered first, then oldest first.
+    pub stale_manual_balances: Vec<StaleBalance>,
     pub date_range: DateRange,
+}
+
+#[derive(Debug, Serialize)]
+pub struct IntegrationStatus {
+    pub name: String,
+    /// When the last clean sync finished (UTC, RFC 3339): transactions fetched,
+    /// no errors, no provider warnings. None until the first one after upgrading.
+    pub last_synced_at: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -60,6 +123,18 @@ pub struct AccountSummary {
     pub id: String,
     pub name: String,
     pub institution_name: Option<String>,
+    pub is_manual: bool,
+    /// Date of the latest balance snapshot (YYYY-MM-DD), if any.
+    pub balance_as_of: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StaleBalance {
+    pub account_id: String,
+    pub name: String,
+    /// None if no balance was ever entered.
+    pub balance_as_of: Option<String>,
+    pub days_old: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]

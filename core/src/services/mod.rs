@@ -34,6 +34,9 @@ pub use keychain::KeychainService;
 pub use migration::{MigrationResult, MigrationService};
 pub use plugin::{PluginInfo, PluginManifest, PluginResult, PluginService, UpdateInfo};
 pub use query::QueryService;
-pub use status::{AccountSummary, DateRange, StatusService, StatusSummary};
+pub use status::{
+    AccountSummary, DateRange, IntegrationStatus, StaleBalance, StatusService, StatusSummary,
+    STALE_MANUAL_BALANCE_DAYS,
+};
 pub use sync::SyncService;
 pub use tag::{AutoTagResult, RuleFailure, TagResult, TagResultEntry, TagService};

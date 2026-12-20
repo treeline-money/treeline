@@ -375,6 +375,24 @@ WHERE month = (SELECT max(month) FROM plugin_budget.categories
 
 This is a write, so it needs `tl query --allow-writes` or the MCP `query_write` tool; the `NOT EXISTS` guard makes it safe to run repeatedly. The copied `expected` amounts are last month's plan, not this month's — review them with the user afterward rather than assuming they still apply.
 
+## Gotchas for agents
+
+Things agents running Treeline every day have tripped over.
+
+**`LIKE` is case-sensitive.** Bank descriptions are often uppercase (`AMAZON MKTPL*`), so `description LIKE '%amazon%'` silently returns nothing. Use `ILIKE`, or `contains(lower(description), 'amazon')`.
+
+**Cast `now()` before doing date math.** `now()` is a `TIMESTAMPTZ`, and time-zone arithmetic needs the icu extension that Treeline doesn't load. `date_diff('day', snapshot_time, now())` fails; `now()::TIMESTAMP::DATE - INTERVAL 30 DAY` and `date_diff('day', snapshot_time::DATE, now()::TIMESTAMP::DATE)` work.
+
+**Prove freshness with `status`, not by diffing counts.** `integrations[].last_synced_at` is when each integration last finished a clean sync (UTC): transactions fetched, no errors, no provider warnings. If it moved forward after your sync and the transaction count didn't, there were simply no new transactions. If it didn't move, the sync wasn't clean: the sync result's `provider_warnings` say why (often a bank connection that needs re-linking). `accounts[].balance_as_of` is the date of each account's latest balance, and `stale_manual_balances` lists manual accounts (a house value, a 529) with no balance or none in over 30 days, so you can say "the mortgage balance is from June" instead of presenting it as current.
+
+**Read the tool schemas; they're the reference.**
+- `tag` takes `tags` as a comma-separated string (`"groceries,food"`) and `transaction_ids` as an array. Pass `replace: true` to overwrite a transaction's tags instead of adding to them; corrections don't need SQL.
+- `sync` accepts `integration` (sync just one), `lookback_days`, and `dry_run`.
+- `schema` accepts `table` and `plugins` to narrow what it returns.
+- Tool annotations mark which tools are read-only, which helps when deciding what an unattended agent may call.
+
+**Make writes safe to repeat.** If a request times out, you can't tell whether a `query_write` committed. Write inserts so a retry is a no-op (`INSERT ... SELECT ... WHERE NOT EXISTS (...)`, as in the budget-month query above), guard updates on the current value, and check the result with a read afterward.
+
 ## Exploring further
 
 ```sql

@@ -1,5 +1,6 @@
 //! DuckDB repository implementation
 
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
@@ -2009,6 +2010,63 @@ impl DuckDbRepository {
                 params![name],
             )?;
             Ok(rows > 0)
+        })
+    }
+
+    /// Record that an integration just finished a sync without an error.
+    pub fn mark_integration_synced(&self, name: &str, at: DateTime<Utc>) -> Result<()> {
+        let at = at.naive_utc().format("%Y-%m-%d %H:%M:%S").to_string();
+        self.with_connection_write(|conn| {
+            conn.execute(
+                "UPDATE sys_integrations SET last_synced_at = CAST(? AS TIMESTAMP)
+                 WHERE integration_name = ?",
+                params![at, name],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Each integration's name and last successful sync time (UTC, RFC 3339),
+    /// ordered by name.
+    pub fn get_integration_sync_times(&self) -> Result<Vec<(String, Option<String>)>> {
+        self.with_connection(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT integration_name, strftime(last_synced_at, '%Y-%m-%dT%H:%M:%SZ')
+                 FROM sys_integrations ORDER BY integration_name",
+            )?;
+            // Skip unreadable rows rather than failing all of `status`,
+            // matching get_integrations.
+            let rows = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .filter_map(|r| r.ok())
+                .collect();
+            Ok(rows)
+        })
+    }
+
+    /// Date of each account's latest balance snapshot, keyed by account id.
+    /// Accounts with no snapshots are absent.
+    pub fn get_latest_snapshot_dates(&self) -> Result<HashMap<String, NaiveDate>> {
+        self.with_connection(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT account_id, strftime(max(snapshot_time), '%Y-%m-%d')
+                 FROM sys_balance_snapshots GROUP BY account_id",
+            )?;
+            let rows = stmt
+                .query_map([], |row| {
+                    let id: String = row.get(0)?;
+                    let date: String = row.get(1)?;
+                    Ok((id, date))
+                })?
+                .collect::<duckdb::Result<Vec<_>>>()?;
+            Ok(rows
+                .into_iter()
+                .filter_map(|(id, d)| {
+                    NaiveDate::parse_from_str(&d, "%Y-%m-%d")
+                        .ok()
+                        .map(|d| (id, d))
+                })
+                .collect())
         })
     }
 

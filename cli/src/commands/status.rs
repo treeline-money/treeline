@@ -42,10 +42,27 @@ pub fn run(json: bool) -> Result<()> {
     }
 
     // Print connected integrations
-    if !status.integration_names.is_empty() {
+    if !status.integrations.is_empty() {
         println!("{}", "Connected Integrations".bold());
-        for name in &status.integration_names {
-            println!("  • {}", name);
+        for integration in &status.integrations {
+            let last = integration
+                .last_synced_at
+                .as_deref()
+                .unwrap_or("not yet recorded");
+            println!("  • {} (last synced: {})", integration.name, last);
+        }
+    }
+
+    if !status.stale_manual_balances.is_empty() {
+        println!();
+        println!("{}", "Manual balances that may be out of date".bold());
+        for stale in &status.stale_manual_balances {
+            match (&stale.balance_as_of, stale.days_old) {
+                (Some(date), Some(days)) => {
+                    println!("  • {}: last updated {} ({} days ago)", stale.name, date, days)
+                }
+                _ => println!("  • {}: no balance entered yet", stale.name),
+            }
         }
     }
 

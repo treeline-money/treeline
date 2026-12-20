@@ -114,7 +114,7 @@ pub fn tool_definitions() -> Value {
         "tools": [
             {
                 "name": "status",
-                "description": "Get account summary including balances, transaction counts, and connected integrations. Returns a high-level overview of the user's financial data.",
+                "description": "Get account summary including balances, transaction counts, and connected integrations. Returns a high-level overview of the user's financial data. Freshness: integrations[].last_synced_at is when each integration last finished a clean sync (UTC): transactions fetched, no errors, no provider warnings. If it moved forward after your sync and the transaction count didn't, there were no new transactions; if it didn't move, check the sync result's provider_warnings. accounts[].balance_as_of is the date of each account's latest balance; stale_manual_balances lists manual accounts with no balance or none in over 30 days.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {},

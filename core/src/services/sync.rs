@@ -114,6 +114,27 @@ impl SyncService {
                 balances_only,
                 lookback_days,
             )?;
+            // Freshness proof for agents: only a clean, full sync counts. A
+            // provider warning can mean an account's transactions were never
+            // fetched (a bank needing re-auth, a failed request), and a
+            // balances-only sync doesn't fetch transactions at all; either
+            // would make "count unchanged" look like "nothing new".
+            let clean = !dry_run
+                && !balances_only
+                && result.error.is_none()
+                && result.provider_warnings.is_empty()
+                && result.sync_type != "paused";
+            if clean {
+                if let Err(e) = self
+                    .repository
+                    .mark_integration_synced(&int.name, Utc::now())
+                {
+                    eprintln!(
+                        "Warning: could not record sync time for {}: {}",
+                        int.name, e
+                    );
+                }
+            }
             results.push(result);
         }
 
