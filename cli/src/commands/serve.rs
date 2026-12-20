@@ -464,21 +464,59 @@ async fn handle_mcp(
         return no_database_response(&req);
     }
 
+    // Tool calls do blocking work (DuckDB, bank APIs) that can take a minute.
+    // Run them on the blocking pool: on a 1-vCPU host the runtime has a single
+    // worker, and a sync running on it froze every other request — /health
+    // included — until it finished.
+    let tool = tool_name(&req);
+    let started = std::time::Instant::now();
+    if let Some(tool) = &tool {
+        eprintln!("mcp: {tool} started");
+    }
     let response = if is_write {
         let _lock = state.db_lock.write().await;
-        let resp = mcp::handle_request(&req);
-        // Recompute hash after writes so conflict detection stays current.
-        let _ = state.hub_service.compute_and_store_hash();
-        resp
+        let state = state.clone();
+        tokio::task::spawn_blocking(move || {
+            let resp = mcp::handle_request(&req);
+            // Recompute hash after writes so conflict detection stays current.
+            let _ = state.hub_service.compute_and_store_hash();
+            resp
+        })
+        .await
     } else {
         let _lock = state.db_lock.read().await;
-        mcp::handle_request(&req)
+        tokio::task::spawn_blocking(move || mcp::handle_request(&req)).await
     };
+    if let Some(tool) = &tool {
+        eprintln!(
+            "mcp: {tool} finished in {:.1}s",
+            started.elapsed().as_secs_f64()
+        );
+    }
 
     match response {
-        Some(resp) => (StatusCode::OK, Json(resp)).into_response(),
-        None => StatusCode::ACCEPTED.into_response(),
+        Ok(Some(resp)) => (StatusCode::OK, Json(resp)).into_response(),
+        Ok(None) => StatusCode::ACCEPTED.into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
+}
+
+/// Name of the tool a `tools/call` request invokes. Only the name is logged,
+/// never arguments: they can contain SQL over the user's financial data.
+fn tool_name(req: &mcp::JsonRpcRequest) -> Option<String> {
+    if req.method != "tools/call" {
+        return None;
+    }
+    req.params
+        .as_ref()
+        .and_then(|p| p.get("name"))
+        .and_then(|n| n.as_str())
+        .map(|name| {
+            name.chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .take(40)
+                .collect()
+        })
 }
 
 fn requires_database(req: &mcp::JsonRpcRequest) -> bool {
