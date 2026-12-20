@@ -48,12 +48,29 @@ async fn spawn_hub_with_rate_window(window: std::time::Duration) -> TestHub {
     spawn_hub_inner(Duration::days(30), Duration::days(365), true, Some(window)).await
 }
 
+/// MCP tool calls open the database under `TREELINE_DIR` (default
+/// `~/.treeline`), not the hub's directory. Point it at a scratch database for
+/// the whole test process so tool calls never touch the developer's real data.
+fn isolate_mcp_data_dir() {
+    static DIR: std::sync::OnceLock<TempDir> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = TempDir::new().unwrap();
+        let repo = DuckDbRepository::new(&dir.path().join("treeline.duckdb"), None).unwrap();
+        repo.ensure_schema().unwrap();
+        repo.checkpoint().unwrap();
+        // Safety: set once, before any MCP call reads it.
+        unsafe { std::env::set_var("TREELINE_DIR", dir.path()) };
+        dir
+    });
+}
+
 async fn spawn_hub_inner(
     access_ttl: Duration,
     refresh_ttl: Duration,
     with_database: bool,
     auth_rate_window: Option<std::time::Duration>,
 ) -> TestHub {
+    isolate_mcp_data_dir();
     let temp_dir = TempDir::new().unwrap();
     let treeline_dir = temp_dir.path().to_path_buf();
 
