@@ -50,7 +50,11 @@ impl UpdateState {
     pub fn save(&self) -> Result<()> {
         let path = Self::path();
         let content = serde_json::to_string_pretty(self)?;
-        fs::write(&path, content)?;
+        // Write then rename, so a concurrent reader (hub MCP calls run in
+        // parallel) never sees a half-written file.
+        let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+        fs::write(&tmp, content)?;
+        fs::rename(&tmp, &path)?;
         Ok(())
     }
 }
@@ -95,6 +99,7 @@ fn fetch_latest_release() -> Result<GitHubRelease> {
 
     let client = reqwest::blocking::Client::builder()
         .user_agent("treeline-cli")
+        .timeout(std::time::Duration::from_secs(10))
         .build()?;
 
     let response = client
@@ -115,12 +120,46 @@ fn fetch_latest_release() -> Result<GitHubRelease> {
         .context("Failed to parse GitHub release response")
 }
 
+/// True for builds that aren't a release: the `0.0.0-dev` placeholder or a
+/// stamped development build like `26.12.2002-dev.g10130fa`.
+pub fn is_dev_build(version: &str) -> bool {
+    version.contains("-dev")
+}
+
+/// The latest released version, refreshed from GitHub when the cached value
+/// is more than 2 hours old (the same cadence as the CLI's update notice).
+/// Falls back to the cached value if the refresh fails, and never touches the
+/// network when TREELINE_DISABLE_UPDATE_CHECKS is set.
+pub fn latest_known_version() -> Option<String> {
+    let mut state = UpdateState::load();
+    let disabled = std::env::var("TREELINE_DISABLE_UPDATE_CHECKS")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let stale = state
+        .last_check
+        .map(|last| Utc::now().signed_duration_since(last).num_hours() >= 2)
+        .unwrap_or(true);
+    if stale && !disabled {
+        // Record the attempt even if it fails, so an offline or rate-limited
+        // hub retries on the same 2-hour cadence instead of on every call.
+        state.last_check = Some(Utc::now());
+        if let Ok(release) = fetch_latest_release() {
+            state.latest_version = Some(release.tag_name.trim_start_matches('v').to_string());
+        }
+        let _ = state.save();
+    }
+    state.latest_version
+}
+
 /// Compare two CalVer versions (e.g., "26.2.301" vs "26.2.302")
-/// Returns true if `latest` is newer than `current`
-fn is_newer_version(current: &str, latest: &str) -> bool {
-    // Strip 'v' prefix if present
+/// Returns true if `latest` is newer than `current`. A development build
+/// (`26.12.2002-dev.g10130fa`) compares as the release it was built after.
+pub fn is_newer_version(current: &str, latest: &str) -> bool {
+    // Strip 'v' prefix and any pre-release suffix
     let current = current.strip_prefix('v').unwrap_or(current);
     let latest = latest.strip_prefix('v').unwrap_or(latest);
+    let current = current.split('-').next().unwrap_or(current);
+    let latest = latest.split('-').next().unwrap_or(latest);
 
     let current_parts = parse_version(current);
     let latest_parts = parse_version(latest);
@@ -455,6 +494,17 @@ mod tests {
         assert!(is_newer_version("26.2.301", "v26.2.302"));
         assert!(is_newer_version("v26.2.301", "26.2.302"));
         assert!(!is_newer_version("v26.2.301", "v26.2.301"));
+    }
+
+    #[test]
+    fn test_version_comparison_dev_builds() {
+        // A dev build compares as the release it was built after.
+        assert!(!is_newer_version("26.12.2002-dev.g10130fa", "26.12.2002"));
+        assert!(is_newer_version("26.12.2002-dev.g10130fa", "26.12.2003"));
+        assert!(!is_newer_version("26.12.2002", "26.8.1901"));
+        assert!(is_dev_build("0.0.0-dev"));
+        assert!(is_dev_build("26.12.2002-dev.g10130fa"));
+        assert!(!is_dev_build("26.12.2002"));
     }
 
     #[test]

@@ -304,7 +304,7 @@ pub fn tool_definitions() -> Value {
             },
             {
                 "name": "version",
-                "description": "Get the current Treeline CLI version and check if an update is available. If an update is available, guide the user to run 'tl update' in their terminal. If using the Claude Desktop extension (.mcpb), they'll need to download the latest from https://treeline.money/download",
+                "description": "Get the current Treeline version (CLI, or hub when connected remotely) and check if a newer release is available. `build` is \"development\" for builds from unreleased code (version like 26.12.2002-dev.g<commit>, meaning built after release 26.12.2002). If an update is available, guide the user: CLI users run 'tl update' in their terminal; hub operators redeploy with the latest image; Claude Desktop extension (.mcpb) users download the latest from https://treeline.money/download",
                 "inputSchema": {
                     "type": "object",
                     "properties": {},
@@ -539,18 +539,20 @@ fn tool_schema(table: Option<&str>, plugins: bool) -> Result<Value, String> {
 }
 
 fn tool_version() -> Result<Value, String> {
+    use super::update::{is_dev_build, is_newer_version, latest_known_version};
+
     let current_version = env!("CARGO_PKG_VERSION");
+    let latest_version = latest_known_version();
 
-    // Check cached update state for latest known version
-    let update_state = super::update::UpdateState::load();
-    let latest_version = update_state.latest_version.as_deref();
-
-    let update_available = latest_version.map_or(false, |latest| {
-        latest != current_version && latest != format!("v{}", current_version)
-    });
+    // Only a newer release counts; a hub running a newer build than the last
+    // cached release (or a development build of it) is not out of date.
+    let update_available = latest_version
+        .as_deref()
+        .map_or(false, |latest| is_newer_version(current_version, latest));
 
     let mut result = json!({
         "current_version": current_version,
+        "build": if is_dev_build(current_version) { "development" } else { "release" },
         "update_available": update_available,
     });
 
@@ -561,6 +563,7 @@ fn tool_version() -> Result<Value, String> {
     if update_available {
         result["update_instructions"] = json!({
             "cli": "Run 'tl update' in your terminal",
+            "hub": "Redeploy the hub with the latest image (ghcr.io/treeline-money/treeline-hub)",
             "mcpb_extension": "Download the latest from https://treeline.money/download"
         });
     }

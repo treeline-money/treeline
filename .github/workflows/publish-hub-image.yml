@@ -74,6 +74,9 @@ jobs:
           # triggering ref). release.yml passes the version tag so the image
           # is built from exactly the released commit.
           ref: ${{ inputs.ref }}
+          # Full history + tags so unversioned builds can be stamped with the
+          # release they were built after (git describe).
+          fetch-depth: 0
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -125,19 +128,29 @@ jobs:
 
       # Mirror ci.yml's `build-cli` job: bump the workspace version in
       # Cargo.toml before the Rust build so `tl --version` in the image
-      # reflects the release tag, not the stale Cargo.toml at the SHA.
-      # Build-time mutation only — not committed. Only applies on release;
-      # push/workflow_dispatch builds keep using HEAD's Cargo.toml.
-      - name: Update version in Cargo.toml (versioned builds)
-        if: inputs.version != '' || github.event_name == 'release'
+      # reflects what was built, not the 0.0.0-dev placeholder. Build-time
+      # mutation only — not committed. Release builds get the release
+      # version; other builds get `<last release>-dev.g<short sha>`, so the
+      # hub's `version` tool can say which release it was built after.
+      - name: Set version in Cargo.toml
         shell: bash
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           VERSION_INPUT: ${{ inputs.version }}
         run: |
+          set -euo pipefail
           # Strip a leading `v` if present so e.g. `v26.4.2901` → `26.4.2901`.
           RAW="${VERSION_INPUT:-$RELEASE_TAG}"
-          VERSION="${RAW#v}"
+          MATCH='[0-9]*.[0-9]*.[0-9]*'
+          if [ -n "$RAW" ]; then
+            VERSION="${RAW#v}"
+          elif EXACT="$(git describe --tags --exact-match --match "$MATCH" 2>/dev/null)"; then
+            VERSION="${EXACT#v}"   # building exactly a release commit
+          else
+            BASE="$(git describe --tags --abbrev=0 --match "$MATCH")" || {
+              echo "::error::No release tag found to stamp the version (is fetch-depth 0?)"; exit 1; }
+            VERSION="${BASE#v}-dev.g$(git rev-parse --short=7 HEAD)"
+          fi
           echo "Setting workspace version to $VERSION"
           sed -i 's/^version = .*/version = "'"$VERSION"'"/' Cargo.toml
 

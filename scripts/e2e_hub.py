@@ -229,6 +229,15 @@ def main():
         c.ok({"status", "query", "query_write", "sync", "tag", "schema"} <= set(names),
              "tools/list has the core tools", str(names))
 
+        ok, ver = tool("version")
+        if not isinstance(ver, dict):
+            ok, ver = False, {"unexpected": str(ver)[:200]}
+        c.ok(ok and ver.get("build") in ("release", "development") and ver.get("update_available") is False,
+             "version tool reports build type, no false update", str(ver)[:300])
+        if args.expect_version:
+            c.ok(ok and ver.get("current_version") == args.expect_version and ver.get("build") == "release",
+                 f"version tool reports release {args.expect_version}", str(ver)[:300])
+
         print("MCP: status before sync")
         ok, st = tool("status")
         c.ok(ok, "status", str(st)[:300])
