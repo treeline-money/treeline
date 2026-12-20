@@ -14,6 +14,18 @@ use anyhow::{Context, Result};
 const SERVICE: &str = "treeline";
 const USER: &str = "encryption-key";
 
+/// Overrides the keychain service name. For tests only: the keychain entry is
+/// global, so tests that store or delete it would otherwise wipe the real
+/// key of whoever runs them.
+pub const SERVICE_ENV: &str = "TL_KEYCHAIN_SERVICE";
+
+fn entry() -> keyring::Result<keyring::Entry> {
+    match std::env::var(SERVICE_ENV) {
+        Ok(service) if !service.is_empty() => keyring::Entry::new(&service, USER),
+        _ => keyring::Entry::new(SERVICE, USER)
+    }
+}
+
 /// Provides access to the OS keychain for storing/retrieving the database encryption key.
 ///
 /// All methods are static — no instance state is needed. The keychain entry is
@@ -25,7 +37,7 @@ impl KeychainService {
     ///
     /// Overwrites any previously stored key.
     pub fn store_key(key_hex: &str) -> Result<()> {
-        let entry = keyring::Entry::new(SERVICE, USER).context("Failed to access OS keychain")?;
+        let entry = entry().context("Failed to access OS keychain")?;
         entry
             .set_password(key_hex)
             .context("Failed to store key in OS keychain")?;
@@ -37,7 +49,7 @@ impl KeychainService {
     /// Returns `Ok(None)` if no key is stored or if the keychain is unavailable.
     /// This method never errors — keychain failures degrade gracefully to `None`.
     pub fn get_key() -> Result<Option<String>> {
-        let entry = match keyring::Entry::new(SERVICE, USER) {
+        let entry = match entry() {
             Ok(e) => e,
             Err(_) => return Ok(None),
         };
@@ -53,7 +65,7 @@ impl KeychainService {
     ///
     /// Silently succeeds if no key was stored (NoEntry is not an error).
     pub fn delete_key() -> Result<()> {
-        let entry = keyring::Entry::new(SERVICE, USER).context("Failed to access OS keychain")?;
+        let entry = entry().context("Failed to access OS keychain")?;
         match entry.delete_credential() {
             Ok(()) => Ok(()),
             Err(keyring::Error::NoEntry) => Ok(()), // Already gone
@@ -69,7 +81,7 @@ impl KeychainService {
     /// Probes the keychain with a get operation. Returns true if the keychain
     /// responds (even with NoEntry), false if it's unavailable.
     pub fn is_available() -> bool {
-        let entry = match keyring::Entry::new(SERVICE, USER) {
+        let entry = match entry() {
             Ok(e) => e,
             Err(_) => return false,
         };

@@ -7,7 +7,9 @@
 //! tests skip gracefully via the `require_keychain!` macro.
 //!
 //! All mutating tests are serialized via KEYCHAIN_LOCK because they share a
-//! single global keychain entry (service="treeline", user="encryption-key").
+//! single keychain entry. They use a test-only service name (see
+//! `use_test_entry`), never the real "treeline" entry: deleting that would
+//! lock the developer's own encrypted database.
 //!
 //! Run with: cargo test --test keychain_tests -- --nocapture
 
@@ -21,6 +23,7 @@ static KEYCHAIN_LOCK: Mutex<()> = Mutex::new(());
 /// Skip the test if the OS keychain is not available (e.g., headless Linux CI).
 macro_rules! require_keychain {
     () => {
+        use_test_entry();
         if !KeychainService::is_available() {
             eprintln!("SKIPPED: OS keychain not available on this platform");
             return;
@@ -28,8 +31,19 @@ macro_rules! require_keychain {
     };
 }
 
+/// Point KeychainService at a test-only entry. Called first in every test,
+/// before any keychain access.
+fn use_test_entry() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // Safety: set once, before any test touches the keychain.
+        unsafe { std::env::set_var(treeline_core::services::keychain::SERVICE_ENV, "treeline-test") };
+    });
+}
+
 /// Clean up any leftover test key before/after each test.
 fn cleanup() {
+    use_test_entry();
     let _ = KeychainService::delete_key();
 }
 
