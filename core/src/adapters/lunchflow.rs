@@ -16,9 +16,10 @@ use serde_json::Value as JsonValue;
 use uuid::Uuid;
 
 use crate::domain::result::{Error as DomainError, Result as DomainResult};
-use crate::domain::{Account, BalanceSnapshot, Transaction};
+use crate::domain::{Account, BalanceSnapshot, Holding, HoldingsSnapshot, Transaction};
 use crate::ports::{
-    DataAggregationProvider, FetchAccountsResult, FetchTransactionsResult, IntegrationProvider,
+    DataAggregationProvider, FetchAccountsResult, FetchHoldingsResult, FetchTransactionsResult,
+    IntegrationProvider,
 };
 
 // =============================================================================
@@ -61,6 +62,61 @@ struct BalanceResponse {
 struct BalanceData {
     amount: f64,
     currency: String,
+}
+
+/// Holdings response (GET /accounts/:id/holdings)
+#[derive(Debug, Clone, Deserialize)]
+struct HoldingsResponse {
+    #[serde(default)]
+    holdings: Vec<LunchflowHolding>,
+    #[serde(rename = "totalValue", default)]
+    total_value: Option<f64>,
+    #[serde(default)]
+    currency: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct LunchflowHolding {
+    #[serde(default)]
+    security: Option<LunchflowSecurity>,
+    #[serde(default)]
+    quantity: Option<f64>,
+    #[serde(default)]
+    price: Option<f64>,
+    #[serde(default)]
+    value: Option<f64>,
+    #[serde(rename = "costBasis", default)]
+    cost_basis: Option<f64>,
+    #[serde(default)]
+    currency: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct LunchflowSecurity {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(rename = "tickerSymbol", default)]
+    ticker_symbol: Option<String>,
+    /// Lunch Flow spells it "cusp".
+    #[serde(alias = "cusip", default)]
+    cusp: Option<String>,
+    #[serde(default)]
+    isin: Option<String>,
+    #[serde(default)]
+    figi: Option<String>,
+    #[serde(default)]
+    currency: Option<String>,
+}
+
+/// f64 from JSON to Decimal via its shortest decimal string (no binary
+/// artifacts like 41913.50000000001), rounded to `dp` places.
+fn to_decimal(v: Option<f64>, dp: u32) -> Option<Decimal> {
+    use std::str::FromStr;
+    let v = v.filter(|x| x.is_finite())?;
+    Decimal::from_str(&v.to_string())
+        .or_else(|_| Decimal::from_scientific(&format!("{:e}", v)))
+        .ok()
+        .map(|d| d.round_dp(dp).normalize())
 }
 
 /// Wrapper for transactions list response
@@ -315,6 +371,75 @@ impl LunchflowClient {
             .unwrap_or_else(|_| Decimal::new((balance_response.balance.amount * 100.0) as i64, 2));
 
         Ok((balance, balance_response.balance.currency))
+    }
+
+    /// Fetch current holdings for each account. Accounts whose provider
+    /// doesn't support holdings (HTTP 501) are skipped quietly; other
+    /// failures become warnings.
+    pub fn get_holdings(&self, account_ids: &[String]) -> (Vec<HoldingsSnapshot>, Vec<String>) {
+        let mut snapshots = Vec::new();
+        let mut warnings = Vec::new();
+        for account_id in account_ids {
+            match self.fetch_account_holdings(account_id) {
+                Ok(Some(snapshot)) => snapshots.push(snapshot),
+                Ok(None) => {}
+                Err(e) => warnings.push(format!(
+                    "Failed to fetch holdings for account {}: {}",
+                    account_id, e
+                )),
+            }
+        }
+        (snapshots, warnings)
+    }
+
+    fn fetch_account_holdings(&self, account_id: &str) -> Result<Option<HoldingsSnapshot>> {
+        let url = format!("{}/accounts/{}/holdings", self.base_url, account_id);
+        let response = self
+            .client
+            .get(&url)
+            .header("x-api-key", &self.api_key)
+            .send()
+            .map_err(|e| self.map_request_error(e))?;
+        if response.status().as_u16() == 501 {
+            return Ok(None);
+        }
+        self.check_response_status(&response)?;
+        let body: HoldingsResponse = response
+            .json()
+            .context("Failed to parse Lunchflow holdings response")?;
+
+        let holdings = body
+            .holdings
+            .into_iter()
+            .map(|h| {
+                let sec = h.security.unwrap_or(LunchflowSecurity {
+                    name: None,
+                    ticker_symbol: None,
+                    cusp: None,
+                    isin: None,
+                    figi: None,
+                    currency: None,
+                });
+                Holding {
+                    name: sec.name,
+                    ticker: sec.ticker_symbol,
+                    cusip: sec.cusp,
+                    isin: sec.isin,
+                    figi: sec.figi,
+                    quantity: to_decimal(h.quantity, 8),
+                    price: to_decimal(h.price, 8),
+                    value: to_decimal(h.value, 2),
+                    cost_basis: to_decimal(h.cost_basis, 2),
+                    currency: h.currency.or(sec.currency),
+                }
+            })
+            .collect();
+        Ok(Some(HoldingsSnapshot {
+            provider_account_id: account_id.to_string(),
+            total_value: to_decimal(body.total_value, 2),
+            currency: body.currency,
+            holdings,
+        }))
     }
 
     /// Fetch transactions for specific accounts, posted between `start_date`
@@ -649,6 +774,31 @@ impl DataAggregationProvider for LunchflowProvider {
             warnings: synced.warnings,
         })
     }
+
+    fn get_holdings(
+        &self,
+        account_ids: &[String],
+        settings: &JsonValue,
+    ) -> DomainResult<FetchHoldingsResult> {
+        if account_ids.is_empty() {
+            return Ok(FetchHoldingsResult::default());
+        }
+        let api_key = settings
+            .get("apiKey")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| {
+                DomainError::Config("Lunchflow apiKey not found in settings".to_string())
+            })?;
+        let base_url = settings.get("baseUrl").and_then(|v| v.as_str());
+        let client = if let Some(url) = base_url {
+            LunchflowClient::new_with_base_url(api_key, url)
+        } else {
+            LunchflowClient::new(api_key)
+        }
+        .map_err(|e| DomainError::Sync(e.to_string()))?;
+        let (snapshots, warnings) = client.get_holdings(account_ids);
+        Ok(FetchHoldingsResult { snapshots, warnings })
+    }
 }
 
 impl IntegrationProvider for LunchflowProvider {
@@ -696,6 +846,27 @@ impl IntegrationProvider for LunchflowProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn holdings_numbers_become_clean_decimals() {
+        assert_eq!(to_decimal(Some(41913.50000000001), 2).unwrap().to_string(), "41913.5");
+        assert_eq!(to_decimal(Some(2894.344), 8).unwrap().to_string(), "2894.344");
+        assert_eq!(to_decimal(Some(0.29), 2).unwrap().to_string(), "0.29");
+        assert_eq!(to_decimal(Some(1e-9), 8).unwrap().to_string(), "0");
+        assert!(to_decimal(None, 2).is_none());
+        assert!(to_decimal(Some(f64::NAN), 2).is_none());
+    }
+
+    #[test]
+    fn holdings_response_parses_real_shape() {
+        let body = r#"{"holdings":[{"security":{"tickerSymbol":null,"figi":null,"cusp":null,"isin":null,"name":"TARGET FUND","currency":"USD"},"quantity":10.5,"price":2.0,"value":21.0,"costBasis":null,"currency":"USD","raw":{"x":{}}},
+            {"security":{"tickerSymbol":"AAPL","figi":null,"cusp":"037833100","isin":null,"name":"APPLE INC","currency":"USD"},"quantity":1,"price":3,"value":3,"costBasis":2.5,"currency":"USD"}],
+            "totalValue":24.0,"currency":"USD"}"#;
+        let r: HoldingsResponse = serde_json::from_str(body).unwrap();
+        assert_eq!(r.holdings.len(), 2);
+        assert_eq!(r.holdings[1].security.as_ref().unwrap().cusp.as_deref(), Some("037833100"));
+        assert_eq!(r.total_value, Some(24.0));
+    }
 
     #[test]
     fn test_provider_name() {

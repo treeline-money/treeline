@@ -233,6 +233,33 @@ pub fn tool_definitions() -> Value {
                 }
             },
             {
+                "name": "holdings_settings",
+                "description": "Show or change which linked investment accounts collect holdings (positions, quantities, prices, cost basis) on each sync. Off by default; only Lunch Flow accounts support it. Call with no arguments to list accounts and their setting; pass enable/disable to change it (confirm with the user first). Holdings are saved on the next sync; query the holdings view for the latest positions and holdings_history for past snapshots. Disabling stops collection and keeps history.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "enable": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Account names or account_ids to turn holdings on for"
+                        },
+                        "disable": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Account names or account_ids to turn holdings off for"
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "annotations": {
+                    "title": "Holdings Settings",
+                    "readOnlyHint": false,
+                    "destructiveHint": false,
+                    "idempotentHint": true,
+                    "openWorldHint": false
+                }
+            },
+            {
                 "name": "doctor",
                 "description": "Run database health checks. Detects orphaned transactions, missing data, and other issues.",
                 "inputSchema": {
@@ -377,6 +404,15 @@ pub fn execute_tool(name: &str, args: &Value) -> Result<Value, String> {
                 .unwrap_or(false);
             tool_tag(tags, ids, replace)
         }
+        "holdings_settings" => {
+            let list = |k: &str| -> Vec<String> {
+                args.get(k)
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|v| v.as_str()).map(String::from).collect())
+                    .unwrap_or_default()
+            };
+            tool_holdings_settings(list("enable"), list("disable"))
+        }
         "doctor" => tool_doctor(),
         "demo" => {
             let action = args
@@ -414,6 +450,19 @@ fn tool_query(sql: &str, allow_writes: bool) -> Result<Value, String> {
     };
     let result = result.map_err(|e| e.to_string())?;
     serde_json::to_value(&result).map_err(|e| e.to_string())
+}
+
+fn tool_holdings_settings(enable: Vec<String>, disable: Vec<String>) -> Result<Value, String> {
+    let ctx = get_context().map_err(|e| e.to_string())?;
+    let svc = &ctx.holdings_service;
+    if !enable.is_empty() {
+        svc.set(&enable, true).map_err(|e| e.to_string())?;
+    }
+    if !disable.is_empty() {
+        svc.set(&disable, false).map_err(|e| e.to_string())?;
+    }
+    let accounts = svc.list().map_err(|e| e.to_string())?;
+    Ok(json!({ "accounts": accounts }))
 }
 
 fn tool_query_write_once(sql: &str, key: &str) -> Result<Value, String> {

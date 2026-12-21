@@ -9,6 +9,7 @@ mod compact;
 mod demo;
 mod doctor;
 pub mod encryption;
+pub mod holdings;
 pub mod hub;
 pub mod hub_client;
 pub mod import;
@@ -27,6 +28,7 @@ pub use compact::CompactService;
 pub use demo::DemoService;
 pub use doctor::DoctorService;
 pub use encryption::EncryptionService;
+pub use holdings::{HoldingsAccount, HoldingsService};
 pub use hub::{compute_file_hash, HubService, PushOutcome, SyncBundle};
 pub use hub_client::HubClient;
 pub use import::{ImportOptions, ImportResult, ImportService, NumberFormat};
@@ -38,5 +40,5 @@ pub use status::{
     AccountSummary, DateRange, IntegrationStatus, StaleBalance, StatusService, StatusSummary,
     STALE_MANUAL_BALANCE_DAYS,
 };
-pub use sync::SyncService;
+pub use sync::{HoldingsSyncSummary, SyncService};
 pub use tag::{AutoTagResult, RuleFailure, TagResult, TagResultEntry, TagService};

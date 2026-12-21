@@ -7,7 +7,7 @@ use chrono::NaiveDate;
 use serde_json::Value as JsonValue;
 
 use crate::domain::result::Result;
-use crate::domain::{Account, BalanceSnapshot, Transaction};
+use crate::domain::{Account, BalanceSnapshot, HoldingsSnapshot, Transaction};
 
 /// Result of fetching accounts from a provider
 #[derive(Debug, Default)]
@@ -22,6 +22,15 @@ pub struct FetchAccountsResult {
 pub struct FetchTransactionsResult {
     /// Transactions keyed by provider account ID
     pub transactions: Vec<(String, Transaction)>,
+    pub warnings: Vec<String>,
+}
+
+/// Result of fetching investment holdings from a provider
+#[derive(Debug, Default)]
+pub struct FetchHoldingsResult {
+    /// One snapshot per account the provider reported holdings for.
+    /// Accounts the provider can't report holdings for are left out.
+    pub snapshots: Vec<HoldingsSnapshot>,
     pub warnings: Vec<String>,
 }
 
@@ -63,6 +72,12 @@ pub trait DataAggregationProvider: Send + Sync {
         account_ids: &[String],
         settings: &JsonValue,
     ) -> Result<FetchTransactionsResult>;
+
+    /// Fetch current investment holdings for the given provider account IDs.
+    /// Providers without holdings support return nothing.
+    fn get_holdings(&self, _account_ids: &[String], _settings: &JsonValue) -> Result<FetchHoldingsResult> {
+        Ok(FetchHoldingsResult::default())
+    }
 }
 
 /// Integration provider trait

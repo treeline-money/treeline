@@ -39,6 +39,7 @@ pub struct TreelineContext {
     pub config: Config,
     pub repository: Arc<DuckDbRepository>,
     pub status_service: StatusService,
+    pub holdings_service: HoldingsService,
     pub sync_service: SyncService,
     pub query_service: QueryService,
     pub tag_service: TagService,
@@ -87,6 +88,7 @@ impl TreelineContext {
 
         // Create services
         let status_service = StatusService::new(Arc::clone(&repository));
+        let holdings_service = HoldingsService::new(Arc::clone(&repository));
         let sync_service = SyncService::new(Arc::clone(&repository), treeline_dir.to_path_buf());
         let query_service = QueryService::new(Arc::clone(&repository));
         let tag_service = TagService::new(Arc::clone(&repository));
@@ -109,6 +111,7 @@ impl TreelineContext {
             config,
             repository,
             status_service,
+            holdings_service,
             sync_service,
             query_service,
             tag_service,

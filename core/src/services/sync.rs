@@ -20,6 +20,27 @@ use crate::services::{CompactService, TagService};
 /// file's blocks are free. `tl compact` still compacts unconditionally.
 const AUTO_COMPACT_MIN_FREE_RATIO: f64 = 0.2;
 
+/// Holdings snapshots newer than this many days are all kept; older ones are
+/// thinned to the last snapshot of each calendar month.
+pub const HOLDINGS_DAILY_RETENTION_DAYS: i64 = 90;
+
+/// Provider account IDs with `holdings: true` that are not skipped.
+pub fn holdings_enabled_accounts(settings: &serde_json::Value) -> Vec<String> {
+    settings
+        .get("accountSettings")
+        .and_then(|v| v.as_object())
+        .map(|m| {
+            m.iter()
+                .filter(|(_, a)| {
+                    a.get("holdings").and_then(|v| v.as_bool()).unwrap_or(false)
+                        && !a.get("disabled").and_then(|v| v.as_bool()).unwrap_or(false)
+                })
+                .map(|(k, _)| k.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// `from` date for Lunch Flow accounts with no transactions yet: early enough
 /// to mean "everything the bank provides".
 const LUNCHFLOW_HISTORY_START: chrono::NaiveDate = match chrono::NaiveDate::from_ymd_opt(2000, 1, 1) {
@@ -199,6 +220,7 @@ impl SyncService {
                 error: None,
                 auto_tag_failures: vec![],
                 discovered_accounts: vec![],
+                holdings: None,
             });
         }
 
@@ -384,6 +406,13 @@ impl SyncService {
             }
         }
 
+        // Holdings (opt-in per account). Not on dry runs or balances-only syncs.
+        let holdings = if dry_run || balances_only {
+            None
+        } else {
+            self.sync_holdings(provider.as_ref(), settings, &external_to_internal)
+        };
+
         // Skip transaction fetching entirely if balances_only mode
         let (discovered, new_count, skipped_count, auto_tag_failures) = if balances_only {
             (0, 0, 0, Vec::new())
@@ -431,6 +460,7 @@ impl SyncService {
                     error: None,
                     auto_tag_failures: vec![],
                     discovered_accounts,
+                    holdings,
                 });
             }
 
@@ -494,7 +524,63 @@ impl SyncService {
             error: None,
             auto_tag_failures,
             discovered_accounts,
+            holdings,
         })
+    }
+
+    /// Fetch and save holdings for accounts with `holdings: true` in their
+    /// account settings (and not skipped). Returns None when no account the
+    /// provider returned has holdings turned on.
+    fn sync_holdings(
+        &self,
+        provider: &dyn DataAggregationProvider,
+        settings: &serde_json::Value,
+        external_to_internal: &HashMap<String, Uuid>,
+    ) -> Option<HoldingsSyncSummary> {
+        let mut ext_ids: Vec<String> = holdings_enabled_accounts(settings)
+            .into_iter()
+            .filter(|ext| external_to_internal.contains_key(ext))
+            .collect();
+        if ext_ids.is_empty() {
+            return None;
+        }
+        ext_ids.sort();
+        let mut summary = HoldingsSyncSummary {
+            accounts: ext_ids.len() as i64,
+            ..Default::default()
+        };
+        let fetched = match provider.get_holdings(&ext_ids, settings) {
+            Ok(f) => f,
+            Err(e) => {
+                summary.warnings.push(format!("Failed to fetch holdings: {}", e));
+                return Some(summary);
+            }
+        };
+        summary.warnings.extend(fetched.warnings);
+        let today = Utc::now().date_naive();
+        let keep_daily_from = today - Duration::days(HOLDINGS_DAILY_RETENTION_DAYS);
+        for snapshot in &fetched.snapshots {
+            let Some(&account_id) = external_to_internal.get(&snapshot.provider_account_id) else {
+                continue;
+            };
+            match self.repository.save_holdings_snapshot(
+                account_id,
+                today,
+                snapshot,
+                provider.name(),
+                keep_daily_from,
+            ) {
+                Ok(n) => {
+                    summary.saved += 1;
+                    summary.positions += n as i64;
+                }
+                Err(e) => summary.warnings.push(format!(
+                    "Failed to save holdings for account {}: {}",
+                    snapshot.provider_account_id, e
+                )),
+            }
+        }
+        Some(summary)
     }
 
     /// Process transactions with deduplication logic
@@ -683,6 +769,22 @@ pub struct IntegrationSyncResult {
     /// Accounts discovered during sync (populated on dry runs for setup UI)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub discovered_accounts: Vec<DiscoveredAccount>,
+    /// Holdings fetched this sync (only when some account has holdings on)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub holdings: Option<HoldingsSyncSummary>,
+}
+
+/// What a sync did with investment holdings.
+#[derive(Debug, Default, Serialize)]
+pub struct HoldingsSyncSummary {
+    /// Accounts with holdings turned on that the provider returned
+    pub accounts: i64,
+    /// Accounts whose holdings were saved
+    pub saved: i64,
+    /// Positions saved across those accounts
+    pub positions: i64,
+    /// Holdings problems; these don't affect transaction freshness
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]

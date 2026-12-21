@@ -73,6 +73,12 @@ class FakeLunchFlow(http.server.BaseHTTPRequestHandler):
                 ],
                 "total": 3,
             }
+        elif len(parts) == 3 and parts[0] == "accounts" and parts[2] == "holdings":
+            sec = {"tickerSymbol": "TMKT", "figi": None, "cusp": "111111111", "isin": None,
+                   "name": "TOTAL MARKET INDEX", "currency": "USD"}
+            body = {"holdings": [{"security": sec, "quantity": 100, "price": 25.5, "value": 2550.0,
+                                  "costBasis": 2000.0, "currency": "USD"}],
+                    "totalValue": 2550.0, "currency": "USD"}
         else:
             self.send_response(404)
             self.end_headers()
@@ -311,6 +317,22 @@ def main():
              "same idempotency_key twice writes once and reports replayed", f"{replays} {rows}")
         ok, w = tool("query_write", {"sql": retry_sql.replace("e2e-retry'", "e2e-retry-2'"), "idempotency_key": "e2e-retry-1"})
         c.ok(not ok, "reusing a key for different SQL is refused", str(w)[:200])
+
+        print("MCP: holdings (opt-in)")
+        ok, hs = tool("holdings_settings")
+        accts = hs.get("accounts", []) if ok and isinstance(hs, dict) else []
+        c.ok(len(accts) == 2 and not any(a.get("holdings_enabled") for a in accts),
+             "holdings_settings lists Lunch Flow accounts, all off", str(hs)[:300])
+        ok, hs = tool("holdings_settings", {"enable": ["Account 0"]})
+        on = [a["name"] for a in hs.get("accounts", []) if a.get("holdings_enabled")] if ok and isinstance(hs, dict) else []
+        c.ok(on == ["Account 0"], "holdings_settings enables one account", str(hs)[:300])
+        ok, res = tool("sync", {"integration": "lunchflow"})
+        h = (res.get("results") or [{}])[0].get("holdings") if ok and isinstance(res, dict) else None
+        c.ok(isinstance(h, dict) and h.get("saved") == 1 and h.get("positions") == 1,
+             "sync saves holdings for the enabled account only", str(h)[:300])
+        ok, rows = tool("query", {"sql": "SELECT account_name, ticker, value::VARCHAR, gain::VARCHAR FROM holdings"})
+        c.ok(ok and isinstance(rows, dict) and rows.get("rows") == [["Account 0", "TMKT", "2550.00", "550.00"]],
+             "holdings view shows the position with gain", str(rows)[:300])
 
         print("Hub log")
         log.flush()

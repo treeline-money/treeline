@@ -14,7 +14,7 @@ use sqlparser::dialect::DuckDbDialect;
 use sqlparser::parser::Parser;
 use uuid::Uuid;
 
-use crate::domain::{Account, AutoTagRule, BalanceSnapshot, Transaction};
+use crate::domain::{Account, AutoTagRule, BalanceSnapshot, Holding, HoldingsSnapshot, Transaction};
 use crate::services::MigrationService;
 
 /// Number of database connections this process has opened. Each one is a
@@ -712,6 +712,148 @@ impl DuckDbRepository {
                 |row| row.get(0),
             )?;
             Ok(result.map(|s| parse_date(&s)))
+        })
+    }
+
+    /// Save one account's holdings for `as_of`, replacing any snapshot already
+    /// stored for that day, then apply retention for the account: snapshots
+    /// on or after `keep_daily_from` are kept, older ones only if they are the
+    /// account's latest snapshot in their calendar month. One transaction.
+    ///
+    /// Positions sharing a security key (e.g. tax lots) are merged. A position
+    /// that gains a CUSIP/ISIN/ticker keeps the `name:` key it had before in
+    /// this account, so its history doesn't split. Positions are stored sorted
+    /// by key, so identical holdings compare equal across databases.
+    /// Returns the number of positions stored.
+    pub fn save_holdings_snapshot(
+        &self,
+        account_id: Uuid,
+        as_of: NaiveDate,
+        snapshot: &HoldingsSnapshot,
+        source: &str,
+        keep_daily_from: NaiveDate,
+    ) -> Result<usize> {
+        const POSITIONS_TYPE: &str = r#"[{"security_key":"VARCHAR","name":"VARCHAR","ticker":"VARCHAR","cusip":"VARCHAR","isin":"VARCHAR","figi":"VARCHAR","quantity":"DECIMAL(24,8)","price":"DECIMAL(24,8)","value":"DECIMAL(18,2)","cost_basis":"DECIMAL(18,2)","currency":"VARCHAR"}]"#;
+        let account = account_id.to_string();
+        let day = as_of.format("%Y-%m-%d").to_string();
+        let cutoff = keep_daily_from.format("%Y-%m-%d").to_string();
+        self.with_connection_write(|conn| {
+            let name_keys: std::collections::HashSet<String> = {
+                let mut stmt = conn.prepare(
+                    "SELECT DISTINCT p.security_key
+                     FROM sys_holding_snapshots s, unnest(s.positions) AS u(p)
+                     WHERE s.account_id = ? AND p.security_key LIKE 'name:%'",
+                )?;
+                let rows = stmt.query_map(params![account], |r| r.get::<_, String>(0))?;
+                rows.filter_map(|r| r.ok()).collect()
+            };
+
+            let mut merged: std::collections::BTreeMap<String, Holding> =
+                std::collections::BTreeMap::new();
+            for h in &snapshot.holdings {
+                let mut key = h.security_key();
+                if !key.starts_with("name:") {
+                    if let Some(nk) = h.name_key() {
+                        if name_keys.contains(&nk) {
+                            key = nk;
+                        }
+                    }
+                }
+                match merged.get_mut(&key) {
+                    None => {
+                        merged.insert(key, h.clone());
+                    }
+                    Some(m) => {
+                        let add = |a: Option<Decimal>, b: Option<Decimal>| match (a, b) {
+                            (Some(x), Some(y)) => Some(x + y),
+                            _ => None,
+                        };
+                        m.quantity = add(m.quantity, h.quantity);
+                        m.value = add(m.value, h.value);
+                        m.cost_basis = add(m.cost_basis, h.cost_basis);
+                    }
+                }
+            }
+            let dec = |d: Option<Decimal>| d.map(|x| x.to_string());
+            let positions: Vec<serde_json::Value> = merged
+                .iter()
+                .map(|(key, h)| {
+                    serde_json::json!({
+                        "security_key": key,
+                        "name": h.name,
+                        "ticker": h.ticker,
+                        "cusip": h.cusip,
+                        "isin": h.isin,
+                        "figi": h.figi,
+                        "quantity": dec(h.quantity),
+                        "price": dec(h.price),
+                        "value": dec(h.value),
+                        "cost_basis": dec(h.cost_basis),
+                        "currency": h.currency,
+                    })
+                })
+                .collect();
+            let positions_json = serde_json::to_string(&positions)?;
+
+            conn.execute_batch("BEGIN TRANSACTION")?;
+            let outcome = (|| -> Result<usize> {
+                conn.execute(
+                    "DELETE FROM sys_holding_snapshots WHERE account_id = ? AND as_of = CAST(? AS DATE)",
+                    params![account, day],
+                )?;
+                conn.execute(
+                    "INSERT INTO sys_holding_snapshots
+                        (account_id, as_of, total_value, position_count, currency, source, positions)
+                     VALUES (?, CAST(? AS DATE), CAST(? AS DECIMAL(18,2)), ?, ?, ?, from_json(?, ?))",
+                    params![
+                        account,
+                        day,
+                        dec(snapshot.total_value),
+                        positions.len() as i64,
+                        snapshot.currency,
+                        source,
+                        positions_json,
+                        POSITIONS_TYPE
+                    ],
+                )?;
+                conn.execute(
+                    "DELETE FROM sys_holding_snapshots s
+                     WHERE s.account_id = ? AND s.as_of < CAST(? AS DATE)
+                       AND s.as_of < (SELECT max(t.as_of) FROM sys_holding_snapshots t
+                                      WHERE t.account_id = s.account_id
+                                        AND date_trunc('month', t.as_of) = date_trunc('month', s.as_of))",
+                    params![account, cutoff],
+                )?;
+                Ok(positions.len())
+            })();
+            match outcome {
+                Ok(n) => {
+                    conn.execute_batch("COMMIT")?;
+                    Ok(n)
+                }
+                Err(e) => {
+                    let _ = conn.execute_batch("ROLLBACK");
+                    Err(e)
+                }
+            }
+        })
+    }
+
+    /// Latest holdings snapshot per account: account_id -> (as_of, positions).
+    pub fn get_latest_holdings_by_account(&self) -> Result<HashMap<String, (String, i64)>> {
+        self.with_connection(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT account_id, strftime(max(as_of), '%Y-%m-%d'),
+                        arg_max(position_count, as_of)
+                 FROM sys_holding_snapshots GROUP BY account_id",
+            )?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, (r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))
+                })?
+                .filter_map(|r| r.ok())
+                .collect();
+            Ok(rows)
         })
     }
 

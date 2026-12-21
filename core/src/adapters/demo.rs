@@ -11,7 +11,7 @@ use chrono::{Datelike, Duration, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
-use crate::domain::{Account, BalanceSnapshot, Transaction};
+use crate::domain::{Account, BalanceSnapshot, Holding, HoldingsSnapshot, Transaction};
 
 /// Generate demo accounts
 pub fn generate_demo_accounts() -> Vec<Account> {
@@ -629,6 +629,51 @@ pub fn generate_demo_balance_snapshots() -> Vec<BalanceSnapshot> {
 /// three months (including the current one) matching the demo tag vocabulary,
 /// plus one rollover into the current month. Keeps the Budget plugin populated
 /// in demo mode and gives the query cookbook's budget queries rows to return.
+/// Demo investment holdings: (account, as_of, snapshot). Today's snapshots
+/// roughly match the demo balances; a snapshot from about a month ago shows history.
+pub fn generate_demo_holdings() -> Vec<(Uuid, NaiveDate, HoldingsSnapshot)> {
+    let brokerage = Uuid::parse_str("55555555-5555-5555-5555-555555555555").unwrap();
+    let retirement = Uuid::parse_str("66666666-6666-6666-6666-666666666666").unwrap();
+    let today = Utc::now().date_naive();
+    let d = |cents: i64| Some(Decimal::new(cents, 2));
+    let pos = |name: &str, ticker: Option<&str>, cusip: Option<&str>, qty: i64, price_c: i64, basis_c: Option<i64>| Holding {
+        name: Some(name.to_string()),
+        ticker: ticker.map(str::to_string),
+        cusip: cusip.map(str::to_string),
+        quantity: Some(Decimal::new(qty, 3)),
+        price: d(price_c),
+        value: Some((Decimal::new(qty, 3) * Decimal::new(price_c, 2)).round_dp(2)),
+        cost_basis: basis_c.and_then(d),
+        currency: Some("USD".to_string()),
+        ..Default::default()
+    };
+    let snapshot = |account: Uuid, holdings: Vec<Holding>| {
+        let total = holdings.iter().filter_map(|h| h.value).sum();
+        HoldingsSnapshot {
+            provider_account_id: account.to_string(),
+            total_value: Some(total),
+            currency: Some("USD".to_string()),
+            holdings,
+        }
+    };
+    let brokerage_today = vec![
+        pos("VANGUARD TOTAL STOCK MARKET ETF", Some("VTI"), Some("922908769"), 120_000, 30000, Some(3_120_000)),
+        pos("APPLE INC", Some("AAPL"), Some("037833100"), 30_000, 25000, Some(540_000)),
+        pos("FIDELITY GOVERNMENT MONEY MARKET", Some("SPAXX"), Some("31617H102"), 4_323_150, 100, None),
+    ];
+    let brokerage_last_month = vec![
+        pos("VANGUARD TOTAL STOCK MARKET ETF", Some("VTI"), Some("922908769"), 115_000, 29250, Some(2_970_000)),
+        pos("APPLE INC", Some("AAPL"), Some("037833100"), 30_000, 24120, Some(540_000)),
+        pos("FIDELITY GOVERNMENT MONEY MARKET", Some("SPAXX"), Some("31617H102"), 5_811_640, 100, None),
+    ];
+    let retirement_today = vec![pos("TARGET RETIREMENT 2055 TRUST", None, None, 575_500, 15540, None)];
+    vec![
+        (brokerage, today - Duration::days(35), snapshot(brokerage, brokerage_last_month)),
+        (brokerage, today, snapshot(brokerage, brokerage_today)),
+        (retirement, today, snapshot(retirement, retirement_today)),
+    ]
+}
+
 pub fn generate_demo_budget_sql() -> Vec<String> {
     let now = Utc::now();
     let months: Vec<String> = (0..3)

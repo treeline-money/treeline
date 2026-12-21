@@ -10,6 +10,7 @@ use anyhow::Result;
 
 use crate::adapters::demo::{
     generate_demo_accounts, generate_demo_balance_snapshots, generate_demo_budget_sql,
+    generate_demo_holdings,
     generate_demo_transactions,
 };
 use crate::adapters::duckdb::DuckDbRepository;
@@ -80,6 +81,12 @@ impl DemoService {
         // Seed Budget plugin data
         for sql in generate_demo_budget_sql() {
             repository.execute_sql(&sql)?;
+        }
+
+        // Demo investment holdings
+        let keep_daily_from = chrono::Utc::now().date_naive() - chrono::Duration::days(90);
+        for (account, as_of, snapshot) in generate_demo_holdings() {
+            repository.save_holdings_snapshot(account, as_of, &snapshot, "demo", keep_daily_from)?;
         }
 
         Ok(())

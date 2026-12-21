@@ -4,6 +4,7 @@ pub mod backup;
 pub mod compact;
 pub mod demo;
 pub mod doctor;
+pub mod holdings;
 pub mod encrypt;
 pub mod hub;
 pub mod import;

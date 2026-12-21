@@ -10,7 +10,7 @@ mod commands;
 mod output;
 
 use commands::{
-    backup, compact, demo, doctor, encrypt, hub, import, mcp, plugin, query, schema, serve, setup,
+    backup, compact, demo, doctor, holdings, encrypt, hub, import, mcp, plugin, query, schema, serve, setup,
     status, sync, tag, update,
 };
 
@@ -162,6 +162,15 @@ enum Commands {
     Backup {
         #[command(subcommand)]
         command: backup::BackupCommands,
+    },
+
+    /// Show or change which accounts collect investment holdings
+    Holdings {
+        #[command(subcommand)]
+        command: Option<holdings::HoldingsCommands>,
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
     },
 
     /// Compact the database
@@ -357,6 +366,7 @@ fn run(cli: Cli) -> Result<()> {
             json,
         } => tag::run(&tags, ids, replace, json),
         Commands::Backup { command } => backup::run(command),
+        Commands::Holdings { command, json } => holdings::run(command, json),
         Commands::Compact { skip_backup, json } => compact::run(skip_backup, json),
         Commands::Doctor { verbose, json } => doctor::run(verbose, json),
         Commands::Encrypt {

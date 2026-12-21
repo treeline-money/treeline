@@ -7,6 +7,6 @@ mod data_provider;
 mod repository;
 
 pub use data_provider::{
-    DataAggregationProvider, FetchAccountsResult, FetchTransactionsResult, IntegrationProvider,
+    DataAggregationProvider, FetchAccountsResult, FetchHoldingsResult, FetchTransactionsResult, IntegrationProvider,
 };
 pub use repository::Repository;

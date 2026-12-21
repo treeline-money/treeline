@@ -375,6 +375,35 @@ WHERE month = (SELECT max(month) FROM plugin_budget.categories
 
 This is a write, so it needs `tl query --allow-writes` or the MCP `query_write` tool; the `NOT EXISTS` guard makes it safe to run repeatedly. The copied `expected` amounts are last month's plan, not this month's — review them with the user afterward rather than assuming they still apply.
 
+## Investment holdings
+
+Holdings are **off by default**. They're turned on per account (Lunch Flow accounts only) with the MCP `holdings_settings` tool or `tl holdings enable "<account>"`, and saved on each sync after that. Older hubs without the `holdings_settings` tool have no holdings.
+
+- `holdings` view: the latest snapshot per account, one row per position: `account_name`, `as_of`, `security_key`, `name`, `ticker`, `cusip`, `isin`, `figi`, `quantity`, `price` (per unit), `value`, `cost_basis` (**total** for the position, not per unit), `gain` (`value - cost_basis`, null when the basis is unknown), `weight` (share of the account), `currency`.
+- `holdings_history` view: the same columns for every stored snapshot.
+- `sys_holding_snapshots`: one row per account per sync day (`as_of`, UTC) with the provider's `total_value`, `position_count` and the positions nested in a `positions` list. A row with `position_count = 0` means the account was synced and holds nothing; no row means it wasn't synced that day. Use the views for positions.
+
+```sql
+-- What do I own, largest first
+SELECT account_name, name, ticker, quantity, value, gain, round(weight * 100, 1) AS pct_of_account
+FROM holdings
+ORDER BY value DESC;
+
+-- How a position changed over time (by security_key, not name)
+SELECT as_of, quantity, price, value
+FROM holdings_history
+WHERE security_key = 'cusip:037833100'
+ORDER BY as_of;
+```
+
+Rules:
+
+- **Holdings break down an account's balance.** Never add them to net worth on top of balances.
+- **Compare positions over time by `security_key`**: `cusip:…`, else `isin:…`, else `ticker:…`, else `name:…` (some 401(k) funds have no identifiers at all). A position missing from a later snapshot was sold or moved, not lost.
+- **History thins out with age.** Every snapshot from the last 90 days is kept; older months keep only their last snapshot, under its real date. For "holdings at the end of March", use the latest snapshot on or before Mar 31 and say its date.
+- **`as_of` is when Treeline fetched the data, not the price date.** Mutual fund prices are usually the previous close.
+- **Asset allocation isn't stored.** Providers don't report what's inside a fund. To answer "stocks vs bonds", classify each holding yourself: look through target-date and other blended funds instead of counting them as 100% stocks, treat money market funds as cash, and tell the user which assumptions you made. A 401(k) fund with no ticker is often a collective trust version of a public fund; say which one you looked up.
+
 ## Gotchas for agents
 
 Things agents running Treeline every day have tripped over.
