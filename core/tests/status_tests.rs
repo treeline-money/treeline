@@ -263,3 +263,41 @@ fn partial_or_balances_only_syncs_do_not_count_as_fresh() {
     sync.sync(Some("lunchflow"), false, false, None).unwrap();
     assert!(last_synced(&status, "lunchflow").is_some());
 }
+
+#[test]
+fn lunchflow_requests_use_date_filters() {
+    let (base, log) = fake_lunchflow(2, 3);
+    let (_temp, _repo, sync, _status) = setup();
+    sync.setup_lunchflow("test-key", Some(&base)).unwrap();
+    let today = Utc::now().date_naive();
+    let tx_requests = |log: &Arc<Mutex<Vec<String>>>| -> Vec<String> {
+        let mut entries = log.lock().unwrap();
+        let out = entries.iter().filter(|p| p.contains("/transactions")).cloned().collect();
+        entries.clear();
+        out
+    };
+    tx_requests(&log);
+
+    // First sync: accounts have no transactions yet, so full history.
+    sync.sync(Some("lunchflow"), false, false, None).unwrap();
+    let first = tx_requests(&log);
+    assert_eq!(first.len(), 2, "{first:?}");
+    for p in &first {
+        assert!(p.contains("include_pending=true"), "{p}");
+        assert!(p.contains("from=2000-01-01"), "{p}");
+        assert!(p.contains(&format!("to={today}")), "{p}");
+    }
+
+    // Next sync: incremental window (latest transaction minus 7 days).
+    sync.sync(Some("lunchflow"), false, false, None).unwrap();
+    let second = tx_requests(&log);
+    let from = today - chrono::Duration::days(7);
+    assert_eq!(second.len(), 2, "{second:?}");
+    assert!(second.iter().all(|p| p.contains(&format!("from={from}"))), "{second:?}");
+
+    // An explicit lookback applies to every account.
+    sync.sync(Some("lunchflow"), false, false, Some(30)).unwrap();
+    let third = tx_requests(&log);
+    let from = today - chrono::Duration::days(30);
+    assert!(third.iter().all(|p| p.contains(&format!("from={from}"))), "{third:?}");
+}

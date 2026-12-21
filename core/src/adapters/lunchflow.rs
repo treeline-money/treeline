@@ -317,14 +317,12 @@ impl LunchflowClient {
         Ok((balance, balance_response.balance.currency))
     }
 
-    /// Fetch transactions for specific accounts
-    ///
-    /// Note: The Lunchflow API does not support date filtering - it returns all transactions.
-    /// The start_date and end_date parameters are kept for API compatibility but are ignored.
+    /// Fetch transactions for specific accounts, posted between `start_date`
+    /// and `end_date` inclusive (the API's `from`/`to` filters).
     pub fn get_transactions(
         &self,
-        _start_date: NaiveDate,
-        _end_date: NaiveDate,
+        start_date: NaiveDate,
+        end_date: NaiveDate,
         account_ids: Option<&[String]>,
     ) -> Result<SyncedTransactions> {
         let mut all_transactions = Vec::new();
@@ -345,7 +343,7 @@ impl LunchflowClient {
         };
 
         for account_id in ids_to_fetch {
-            match self.fetch_account_transactions(&account_id, true) {
+            match self.fetch_account_transactions(&account_id, true, start_date, end_date) {
                 Ok(txs) => {
                     for lf_tx in txs {
                         let tx = self.map_transaction(&lf_tx);
@@ -372,10 +370,16 @@ impl LunchflowClient {
         &self,
         account_id: &str,
         include_pending: bool,
+        start_date: NaiveDate,
+        end_date: NaiveDate,
     ) -> Result<Vec<LunchflowTransaction>> {
         let url = format!(
-            "{}/accounts/{}/transactions?include_pending={}",
-            self.base_url, account_id, include_pending
+            "{}/accounts/{}/transactions?include_pending={}&from={}&to={}",
+            self.base_url,
+            account_id,
+            include_pending,
+            start_date.format("%Y-%m-%d"),
+            end_date.format("%Y-%m-%d")
         );
 
         let response = self

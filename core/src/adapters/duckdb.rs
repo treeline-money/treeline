@@ -715,6 +715,21 @@ impl DuckDbRepository {
         })
     }
 
+    /// IDs of accounts that have at least one (non-deleted) transaction.
+    pub fn get_account_ids_with_transactions(&self) -> Result<std::collections::HashSet<Uuid>> {
+        self.with_connection(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT DISTINCT account_id::VARCHAR FROM sys_transactions WHERE deleted_at IS NULL",
+            )?;
+            let ids = stmt
+                .query_map([], |row| row.get::<_, String>(0))?
+                .filter_map(|r| r.ok())
+                .filter_map(|s| Uuid::parse_str(&s).ok())
+                .collect();
+            Ok(ids)
+        })
+    }
+
     pub fn get_balance_snapshot_count(&self) -> Result<i64> {
         self.with_connection(|conn| {
             let count: i64 =

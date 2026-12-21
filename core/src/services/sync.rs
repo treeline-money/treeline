@@ -13,12 +13,19 @@ use crate::adapters::demo::DemoDataProvider;
 use crate::adapters::duckdb::DuckDbRepository;
 use crate::adapters::lunchflow::LunchflowProvider;
 use crate::adapters::simplefin::SimpleFINProvider;
-use crate::ports::{DataAggregationProvider, IntegrationProvider};
+use crate::ports::{DataAggregationProvider, FetchTransactionsResult, IntegrationProvider};
 use crate::services::{CompactService, TagService};
 
 /// Auto-compact after sync only once at least this share of the database
 /// file's blocks are free. `tl compact` still compacts unconditionally.
 const AUTO_COMPACT_MIN_FREE_RATIO: f64 = 0.2;
+
+/// `from` date for Lunch Flow accounts with no transactions yet: early enough
+/// to mean "everything the bank provides".
+const LUNCHFLOW_HISTORY_START: chrono::NaiveDate = match chrono::NaiveDate::from_ymd_opt(2000, 1, 1) {
+    Some(d) => d,
+    None => panic!("valid date"),
+};
 
 /// Sync service for account and transaction synchronization
 pub struct SyncService {
@@ -427,8 +434,35 @@ impl SyncService {
                 });
             }
 
-            let txs_result =
-                provider.get_transactions(start_date, end_date, &ext_account_ids, settings)?;
+            let txs_result = if name == "lunchflow" && lookback_days.is_none() {
+                // Lunch Flow fetches each account separately, so splitting
+                // costs no extra requests. Accounts that already have
+                // transactions get the incremental window; accounts with none
+                // yet (newly connected or un-skipped) get their full history,
+                // as before Lunch Flow supported date filters.
+                let with_txs = self.repository.get_account_ids_with_transactions()?;
+                let (known, fresh): (Vec<String>, Vec<String>) =
+                    ext_account_ids.iter().cloned().partition(|ext| {
+                        external_to_internal
+                            .get(ext)
+                            .is_some_and(|id| with_txs.contains(id))
+                    });
+                let mut combined = FetchTransactionsResult {
+                    transactions: Vec::new(),
+                    warnings: Vec::new(),
+                };
+                for (ids, from) in [(known, start_date), (fresh, LUNCHFLOW_HISTORY_START)] {
+                    if ids.is_empty() {
+                        continue;
+                    }
+                    let part = provider.get_transactions(from, end_date, &ids, settings)?;
+                    combined.transactions.extend(part.transactions);
+                    combined.warnings.extend(part.warnings);
+                }
+                combined
+            } else {
+                provider.get_transactions(start_date, end_date, &ext_account_ids, settings)?
+            };
             provider_warnings.extend(txs_result.warnings);
 
             // Process transactions with deduplication
