@@ -148,13 +148,17 @@ pub fn tool_definitions() -> Value {
             },
             {
                 "name": "query_write",
-                "description": "Execute a SQL query with write access (INSERT, UPDATE, DELETE, CREATE TABLE). Use for modifying data like creating plugin tables or updating records. Always confirm with the user before running write queries.",
+                "description": "Execute a SQL query with write access (INSERT, UPDATE, DELETE, CREATE TABLE). Use for modifying data like creating plugin tables or updating records. Always confirm with the user before running write queries. Pass a fresh idempotency_key with every write that must not run twice (INSERTs especially): if the call is retried with the same key and SQL, the write is not repeated and the original result comes back with replayed: true.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "sql": {
                             "type": "string",
                             "description": "SQL query to execute (may include writes)"
+                        },
+                        "idempotency_key": {
+                            "type": "string",
+                            "description": "Optional. A unique string you generate per intended write (e.g. a UUID). Reuse it only when retrying that same write; never reuse it for different SQL. One statement per call; no BEGIN/COMMIT in the SQL."
                         }
                     },
                     "required": ["sql"],
@@ -340,7 +344,10 @@ pub fn execute_tool(name: &str, args: &Value) -> Result<Value, String> {
                 .get("sql")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing required parameter: sql")?;
-            tool_query(sql, true)
+            match args.get("idempotency_key").and_then(|v| v.as_str()) {
+                Some(key) => tool_query_write_once(sql, key),
+                None => tool_query(sql, true),
+            }
         }
         "sync" => {
             let integration = args.get("integration").and_then(|v| v.as_str());
@@ -407,6 +414,19 @@ fn tool_query(sql: &str, allow_writes: bool) -> Result<Value, String> {
     };
     let result = result.map_err(|e| e.to_string())?;
     serde_json::to_value(&result).map_err(|e| e.to_string())
+}
+
+fn tool_query_write_once(sql: &str, key: &str) -> Result<Value, String> {
+    let ctx = get_context().map_err(|e| e.to_string())?;
+    let (result, replayed) = ctx
+        .query_service
+        .execute_sql_idempotent(sql, key)
+        .map_err(|e| e.to_string())?;
+    let mut value = serde_json::to_value(&result).map_err(|e| e.to_string())?;
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("replayed".to_string(), json!(replayed));
+    }
+    Ok(value)
 }
 
 fn tool_sync(

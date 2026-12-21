@@ -285,7 +285,7 @@ def main():
 
         # A manual account with a 60-day-old balance shows up as stale.
         acct = "00000000-0000-4000-8000-00000000e2e0"
-        old = str(dt.date.today() - dt.timedelta(days=60))
+        old = str(dt.datetime.now(dt.timezone.utc).date() - dt.timedelta(days=60))  # status counts days in UTC
         ok, w = tool("query_write", {"sql":
             f"INSERT INTO sys_accounts (account_id, name, currency, is_manual, created_at, updated_at) "
             f"VALUES ('{acct}', 'E2E House', 'USD', true, TIMESTAMP '{old} 00:00:00', TIMESTAMP '{old} 00:00:00')"})
@@ -298,6 +298,19 @@ def main():
         stale = [b for b in st.get("stale_manual_balances", [])] if ok else []
         c.ok(len(stale) == 1 and stale[0]["name"] == "E2E House" and stale[0]["days_old"] == 60,
              "stale_manual_balances flags the 60-day-old manual balance", str(stale))
+
+        print("MCP: retried write with an idempotency key")
+        retry_sql = (f"INSERT INTO sys_balance_snapshots (snapshot_id, account_id, balance, snapshot_time, created_at, updated_at) "
+                     f"VALUES ('e2e-retry', '{acct}', 1, TIMESTAMP '{old} 13:00:00', TIMESTAMP '{old} 13:00:00', TIMESTAMP '{old} 13:00:00')")
+        ok1, w1 = tool("query_write", {"sql": retry_sql, "idempotency_key": "e2e-retry-1"})
+        ok2, w2 = tool("query_write", {"sql": retry_sql, "idempotency_key": "e2e-retry-1"})
+        replays = [w.get("replayed") if isinstance(w, dict) else None for w in (w1, w2)]
+        ok, n = tool("query", {"sql": "SELECT count(*) FROM sys_balance_snapshots WHERE snapshot_id = 'e2e-retry'"})
+        rows = n.get("rows") if ok and isinstance(n, dict) else None
+        c.ok(ok1 and ok2 and replays == [False, True] and rows == [[1]],
+             "same idempotency_key twice writes once and reports replayed", f"{replays} {rows}")
+        ok, w = tool("query_write", {"sql": retry_sql.replace("e2e-retry'", "e2e-retry-2'"), "idempotency_key": "e2e-retry-1"})
+        c.ok(not ok, "reusing a key for different SQL is refused", str(w)[:200])
 
         print("Hub log")
         log.flush()

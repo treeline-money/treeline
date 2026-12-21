@@ -39,6 +39,12 @@ impl QueryService {
         self.repository.execute_sql(sql)
     }
 
+    /// Execute a write at most once per idempotency key.
+    /// Returns the result and whether it was replayed from an earlier call.
+    pub fn execute_sql_idempotent(&self, sql: &str, key: &str) -> Result<(QueryResult, bool)> {
+        self.repository.execute_sql_idempotent(sql, key)
+    }
+
     /// Execute parameterized SQL (read or write)
     ///
     /// Parameters are passed as JSON values and bound to ? placeholders.

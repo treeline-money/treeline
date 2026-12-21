@@ -1696,6 +1696,82 @@ impl DuckDbRepository {
         }
     }
 
+    /// Execute a write at most once per `idempotency_key`.
+    ///
+    /// The write and its receipt commit in one transaction under the DB lock,
+    /// so a retried call (same key) gets the stored result back instead of
+    /// running the write again: `(result, replayed)`. Reusing a key for
+    /// different SQL is an error. Read-only SQL runs normally with no receipt.
+    pub fn execute_sql_idempotent(
+        &self,
+        sql: &str,
+        idempotency_key: &str,
+    ) -> Result<(QueryResult, bool)> {
+        let key = idempotency_key.trim();
+        if key.is_empty() || key.len() > 200 {
+            return Err(anyhow!("idempotency_key must be 1-200 characters"));
+        }
+        let is_select = parse_statements(sql)?
+            .map(|stmts| statements_are_read_only(&stmts))
+            .unwrap_or(false);
+        if is_select {
+            return Ok((self.execute_sql(sql)?, false));
+        }
+
+        use duckdb::OptionalExt;
+        use sha2::{Digest, Sha256};
+        let sql_hash = format!("{:x}", Sha256::digest(sql.trim().as_bytes()));
+
+        self.with_connection_write(|conn| {
+            let existing: Option<(String, String)> = conn
+                .query_row(
+                    "SELECT sql_hash, result FROM sys_write_receipts WHERE idempotency_key = ?",
+                    params![key],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            if let Some((stored_hash, stored_result)) = existing {
+                if stored_hash != sql_hash {
+                    return Err(anyhow!(
+                        "idempotency_key was already used for a different query; use a new key for a new write"
+                    ));
+                }
+                let result: QueryResult = serde_json::from_str(&stored_result)
+                    .context("Stored write receipt is unreadable")?;
+                return Ok((result, true));
+            }
+
+            conn.execute_batch("BEGIN TRANSACTION")?;
+            let outcome = (|| -> Result<QueryResult> {
+                let affected = conn.execute(sql, [])?;
+                let result = QueryResult {
+                    columns: vec!["affected_rows".to_string()],
+                    rows: vec![vec![serde_json::json!(affected)]],
+                    row_count: 1,
+                };
+                conn.execute(
+                    "DELETE FROM sys_write_receipts WHERE created_at < now()::TIMESTAMP - INTERVAL 30 DAY",
+                    [],
+                )?;
+                conn.execute(
+                    "INSERT INTO sys_write_receipts (idempotency_key, sql_hash, result) VALUES (?, ?, ?)",
+                    params![key, sql_hash, serde_json::to_string(&result)?],
+                )?;
+                Ok(result)
+            })();
+            match outcome {
+                Ok(result) => {
+                    conn.execute_batch("COMMIT")?;
+                    Ok((result, false))
+                }
+                Err(e) => {
+                    let _ = conn.execute_batch("ROLLBACK");
+                    Err(e)
+                }
+            }
+        })
+    }
+
     /// Execute parameterized SQL (read or write)
     ///
     /// Parameters are passed as JSON values and bound to ? placeholders.
@@ -2491,7 +2567,7 @@ impl DuckDbRepository {
 }
 
 /// Query result structure
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct QueryResult {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<serde_json::Value>>,
