@@ -38,3 +38,5 @@ desktop/src-tauri/binaries/
 .claude/*
 !.claude/commands/
 .env
+
+__pycache__/
