@@ -59,6 +59,31 @@ pub fn run(
                 "    Skipped: {} (already exists)",
                 sync_result.transaction_stats.skipped
             );
+            if let Some(h) = &sync_result.holdings {
+                println!(
+                    "  Holdings: {} position(s) saved for {} of {} account(s)",
+                    h.positions, h.saved, h.accounts
+                );
+                for w in &h.warnings {
+                    println!("    {} {}", "Warning:".yellow(), w);
+                }
+            }
+            if !sync_result.issues.is_empty() {
+                println!("  {} Some data wasn't fetched:", "Warning:".yellow());
+                for issue in &sync_result.issues {
+                    let about = match (&issue.account_name, &issue.connection) {
+                        (Some(a), _) => format!("{}: ", a),
+                        (None, Some(c)) => format!("{}: ", c),
+                        _ => String::new(),
+                    };
+                    println!("    - {}{}", about, issue.message);
+                    println!("      {}", what_to_do(issue.kind, &sync_result.integration).dimmed());
+                }
+            } else {
+                for w in &sync_result.provider_warnings {
+                    println!("  {} {}", "Warning:".yellow(), w);
+                }
+            }
             // Show auto-tag failures if any
             if !sync_result.auto_tag_failures.is_empty() {
                 println!("  {} Auto-tag rule failures:", "Warning:".yellow());
@@ -78,4 +103,21 @@ pub fn run(
     }
 
     Ok(())
+}
+
+/// One line of advice per kind of sync problem.
+fn what_to_do(kind: treeline_core::ports::IssueKind, integration: &str) -> String {
+    use treeline_core::ports::IssueKind;
+    let provider = match integration {
+        "simplefin" => "SimpleFIN Bridge (bridge.simplefin.org)",
+        "lunchflow" => "the Lunch Flow dashboard (lunchflow.app)",
+        other => other,
+    };
+    match kind {
+        IssueKind::Reconnect => format!("Sign in to this bank again in {}.", provider),
+        IssueKind::Credentials => format!("Set up {} again with `tl setup`.", integration),
+        IssueKind::Payment => format!("Check your subscription in {}.", provider),
+        IssueKind::RetryLater => "Temporary; sync again later.".to_string(),
+        IssueKind::Other => "See the message above.".to_string(),
+    }
 }

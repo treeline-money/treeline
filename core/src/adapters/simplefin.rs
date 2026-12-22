@@ -13,6 +13,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::domain::{Account, BalanceSnapshot, Transaction};
+use crate::ports::{IssueKind, ProviderIssue, RequestFailure};
 
 /// SimpleFIN API client
 #[derive(Debug)]
@@ -23,12 +24,124 @@ pub struct SimpleFINClient {
     password: String,
 }
 
-/// SimpleFIN API response for accounts
-#[derive(Debug, Deserialize)]
+/// SimpleFIN API response for accounts.
+///
+/// Parses both protocol versions: v1 reports problems as `errors` (display
+/// strings) and the bank as `org` on each account; v2 reports `errlist`
+/// (coded errors) and the bank as a `connections` entry named by the
+/// account's `conn_id`. Every field is optional so either shape, or a mix,
+/// parses.
+#[derive(Debug, Default, Deserialize)]
 pub struct AccountsResponse {
+    #[serde(default)]
     pub accounts: Vec<SimpleFINAccount>,
     #[serde(default)]
-    pub errors: Vec<String>,
+    pub errors: Option<Vec<String>>,
+    #[serde(default)]
+    pub errlist: Option<Vec<SimpleFINError>>,
+    #[serde(default)]
+    pub connections: Option<Vec<SimpleFINConnection>>,
+}
+
+/// A coded error (protocol v2).
+#[derive(Debug, Clone, Deserialize)]
+pub struct SimpleFINError {
+    pub code: String,
+    #[serde(default)]
+    pub msg: String,
+    #[serde(default)]
+    pub conn_id: Option<String>,
+    #[serde(default)]
+    pub account_id: Option<String>,
+}
+
+/// A bank connection (protocol v2).
+#[derive(Debug, Clone, Deserialize)]
+pub struct SimpleFINConnection {
+    pub conn_id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub org_url: Option<String>,
+}
+
+impl AccountsResponse {
+    fn connection(&self, conn_id: Option<&str>) -> Option<&SimpleFINConnection> {
+        let id = conn_id?;
+        self.connections.as_ref()?.iter().find(|c| c.conn_id == id)
+    }
+
+    /// Warnings (display strings, sanitized) and their structured issues.
+    /// Coded v2 errors win when present; otherwise each v1 string is an
+    /// issue of kind Other.
+    pub fn problems(&self) -> (Vec<String>, Vec<ProviderIssue>) {
+        let mut warnings = Vec::new();
+        let mut issues = Vec::new();
+        match self.errlist.as_deref() {
+            Some(list) if !list.is_empty() => {
+                for e in list {
+                    let connection = self
+                        .connection(e.conn_id.as_deref())
+                        .and_then(|c| c.name.clone());
+                    let message = match sanitize_message(&e.msg) {
+                        m if !m.is_empty() => m,
+                        _ => format!("SimpleFIN error {}", e.code),
+                    };
+                    warnings.push(message.clone());
+                    issues.push(ProviderIssue {
+                        kind: issue_kind(&e.code),
+                        code: Some(e.code.clone()),
+                        message,
+                        provider_account_id: e.account_id.clone(),
+                        connection,
+                    });
+                }
+            }
+            _ => {
+                for e in self.errors.as_deref().unwrap_or_default() {
+                    let message = sanitize_message(e);
+                    if message.is_empty() {
+                        continue;
+                    }
+                    warnings.push(message.clone());
+                    issues.push(ProviderIssue {
+                        kind: IssueKind::Other,
+                        code: None,
+                        message,
+                        provider_account_id: None,
+                        connection: None,
+                    });
+                }
+            }
+        }
+        (warnings, issues)
+    }
+}
+
+/// What a SimpleFIN v2 error code means for the user. Unknown subcodes fall
+/// back to their prefix, as the protocol asks.
+pub fn issue_kind(code: &str) -> IssueKind {
+    match code {
+        "con.auth" => IssueKind::Reconnect,
+        "gen.auth" => IssueKind::Credentials,
+        "act.failed" | "act.missingdata" => IssueKind::RetryLater,
+        _ => IssueKind::Other,
+    }
+}
+
+/// Bridge messages are shown to users and agents: keep them to one line of
+/// printable text and a sane length.
+fn sanitize_message(msg: &str) -> String {
+    let clean: String = msg
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.chars().count() > 300 {
+        format!("{}…", clean.chars().take(300).collect::<String>())
+    } else {
+        clean
+    }
 }
 
 /// SimpleFIN account from API
@@ -46,6 +159,9 @@ pub struct SimpleFINAccount {
     pub balance_date: Option<i64>,
     #[serde(default)]
     pub org: Option<SimpleFINOrg>,
+    /// Protocol v2: the connection (bank login) this account belongs to.
+    #[serde(default)]
+    pub conn_id: Option<String>,
     #[serde(default)]
     pub transactions: Vec<SimpleFINTransaction>,
 }
@@ -89,10 +205,12 @@ pub struct SimpleFINTransactionExtra {
 }
 
 /// Result of syncing accounts
+#[derive(Debug)]
 pub struct SyncedAccounts {
     pub accounts: Vec<Account>,
     pub balance_snapshots: Vec<BalanceSnapshot>,
     pub warnings: Vec<String>,
+    pub issues: Vec<ProviderIssue>,
 }
 
 /// Result of syncing transactions
@@ -100,7 +218,12 @@ pub struct SyncedTransactions {
     /// Tuples of (simplefin_account_id, transaction)
     pub transactions: Vec<(String, Transaction)>,
     pub warnings: Vec<String>,
+    pub issues: Vec<ProviderIssue>,
 }
+
+/// HTTP statuses that may mean a bridge doesn't accept `version=2`; the
+/// request is retried once without it. 402 and 403 are real answers.
+const VERSION_FALLBACK_STATUSES: &[u16] = &[400, 404, 406, 422];
 
 impl SimpleFINClient {
     /// Create a new SimpleFIN client from an access URL
@@ -147,33 +270,41 @@ impl SimpleFINClient {
         })
     }
 
+    /// GET `/accounts` with the given query, asking for protocol v2. If the
+    /// bridge refuses the version parameter, retries once without it.
+    fn fetch_accounts(&self, query: &str) -> Result<AccountsResponse> {
+        let send = |url: &str| {
+            self.client
+                .get(url)
+                .basic_auth(&self.username, Some(&self.password))
+                .send()
+                .map_err(|e| self.map_request_error(e))
+        };
+        let sep = if query.is_empty() { "?" } else { "&" };
+        let mut response = send(&format!("{}/accounts{}{}version=2", self.base_url, query, sep))?;
+        if VERSION_FALLBACK_STATUSES.contains(&response.status().as_u16()) {
+            response = send(&format!("{}/accounts{}", self.base_url, query))?;
+        }
+        self.check_response_status(&response)?;
+        response
+            .json()
+            .context("Failed to parse SimpleFIN response")
+    }
+
     /// Get accounts from SimpleFIN
     ///
     /// `balances-only=1` asks the bridge to omit transactions: sync fetches
     /// them in a separate, date-bounded `get_transactions` call, so without it
     /// every sync downloaded the default transaction window twice.
     pub fn get_accounts(&self) -> Result<SyncedAccounts> {
-        let url = format!("{}/accounts?balances-only=1", self.base_url);
-
-        let response = self
-            .client
-            .get(&url)
-            .basic_auth(&self.username, Some(&self.password))
-            .send()
-            .map_err(|e| self.map_request_error(e))?;
-
-        self.check_response_status(&response)?;
-
-        let data: AccountsResponse = response
-            .json()
-            .context("Failed to parse SimpleFIN response")?;
+        let data = self.fetch_accounts("?balances-only=1")?;
 
         let mut accounts = Vec::new();
         let mut balance_snapshots = Vec::new();
-        let warnings = data.errors.clone();
+        let (warnings, issues) = data.problems();
 
-        for sf_account in data.accounts {
-            let account = self.map_account(&sf_account);
+        for sf_account in &data.accounts {
+            let account = self.map_account(sf_account, data.connection(sf_account.conn_id.as_deref()));
 
             // Create balance snapshot if balance is available
             if let Some(balance_str) = &sf_account.balance {
@@ -204,6 +335,7 @@ impl SimpleFINClient {
             accounts,
             balance_snapshots,
             warnings,
+            issues,
         })
     }
 
@@ -214,9 +346,6 @@ impl SimpleFINClient {
         end_date: NaiveDate,
         account_ids: Option<&[String]>,
     ) -> Result<SyncedTransactions> {
-        let mut url = format!("{}/accounts", self.base_url);
-
-        // Add query parameters
         let start_ts = start_date
             .and_hms_opt(0, 0, 0)
             .map(|dt| DateTime::<Utc>::from_naive_utc_and_offset(dt, Utc).timestamp())
@@ -226,31 +355,17 @@ impl SimpleFINClient {
             .map(|dt| DateTime::<Utc>::from_naive_utc_and_offset(dt, Utc).timestamp())
             .unwrap_or(0);
 
-        url.push_str(&format!("?start-date={}&end-date={}", start_ts, end_ts));
-
-        // Add account filters if specified
+        let mut query = format!("?start-date={}&end-date={}", start_ts, end_ts);
         if let Some(ids) = account_ids {
             for id in ids {
-                url.push_str(&format!("&account={}", id));
+                query.push_str(&format!("&account={}", id));
             }
         }
 
-        let response = self
-            .client
-            .get(&url)
-            .basic_auth(&self.username, Some(&self.password))
-            .send()
-            .map_err(|e| self.map_request_error(e))?;
-
-        self.check_response_status(&response)?;
-
-        let data: AccountsResponse = response
-            .json()
-            .context("Failed to parse SimpleFIN response")?;
+        let data = self.fetch_accounts(&query)?;
+        let (warnings, issues) = data.problems();
 
         let mut transactions = Vec::new();
-        let warnings = data.errors.clone();
-
         for sf_account in data.accounts {
             for sf_tx in sf_account.transactions {
                 let tx = self.map_transaction(&sf_tx, &sf_account.id);
@@ -261,11 +376,33 @@ impl SimpleFINClient {
         Ok(SyncedTransactions {
             transactions,
             warnings,
+            issues,
         })
     }
 
     /// Map SimpleFIN account to domain Account
-    fn map_account(&self, sf_account: &SimpleFINAccount) -> Account {
+    /// The bank comes from `org` (v1) or the account's connection (v2).
+    fn map_account(
+        &self,
+        sf_account: &SimpleFINAccount,
+        connection: Option<&SimpleFINConnection>,
+    ) -> Account {
+        let org_name = sf_account
+            .org
+            .as_ref()
+            .and_then(|o| o.name.clone())
+            .or_else(|| connection.and_then(|c| c.name.clone()));
+        let org_url = sf_account
+            .org
+            .as_ref()
+            .and_then(|o| o.url.clone())
+            .or_else(|| connection.and_then(|c| c.org_url.clone()));
+        let org_domain = sf_account.org.as_ref().and_then(|o| o.domain.clone()).or_else(|| {
+            org_url
+                .as_deref()
+                .and_then(|u| Url::parse(u).ok())
+                .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string()))
+        });
         // Parse balance if available
         let balance = sf_account
             .balance
@@ -286,9 +423,9 @@ impl SimpleFINClient {
             account_type: None,
             classification,
             balance,
-            institution_name: sf_account.org.as_ref().and_then(|o| o.name.clone()),
-            institution_url: sf_account.org.as_ref().and_then(|o| o.url.clone()),
-            institution_domain: sf_account.org.as_ref().and_then(|o| o.domain.clone()),
+            institution_name: org_name.clone(),
+            institution_url: org_url.clone(),
+            institution_domain: org_domain.clone(),
             created_at: now,
             updated_at: now,
             // Manual flag
@@ -300,9 +437,9 @@ impl SimpleFINClient {
             sf_balance: sf_account.balance.clone(),
             sf_available_balance: sf_account.available_balance.clone(),
             sf_balance_date: sf_account.balance_date,
-            sf_org_name: sf_account.org.as_ref().and_then(|o| o.name.clone()),
-            sf_org_url: sf_account.org.as_ref().and_then(|o| o.url.clone()),
-            sf_org_domain: sf_account.org.as_ref().and_then(|o| o.domain.clone()),
+            sf_org_name: org_name,
+            sf_org_url: org_url,
+            sf_org_domain: org_domain,
             sf_extra: None, // SimpleFIN accounts don't have extra field
             // Lunchflow fields (not applicable)
             lf_id: None,
@@ -385,9 +522,9 @@ impl SimpleFINClient {
     /// Map request errors to user-friendly messages
     fn map_request_error(&self, error: reqwest::Error) -> anyhow::Error {
         if error.is_timeout() {
-            anyhow::anyhow!("Connection timed out after 120 seconds")
+            RequestFailure::network("timeout", "SimpleFIN timed out after 120 seconds; try again later")
         } else if error.is_connect() {
-            anyhow::anyhow!("Unable to connect to SimpleFIN servers")
+            RequestFailure::network("connect", "Unable to connect to SimpleFIN servers; try again later")
         } else {
             anyhow::anyhow!("SimpleFIN request failed: {}", error)
         }
@@ -395,17 +532,24 @@ impl SimpleFINClient {
 
     /// Check response status and return appropriate errors
     fn check_response_status(&self, response: &reqwest::blocking::Response) -> Result<()> {
-        match response.status().as_u16() {
+        let status = response.status().as_u16();
+        match status {
             200 => Ok(()),
-            403 => anyhow::bail!(
-                "SimpleFIN authentication failed. Your access token may be invalid or revoked. \
-                Please reset your SimpleFIN credentials at https://beta-bridge.simplefin.org/"
-            ),
-            402 => anyhow::bail!(
+            403 => Err(RequestFailure::http(
+                status,
+                "SimpleFIN rejected Treeline's access: the access token is invalid or was revoked. \
+                Create a new setup token at https://bridge.simplefin.org/ and set up SimpleFIN again",
+            )),
+            402 => Err(RequestFailure::http(
+                status,
                 "SimpleFIN subscription payment required. \
-                Please check your SimpleFIN account at https://beta-bridge.simplefin.org/"
-            ),
-            status => anyhow::bail!("SimpleFIN API error: HTTP {}", status),
+                Check your account at https://bridge.simplefin.org/",
+            )),
+            500..=599 => Err(RequestFailure::http(
+                status,
+                format!("SimpleFIN is having problems (HTTP {}); try again later", status),
+            )),
+            _ => Err(RequestFailure::http(status, format!("SimpleFIN API error: HTTP {}", status))),
         }
     }
 }
@@ -444,6 +588,157 @@ mod tests {
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("credentials"));
     }
+
+    fn client_for(base: &str) -> SimpleFINClient {
+        SimpleFINClient {
+            client: Client::builder().timeout(Duration::from_secs(5)).build().unwrap(),
+            base_url: base.to_string(),
+            username: "u".into(),
+            password: "p".into(),
+        }
+    }
+
+    /// A one-endpoint fake bridge: `respond(query)` gives (status, body).
+    /// Returns its base URL and the log of request targets.
+    fn fake_bridge(
+        respond: fn(&str) -> (u16, String),
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/simplefin", listener.local_addr().unwrap());
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log_t = log.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                loop {
+                    let mut h = String::new();
+                    if reader.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
+                        break;
+                    }
+                }
+                let target = line.split_whitespace().nth(1).unwrap_or("").to_string();
+                log_t.lock().unwrap().push(target.clone());
+                let query = target.split_once('?').map(|(_, q)| q).unwrap_or("");
+                let (code, body) = respond(query);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (base, log)
+    }
+
+    const V1_BODY: &str = r#"{"errors":["Connection to Chase may need attention"],"accounts":[{"org":{"domain":"chase.com","name":"Chase","sfin-url":"https://x"},"id":"ACT-1","name":"Checking","currency":"USD","balance":"100.00","available-balance":"100.00","balance-date":1766400000,"transactions":[]}]}"#;
+
+    const V2_BODY: &str = r#"{"errlist":[
+        {"code":"con.auth","msg":"Chase needs you to sign in again.\nVisit the bridge.","conn_id":"CON-1"},
+        {"code":"act.missingdata","msg":"Some transactions are missing","account_id":"ACT-2"},
+        {"code":"con.somethingnew","msg":"New kind of trouble","conn_id":"CON-1"},
+        {"code":"gen.auth","msg":"Bad token"}],
+      "connections":[{"conn_id":"CON-1","name":"Chase","org_id":"chase","org_url":"https://www.chase.com","sfin_url":"https://x"}],
+      "accounts":[
+        {"id":"ACT-1","name":"Checking","conn_id":"CON-1","currency":"USD","balance":"100.00","available-balance":"100.00","balance-date":1766400000,"transactions":[]},
+        {"id":"ACT-2","name":"Savings","conn_id":"CON-1","currency":"USD","balance":"5.00","balance-date":1766400000,
+         "transactions":[{"id":"T1","posted":1766300000,"amount":"-4.20","description":"COFFEE"}]}]}"#;
+
+    #[test]
+    fn v1_errors_become_issues_of_kind_other() {
+        let data: AccountsResponse = serde_json::from_str(V1_BODY).unwrap();
+        let (warnings, issues) = data.problems();
+        assert_eq!(warnings, vec!["Connection to Chase may need attention".to_string()]);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].kind, IssueKind::Other);
+        assert_eq!(issues[0].code, None);
+        let acct = client_for("http://x").map_account(&data.accounts[0], None);
+        assert_eq!(acct.institution_name.as_deref(), Some("Chase"));
+        assert_eq!(acct.institution_domain.as_deref(), Some("chase.com"));
+    }
+
+    #[test]
+    fn v2_errlist_maps_codes_and_connections() {
+        let data: AccountsResponse = serde_json::from_str(V2_BODY).unwrap();
+        let (warnings, issues) = data.problems();
+        assert_eq!(warnings[0], "Chase needs you to sign in again. Visit the bridge.", "one sanitized line");
+        let kinds: Vec<_> = issues.iter().map(|i| i.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![IssueKind::Reconnect, IssueKind::RetryLater, IssueKind::Other, IssueKind::Credentials],
+            "unknown subcodes fall back to their prefix (other)"
+        );
+        assert_eq!(issues[0].connection.as_deref(), Some("Chase"));
+        assert_eq!(issues[0].code.as_deref(), Some("con.auth"));
+        assert_eq!(issues[1].provider_account_id.as_deref(), Some("ACT-2"));
+        // No org in v2: the bank comes from the account's connection.
+        let c = client_for("http://x");
+        let acct = c.map_account(&data.accounts[0], data.connection(data.accounts[0].conn_id.as_deref()));
+        assert_eq!(acct.institution_name.as_deref(), Some("Chase"));
+        assert_eq!(acct.institution_url.as_deref(), Some("https://www.chase.com"));
+        assert_eq!(acct.institution_domain.as_deref(), Some("chase.com"));
+        assert_eq!(acct.sf_org_name.as_deref(), Some("Chase"));
+    }
+
+    #[test]
+    fn deprecated_errors_are_ignored_when_errlist_is_present() {
+        let body = r#"{"errors":["Chase needs you to sign in again."],"errlist":[{"code":"con.auth","msg":"Chase needs you to sign in again.","conn_id":"C"}],"connections":[],"accounts":[]}"#;
+        let data: AccountsResponse = serde_json::from_str(body).unwrap();
+        let (warnings, issues) = data.problems();
+        assert_eq!((warnings.len(), issues.len()), (1, 1), "not reported twice");
+        let empty: AccountsResponse = serde_json::from_str(r#"{"errors":null,"accounts":[]}"#).unwrap();
+        assert_eq!(empty.problems().0.len(), 0);
+    }
+
+    #[test]
+    fn asks_for_version_2_and_parses_it() {
+        let (base, log) = fake_bridge(|q| {
+            if q.contains("version=2") { (200, V2_BODY.to_string()) } else { (500, String::new()) }
+        });
+        let c = client_for(&base);
+        let accounts = c.get_accounts().unwrap();
+        assert_eq!(accounts.accounts.len(), 2);
+        assert_eq!(accounts.issues[0].kind, IssueKind::Reconnect);
+        let start = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let txs = c.get_transactions(start, start, Some(&["ACT-2".to_string()])).unwrap();
+        assert_eq!(txs.transactions.len(), 1);
+        let log = log.lock().unwrap();
+        assert_eq!(log.len(), 2, "one request each, no retries: {log:?}");
+        assert!(log[0].starts_with("/simplefin/accounts?balances-only=1&version=2"), "{log:?}");
+        assert!(log[1].contains("&account=ACT-2&version=2"), "{log:?}");
+    }
+
+    #[test]
+    fn falls_back_once_when_the_bridge_refuses_version_2() {
+        let (base, log) = fake_bridge(|q| {
+            if q.contains("version=2") { (400, "unsupported".into()) } else { (200, V1_BODY.to_string()) }
+        });
+        let accounts = client_for(&base).get_accounts().unwrap();
+        assert_eq!(accounts.accounts.len(), 1);
+        assert_eq!(accounts.warnings, vec!["Connection to Chase may need attention".to_string()]);
+        let log = log.lock().unwrap();
+        assert_eq!(log.as_slice(), ["/simplefin/accounts?balances-only=1&version=2", "/simplefin/accounts?balances-only=1"]);
+    }
+
+    #[test]
+    fn failures_carry_what_to_do() {
+        let (base, log) = fake_bridge(|_| (403, String::new()));
+        let err = client_for(&base).get_accounts().unwrap_err();
+        let f = err.downcast_ref::<RequestFailure>().expect("typed failure");
+        assert_eq!((f.kind, f.code.as_deref()), (IssueKind::Credentials, Some("http.403")));
+        assert!(f.message.contains("set up SimpleFIN again"));
+        assert_eq!(log.lock().unwrap().len(), 1, "403 is an answer, not a version problem");
+        let (base, _) = fake_bridge(|_| (402, String::new()));
+        let err = client_for(&base).get_accounts().unwrap_err();
+        assert_eq!(err.downcast_ref::<RequestFailure>().unwrap().kind, IssueKind::Payment);
+        let (base, _) = fake_bridge(|_| (503, String::new()));
+        let err = client_for(&base).get_accounts().unwrap_err();
+        assert_eq!(err.downcast_ref::<RequestFailure>().unwrap().kind, IssueKind::RetryLater);
+    }
+
 }
 
 // =============================================================================
@@ -514,6 +809,7 @@ impl DataAggregationProvider for SimpleFINProvider {
             accounts: synced.accounts,
             balance_snapshots: synced.balance_snapshots,
             warnings: synced.warnings,
+            issues: synced.issues,
         })
     }
 
@@ -548,6 +844,7 @@ impl DataAggregationProvider for SimpleFINProvider {
         Ok(FetchTransactionsResult {
             transactions: synced.transactions,
             warnings: synced.warnings,
+            issues: synced.issues,
         })
     }
 }

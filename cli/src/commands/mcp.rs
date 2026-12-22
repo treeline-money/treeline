@@ -173,7 +173,7 @@ pub fn tool_definitions() -> Value {
             },
             {
                 "name": "sync",
-                "description": "Sync accounts and transactions from connected bank integrations. Prefer calling with no arguments — that syncs every configured integration. Can take a minute; it calls the bank APIs.",
+                "description": "Sync accounts and transactions from connected bank integrations. Prefer calling with no arguments — that syncs every configured integration. Can take a minute; it calls the bank APIs. Each result's issues list (present only when something wasn't fetched) says what kind of problem it was — reconnect (the user signs in to the bank again at the provider), credentials (set the integration up again), payment, retry_later (temporary), other — and which account or bank it concerns.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -234,7 +234,7 @@ pub fn tool_definitions() -> Value {
             },
             {
                 "name": "holdings_settings",
-                "description": "Show or change which linked investment accounts collect holdings (positions, quantities, prices, cost basis) on each sync. Off by default; only Lunch Flow accounts support it. Call with no arguments to list accounts and their setting; pass enable/disable to change it (confirm with the user first). Holdings are saved on the next sync; query the holdings view for the latest positions and holdings_history for past snapshots. Disabling stops collection and keeps history.",
+                "description": "Show or change which linked investment accounts collect holdings (positions, quantities, prices, cost basis) on each sync. Off by default; only Lunch Flow accounts support it. Call with no arguments to list accounts and their setting; pass enable/disable to change it (confirm with the user first). Holdings are saved on the next sync; query the holdings view for the latest positions and holdings_history for past snapshots. In the list, latest_snapshot with positions 0 means the account was synced and holds nothing; no latest_snapshot means it hasn't synced since holdings were turned on. Disabling stops collection and keeps history.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {

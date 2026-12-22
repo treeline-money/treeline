@@ -19,7 +19,7 @@ use crate::domain::result::{Error as DomainError, Result as DomainResult};
 use crate::domain::{Account, BalanceSnapshot, Holding, HoldingsSnapshot, Transaction};
 use crate::ports::{
     DataAggregationProvider, FetchAccountsResult, FetchHoldingsResult, FetchTransactionsResult,
-    IntegrationProvider,
+    IntegrationProvider, IssueKind, ProviderIssue, RequestFailure,
 };
 
 // =============================================================================
@@ -207,6 +207,7 @@ pub struct SyncedAccounts {
     pub accounts: Vec<Account>,
     pub balance_snapshots: Vec<BalanceSnapshot>,
     pub warnings: Vec<String>,
+    pub issues: Vec<ProviderIssue>,
 }
 
 /// Result of syncing transactions from Lunchflow
@@ -215,6 +216,7 @@ pub struct SyncedTransactions {
     /// Tuples of (lunchflow_account_id, transaction)
     pub transactions: Vec<(String, Transaction)>,
     pub warnings: Vec<String>,
+    pub issues: Vec<ProviderIssue>,
 }
 
 // =============================================================================
@@ -291,15 +293,28 @@ impl LunchflowClient {
         let mut domain_accounts = Vec::new();
         let mut balance_snapshots = Vec::new();
         let mut warnings = Vec::new();
+        let mut issues = Vec::new();
 
         for lf_account in api_response.accounts {
             // Skip disconnected/error accounts
             if let Some(status) = &lf_account.status {
                 if status != "ACTIVE" {
-                    warnings.push(format!(
+                    let message = format!(
                         "Account '{}' has status '{}' - skipping",
                         lf_account.name, status
-                    ));
+                    );
+                    warnings.push(message.clone());
+                    issues.push(ProviderIssue {
+                        kind: if status == "DISCONNECTED" {
+                            IssueKind::Reconnect
+                        } else {
+                            IssueKind::Other
+                        },
+                        code: Some(format!("status.{}", status)),
+                        message,
+                        provider_account_id: Some(lf_account.id.clone()),
+                        connection: Some(lf_account.institution_name.clone()),
+                    });
                     continue;
                 }
             }
@@ -334,9 +349,15 @@ impl LunchflowClient {
                     domain_accounts.push(account);
                 }
                 Err(e) => {
-                    warnings.push(format!(
+                    let message = format!(
                         "Failed to fetch balance for account '{}': {}",
                         lf_account.name, e
+                    );
+                    warnings.push(message.clone());
+                    issues.push(ProviderIssue::from_error(
+                        &e,
+                        message,
+                        Some(lf_account.id.clone()),
                     ));
                     domain_accounts.push(account);
                 }
@@ -347,6 +368,7 @@ impl LunchflowClient {
             accounts: domain_accounts,
             balance_snapshots,
             warnings,
+            issues,
         })
     }
 
@@ -452,6 +474,7 @@ impl LunchflowClient {
     ) -> Result<SyncedTransactions> {
         let mut all_transactions = Vec::new();
         let mut warnings = Vec::new();
+        let mut issues = Vec::new();
 
         // If no account IDs specified, we need to fetch accounts first
         let ids_to_fetch: Vec<String> = match account_ids {
@@ -476,10 +499,12 @@ impl LunchflowClient {
                     }
                 }
                 Err(e) => {
-                    warnings.push(format!(
+                    let message = format!(
                         "Failed to fetch transactions for account {}: {}",
                         account_id, e
-                    ));
+                    );
+                    warnings.push(message.clone());
+                    issues.push(ProviderIssue::from_error(&e, message, Some(account_id.clone())));
                 }
             }
         }
@@ -487,6 +512,7 @@ impl LunchflowClient {
         Ok(SyncedTransactions {
             transactions: all_transactions,
             warnings,
+            issues,
         })
     }
 
@@ -637,9 +663,9 @@ impl LunchflowClient {
     /// Map request errors to user-friendly messages
     fn map_request_error(&self, error: reqwest::Error) -> anyhow::Error {
         if error.is_timeout() {
-            anyhow::anyhow!("Connection timed out after 120 seconds")
+            RequestFailure::network("timeout", "Connection timed out after 120 seconds")
         } else if error.is_connect() {
-            anyhow::anyhow!("Unable to connect to Lunchflow servers")
+            RequestFailure::network("connect", "Unable to connect to Lunchflow servers")
         } else {
             anyhow::anyhow!("Lunchflow request failed: {}", error)
         }
@@ -647,23 +673,17 @@ impl LunchflowClient {
 
     /// Check response status and return appropriate errors
     fn check_response_status(&self, response: &reqwest::blocking::Response) -> Result<()> {
-        match response.status().as_u16() {
-            200 => Ok(()),
-            401 => anyhow::bail!(
-                "Lunchflow authentication failed. Your API key may be invalid or revoked."
-            ),
-            402 => anyhow::bail!(
-                "Lunchflow subscription required. Please check your account at https://lunchflow.app"
-            ),
-            429 => anyhow::bail!(
-                "Lunchflow rate limit exceeded. Please wait a moment and try again."
-            ),
-            403 => anyhow::bail!(
-                "Lunchflow access denied. Please check your API key permissions."
-            ),
-            404 => anyhow::bail!("Lunchflow resource not found."),
-            status => anyhow::bail!("Lunchflow API error: HTTP {}", status),
-        }
+        let status = response.status().as_u16();
+        let message = match status {
+            200 => return Ok(()),
+            401 => "Lunchflow authentication failed. Your API key may be invalid or revoked.".to_string(),
+            402 => "Lunchflow subscription required. Please check your account at https://lunchflow.app".to_string(),
+            429 => "Lunchflow rate limit exceeded. Please wait a moment and try again.".to_string(),
+            403 => "Lunchflow access denied. Please check your API key permissions.".to_string(),
+            404 => "Lunchflow resource not found.".to_string(),
+            status => format!("Lunchflow API error: HTTP {}", status),
+        };
+        Err(RequestFailure::http(status, message))
     }
 }
 
@@ -732,6 +752,7 @@ impl DataAggregationProvider for LunchflowProvider {
             accounts: synced.accounts,
             balance_snapshots: synced.balance_snapshots,
             warnings: synced.warnings,
+            issues: synced.issues,
         })
     }
 
@@ -772,6 +793,7 @@ impl DataAggregationProvider for LunchflowProvider {
         Ok(FetchTransactionsResult {
             transactions: synced.transactions,
             warnings: synced.warnings,
+            issues: synced.issues,
         })
     }
 

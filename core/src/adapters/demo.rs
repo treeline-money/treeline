@@ -828,6 +828,7 @@ impl DataAggregationProvider for DemoDataProvider {
             accounts: generate_demo_accounts(),
             balance_snapshots: generate_demo_balance_snapshots(),
             warnings: Vec::new(),
+            issues: Vec::new(),
         })
     }
 
@@ -861,6 +862,7 @@ impl DataAggregationProvider for DemoDataProvider {
         Ok(FetchTransactionsResult {
             transactions: txs_with_ids,
             warnings: Vec::new(),
+            issues: Vec::new(),
         })
     }
 }

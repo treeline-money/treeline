@@ -40,7 +40,10 @@ def free_port():
 
 
 class FakeLunchFlow(http.server.BaseHTTPRequestHandler):
-    """Two accounts, a balance each, three transactions each."""
+    """Two accounts, a balance each, three transactions each. Set
+    FAIL_TRANSACTIONS to a status code to make Account 0's transactions fail."""
+
+    FAIL_TRANSACTIONS = None
 
     def log_message(self, *args):
         pass
@@ -60,6 +63,12 @@ class FakeLunchFlow(http.server.BaseHTTPRequestHandler):
             }
         elif len(parts) == 3 and parts[0] == "accounts" and parts[2] == "balance":
             body = {"balance": {"amount": 1234.56, "currency": "USD"}}
+        elif (len(parts) == 3 and parts[0] == "accounts" and parts[2] == "transactions"
+              and parts[1] == "1000" and FakeLunchFlow.FAIL_TRANSACTIONS):
+            self.send_response(FakeLunchFlow.FAIL_TRANSACTIONS)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         elif len(parts) == 3 and parts[0] == "accounts" and parts[2] == "transactions":
             time.sleep(TX_DELAY_SECONDS)
             acct = parts[1]
@@ -352,6 +361,16 @@ def main():
         ok, rows = tool("query", {"sql": "SELECT source, len(breakdown) FROM sys_allocation_snapshots"})
         c.ok(ok and isinstance(rows, dict) and rows.get("rows") == [["e2e fact sheet", 3]],
              "breakdown is stored with its source", str(rows)[:300])
+
+        print("MCP: sync issues")
+        FakeLunchFlow.FAIL_TRANSACTIONS = 503
+        ok, res = tool("sync", {"integration": "lunchflow"})
+        FakeLunchFlow.FAIL_TRANSACTIONS = None
+        r0 = (res.get("results") or [{}])[0] if ok and isinstance(res, dict) else {}
+        issues = r0.get("issues") or []
+        c.ok(len(issues) == 1 and issues[0].get("kind") == "retry_later" and issues[0].get("code") == "http.503"
+             and issues[0].get("account_name") == "Account 0" and len(r0.get("provider_warnings") or []) == 1,
+             "a failed provider request comes back as a retry_later issue for its account", str(r0)[:400])
 
         print("Hub log")
         log.flush()

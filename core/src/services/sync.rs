@@ -13,7 +13,9 @@ use crate::adapters::demo::DemoDataProvider;
 use crate::adapters::duckdb::DuckDbRepository;
 use crate::adapters::lunchflow::LunchflowProvider;
 use crate::adapters::simplefin::SimpleFINProvider;
-use crate::ports::{DataAggregationProvider, FetchTransactionsResult, IntegrationProvider};
+use crate::ports::{
+    DataAggregationProvider, FetchTransactionsResult, IntegrationProvider, IssueKind, ProviderIssue,
+};
 use crate::services::{CompactService, TagService};
 
 /// Auto-compact after sync only once at least this share of the database
@@ -189,6 +191,48 @@ impl SyncService {
         })
     }
 
+    /// Provider issues as sync issues: duplicates (the same problem reported
+    /// by both the accounts and the transactions request) dropped, provider
+    /// account IDs resolved to Treeline accounts.
+    fn sync_issues(
+        &self,
+        issues: Vec<ProviderIssue>,
+        external_to_internal: &HashMap<String, Uuid>,
+    ) -> Vec<SyncIssue> {
+        if issues.is_empty() {
+            return Vec::new();
+        }
+        let names: HashMap<Uuid, String> = self
+            .repository
+            .get_accounts()
+            .map(|accounts| {
+                accounts
+                    .into_iter()
+                    .map(|a| (a.id, a.nickname.unwrap_or(a.name)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut seen = std::collections::HashSet::new();
+        issues
+            .into_iter()
+            .filter(|i| seen.insert(i.clone()))
+            .map(|i| {
+                let account = i
+                    .provider_account_id
+                    .as_ref()
+                    .and_then(|ext| external_to_internal.get(ext));
+                SyncIssue {
+                    kind: i.kind,
+                    code: i.code,
+                    message: i.message,
+                    account_id: account.map(|id| id.to_string()),
+                    account_name: account.and_then(|id| names.get(id).cloned()),
+                    connection: i.connection,
+                }
+            })
+            .collect()
+    }
+
     fn sync_integration(
         &self,
         name: &str,
@@ -216,6 +260,7 @@ impl SyncService {
                 start_date: String::new(),
                 end_date: String::new(),
                 provider_warnings: vec![],
+                issues: vec![],
                 lookback_days: None,
                 error: None,
                 auto_tag_failures: vec![],
@@ -258,6 +303,7 @@ impl SyncService {
         // Fetch accounts from provider
         let accounts_result = provider.get_accounts(settings)?;
         let mut provider_warnings = accounts_result.warnings;
+        let mut provider_issues = accounts_result.issues;
 
         // Build map of provider external ID to internal account ID
         // Use provider-specific columns (sf_id/lf_id) for mapping
@@ -457,6 +503,7 @@ impl SyncService {
                     end_date: end_date.format("%Y-%m-%d").to_string(),
                     lookback_days,
                     provider_warnings,
+                    issues: self.sync_issues(provider_issues, &external_to_internal),
                     error: None,
                     auto_tag_failures: vec![],
                     discovered_accounts,
@@ -477,10 +524,7 @@ impl SyncService {
                             .get(ext)
                             .is_some_and(|id| with_txs.contains(id))
                     });
-                let mut combined = FetchTransactionsResult {
-                    transactions: Vec::new(),
-                    warnings: Vec::new(),
-                };
+                let mut combined = FetchTransactionsResult::default();
                 for (ids, from) in [(known, start_date), (fresh, LUNCHFLOW_HISTORY_START)] {
                     if ids.is_empty() {
                         continue;
@@ -488,12 +532,14 @@ impl SyncService {
                     let part = provider.get_transactions(from, end_date, &ids, settings)?;
                     combined.transactions.extend(part.transactions);
                     combined.warnings.extend(part.warnings);
+                    combined.issues.extend(part.issues);
                 }
                 combined
             } else {
                 provider.get_transactions(start_date, end_date, &ext_account_ids, settings)?
             };
             provider_warnings.extend(txs_result.warnings);
+            provider_issues.extend(txs_result.issues);
 
             // Process transactions with deduplication
             let (new_count, skipped_count, auto_tag_failures) = self.process_transactions(
@@ -521,6 +567,7 @@ impl SyncService {
             end_date: end_date.format("%Y-%m-%d").to_string(),
             lookback_days,
             provider_warnings,
+            issues: self.sync_issues(provider_issues, &external_to_internal),
             error: None,
             auto_tag_failures,
             discovered_accounts,
@@ -761,6 +808,11 @@ pub struct IntegrationSyncResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lookback_days: Option<i64>,
     pub provider_warnings: Vec<String>,
+    /// The same problems as `provider_warnings`, structured: what kind of
+    /// problem it is (reconnect, credentials, payment, retry_later, other) and
+    /// which account or bank it's about.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<SyncIssue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// Auto-tag rules that failed (if any)
@@ -772,6 +824,24 @@ pub struct IntegrationSyncResult {
     /// Holdings fetched this sync (only when some account has holdings on)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub holdings: Option<HoldingsSyncSummary>,
+}
+
+/// A provider problem from a sync, for agents to act on.
+#[derive(Debug, Clone, Serialize)]
+pub struct SyncIssue {
+    pub kind: IssueKind,
+    /// The provider's own code, e.g. "con.auth", "http.503", "status.DISCONNECTED".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    pub message: String,
+    /// Treeline account the problem is about, when the provider says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_name: Option<String>,
+    /// Bank or connection name, when the provider says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
 }
 
 /// What a sync did with investment holdings.

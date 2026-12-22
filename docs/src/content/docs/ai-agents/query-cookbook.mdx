@@ -382,6 +382,8 @@ Holdings are **off by default**. They're turned on per account (Lunch Flow accou
 - `holdings` view: the latest snapshot per account, one row per position: `account_name`, `as_of`, `security_key`, `name`, `ticker`, `cusip`, `isin`, `figi`, `quantity`, `price` (per unit), `value`, `cost_basis` (**total** for the position, not per unit), `gain` (`value - cost_basis`, null when the basis is unknown), `weight` (share of the account), `currency`.
 - `holdings_history` view: the same columns for every stored snapshot.
 - `sys_holding_snapshots`: one row per account per sync day (`as_of`, UTC) with the provider's `total_value`, `position_count` and the positions nested in a `positions` list. A row with `position_count = 0` means the account was synced and holds nothing; no row means it wasn't synced that day. Use the views for positions.
+- **Snapshots exist only for days a sync ran.** Treeline saves one per account per day it syncs (the desktop app syncs once a day when it opens; agents and `tl sync` sync on demand). A gap in `as_of` dates means nobody synced, not that nothing changed; say so before reading a trend from a few points.
+- **An account with holdings on and 0 positions is empty, not broken.** In `holdings_settings`, a `latest_snapshot` date with `positions: 0` means the provider was asked and reported nothing held (an emptied IRA, say). No `latest_snapshot` means it hasn't synced since holdings were turned on.
 
 ```sql
 -- What do I own, largest first
@@ -494,7 +496,16 @@ Things agents running Treeline every day have tripped over.
 
 **Cast `now()` before doing date math.** `now()` is a `TIMESTAMPTZ`, and time-zone arithmetic needs the icu extension that Treeline doesn't load. `date_diff('day', snapshot_time, now())` fails; `now()::TIMESTAMP::DATE - INTERVAL 30 DAY` and `date_diff('day', snapshot_time::DATE, now()::TIMESTAMP::DATE)` work.
 
-**Prove freshness with `status`, not by diffing counts.** `integrations[].last_synced_at` is when each integration last finished a clean sync (UTC): transactions fetched, no errors, no provider warnings. If it moved forward after your sync and the transaction count didn't, there were simply no new transactions. If it didn't move, the sync wasn't clean: the sync result's `provider_warnings` say why (often a bank connection that needs re-linking). `accounts[].balance_as_of` is the date of each account's latest balance, and `stale_manual_balances` lists manual accounts (a house value, a 529) with no balance or none in over 30 days, so you can say "the mortgage balance is from June" instead of presenting it as current.
+**Prove freshness with `status`, not by diffing counts.** `integrations[].last_synced_at` is when each integration last finished a clean sync (UTC): transactions fetched, no errors, no provider warnings. If it moved forward after your sync and the transaction count didn't, there were simply no new transactions. If it didn't move, the sync wasn't clean: the sync result's `provider_warnings` say why, and `issues` says the same thing in a form you can act on (see below). `accounts[].balance_as_of` is the date of each account's latest balance, and `stale_manual_balances` lists manual accounts (a house value, a 529) with no balance or none in over 30 days, so you can say "the mortgage balance is from June" instead of presenting it as current.
+
+**Tell the user what to do about a sync problem from `issues`.** Each sync result has an `issues` list (left out when empty), one entry per provider warning: `kind`, `message`, and when the provider says, `code`, `account_id`/`account_name` and `connection` (the bank). Act on `kind`:
+- `reconnect`: a bank login broke at the provider. The user signs in to that bank again in SimpleFIN Bridge or the Lunch Flow dashboard; Treeline can't fix it.
+- `credentials`: the provider rejected Treeline's own token or API key. The integration has to be set up again.
+- `payment`: the provider subscription needs payment.
+- `retry_later`: temporary (the bank or provider failed this time). Sync again later; don't alarm the user unless it keeps happening.
+- `other`: relay the message.
+
+Older hubs never return `issues`; on those, read `provider_warnings`. When an integration fails outright (for example a revoked SimpleFIN token), `sync` itself returns an error and no results.
 
 **Read the tool schemas; they're the reference.**
 - `tag` takes `tags` as a comma-separated string (`"groceries,food"`) and `transaction_ids` as an array. Pass `replace: true` to overwrite a transaction's tags instead of adding to them; corrections don't need SQL.
