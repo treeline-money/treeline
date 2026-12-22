@@ -11,7 +11,7 @@ use chrono::{Datelike, Duration, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
-use crate::domain::{Account, BalanceSnapshot, Holding, HoldingsSnapshot, Transaction};
+use crate::domain::{Account, AllocationPart, BalanceSnapshot, Holding, HoldingsSnapshot, Transaction};
 
 /// Generate demo accounts
 pub fn generate_demo_accounts() -> Vec<Account> {
@@ -671,6 +671,60 @@ pub fn generate_demo_holdings() -> Vec<(Uuid, NaiveDate, HoldingsSnapshot)> {
         (brokerage, today - Duration::days(35), snapshot(brokerage, brokerage_last_month)),
         (brokerage, today, snapshot(brokerage, brokerage_today)),
         (retirement, today, snapshot(retirement, retirement_today)),
+    ]
+}
+
+/// Demo asset-class breakdowns: (security_key, name, as_of, breakdown, source).
+/// The 2055 fund has an older and a newer breakdown to show drift; Apple is
+/// left unclassified on purpose.
+pub fn generate_demo_allocations() -> Vec<(String, String, NaiveDate, Vec<AllocationPart>, String)> {
+    let today = Utc::now().date_naive();
+    let part = |class: &str, region: Option<&str>, pct: i64| AllocationPart {
+        asset_class: class.to_string(),
+        region: region.map(str::to_string),
+        weight: Decimal::new(pct, 2),
+    };
+    let fund = "name:target retirement 2055 trust".to_string();
+    let fund_name = "TARGET RETIREMENT 2055 TRUST".to_string();
+    vec![
+        (
+            "cusip:922908769".to_string(),
+            "VANGUARD TOTAL STOCK MARKET ETF".to_string(),
+            today - Duration::days(60),
+            vec![part("stock", Some("domestic"), 100)],
+            "demo".to_string(),
+        ),
+        (
+            "cusip:31617H102".to_string(),
+            "FIDELITY GOVERNMENT MONEY MARKET".to_string(),
+            today - Duration::days(60),
+            vec![part("cash", None, 100)],
+            "demo".to_string(),
+        ),
+        (
+            fund.clone(),
+            fund_name.clone(),
+            today - Duration::days(400),
+            vec![
+                part("stock", Some("domestic"), 56),
+                part("stock", Some("international"), 37),
+                part("bond", Some("domestic"), 5),
+                part("bond", Some("international"), 2),
+            ],
+            "demo fact sheet".to_string(),
+        ),
+        (
+            fund,
+            fund_name,
+            today - Duration::days(30),
+            vec![
+                part("stock", Some("domestic"), 54),
+                part("stock", Some("international"), 36),
+                part("bond", Some("domestic"), 7),
+                part("bond", Some("international"), 3),
+            ],
+            "demo fact sheet".to_string(),
+        ),
     ]
 }
 

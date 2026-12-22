@@ -439,3 +439,259 @@ fn holdings_survive_encrypting_the_database() {
     );
     assert_eq!(q(&repo, "SELECT count(*) FROM holdings"), vec![vec![serde_json::json!(0)]], "latest snapshot is empty");
 }
+
+// ---------------------------------------------------------------------------
+// Asset-class breakdowns (allocation snapshots)
+// ---------------------------------------------------------------------------
+
+use treeline_core::domain::AllocationPart;
+use treeline_core::services::ClassWeight;
+
+fn cw(class: &str, region: Option<&str>, pct: i64) -> ClassWeight {
+    ClassWeight { asset_class: class.into(), region: region.map(String::from), percent: Decimal::from(pct) }
+}
+
+/// Synced fake: Account 2001 (TMKT, INTL, CASHX) and 2002 (TARGET 2055 TRUST).
+fn synced() -> (TempDir, Arc<DuckDbRepository>, HoldingsService) {
+    let (t, repo, sync, holdings, _fake) = setup();
+    sync.sync(Some("lunchflow"), false, false, None).unwrap();
+    holdings.set(&["Account 2001".into(), "Account 2002".into()], true).unwrap();
+    sync_lf(&sync);
+    (t, repo, holdings)
+}
+
+fn alloc_rows(repo: &DuckDbRepository) -> Vec<Vec<serde_json::Value>> {
+    q(repo, "SELECT security_key, as_of::VARCHAR, to_json(breakdown)::VARCHAR, source FROM sys_allocation_snapshots ORDER BY 1, 2")
+}
+
+#[test]
+fn classify_validates_before_saving_anything() {
+    let (_t, repo, h) = synced();
+    let err = |b: Vec<ClassWeight>| h.classify(&["TMKT".into()], None, &b, None, None).unwrap_err().to_string();
+    assert!(err(vec![cw("stocks", None, 100)]).contains("Unknown asset class"));
+    assert!(err(vec![cw("stock", Some("europe"), 100)]).contains("Unknown region"));
+    assert!(err(vec![cw("cash", Some("domestic"), 100)]).contains("cash has no region"));
+    assert!(err(vec![cw("stock", None, 50), cw("stock", Some("domestic"), 50)]).contains("both with and without a region"));
+    assert!(err(vec![cw("bond", None, 50), cw("bond", None, 50)]).contains("listed twice"));
+    assert!(err(vec![cw("stock", Some("domestic"), 60), cw("bond", None, 30)]).contains("add up to 90"));
+    assert!(err(vec![cw("stock", None, 0), cw("bond", None, 100)]).contains("more than 0"));
+    assert!(err(vec![]).contains("No asset classes"));
+    // One unknown security fails the whole call.
+    let e = h.classify(&["TMKT".into(), "NOPE".into()], None, &[cw("stock", None, 100)], None, None).unwrap_err();
+    assert!(e.to_string().contains("No held security matches \"NOPE\""));
+    let future = Utc::now().date_naive() + Duration::days(1);
+    assert!(h.classify(&["TMKT".into()], None, &[cw("stock", None, 100)], None, Some(future)).is_err());
+    assert!(alloc_rows(&repo).is_empty());
+}
+
+#[test]
+fn breakdowns_are_dated_snapshots_that_keep_history() {
+    let (_t, repo, h) = synced();
+    let b1 = vec![cw("stock", Some("domestic"), 56), cw("stock", Some("international"), 37), cw("bond", Some("domestic"), 7)];
+    // Resolve by exact name, case-insensitive; 2055 has no ticker or CUSIP.
+    let saved = h.classify(&["target 2055 trust".into()], None, &b1, Some("401k fact sheet"), Some(d("2025-09-30"))).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].security_key, "name:target 2055 trust");
+    assert_eq!(saved[0].breakdown.iter().map(|p| p.percent).sum::<Decimal>(), Decimal::from(100));
+
+    let b2 = vec![cw("stock", Some("domestic"), 54), cw("stock", Some("international"), 36), cw("bond", Some("domestic"), 10)];
+    h.classify(&["name:target 2055 trust".into()], None, &b2, Some("401k fact sheet"), Some(d("2026-09-30"))).unwrap();
+    // Same date again replaces only that snapshot.
+    let b2b = vec![cw("stock", Some("domestic"), 55), cw("stock", Some("international"), 35), cw("bond", None, 10)];
+    h.classify(&["name:target 2055 trust".into()], None, &b2b, Some("corrected"), Some(d("2026-09-30"))).unwrap();
+    // Ticker and CUSIP resolve too.
+    h.classify(&["tmkt".into(), "222222222".into()], None, &[cw("stock", None, 100)], None, None).unwrap();
+
+    let rows = alloc_rows(&repo);
+    let today = Utc::now().date_naive().to_string();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0][0], serde_json::json!("cusip:111111111"));
+    assert_eq!(rows[0][1], serde_json::json!(today));
+    assert_eq!(rows[2][1], serde_json::json!("2025-09-30"));
+    assert_eq!(rows[3][1], serde_json::json!("2026-09-30"));
+    assert_eq!(rows[3][3], serde_json::json!("corrected"));
+    // Stored sorted by (class, region), as fractions.
+    assert_eq!(
+        rows[3][2],
+        serde_json::json!(r#"[{"asset_class":"bond","region":null,"weight":0.1},{"asset_class":"stock","region":"domestic","weight":0.55},{"asset_class":"stock","region":"international","weight":0.35}]"#)
+    );
+    let listed = h.allocation_snapshots().unwrap();
+    assert_eq!(listed.len(), 4);
+    assert_eq!(listed[3].breakdown[1].percent, Decimal::from(55));
+    assert_eq!(listed[3].breakdown[1].region.as_deref(), Some("domestic"));
+
+    // Clearing removes every date of that security only.
+    assert_eq!(h.clear_classification(&["TARGET 2055 TRUST".into()]).unwrap(), 2);
+    assert_eq!(alloc_rows(&repo).len(), 2);
+}
+
+#[test]
+fn classify_by_account_and_report_what_is_left() {
+    let (_t, repo, h) = synced();
+    let report = h.classification_report().unwrap();
+    assert_eq!(report.classified_percent, Decimal::ZERO);
+    let order: Vec<_> = report.unclassified.iter().map(|s| s.security_key.as_str()).collect();
+    assert_eq!(order, vec!["name:target 2055 trust", "cusip:111111111", "cusip:222222222", "cusip:333333333"]);
+    assert_eq!(report.unclassified[0].accounts, vec!["Account 2002".to_string()]);
+
+    let saved = h.classify(&[], Some("Account 2001"), &[cw("stock", Some("domestic"), 100)], None, None).unwrap();
+    assert_eq!(saved.len(), 3);
+    assert!(h.classify(&[], Some("Account 2003"), &[cw("stock", None, 100)], None, None).unwrap_err().to_string().contains("no holdings"));
+    // An old breakdown counts as classified but is reported stale.
+    h.classify(&["TARGET 2055 TRUST".into()], None, &[cw("stock", None, 90), cw("bond", None, 10)], None, Some(Utc::now().date_naive() - Duration::days(400))).unwrap();
+    let report = h.classification_report().unwrap();
+    assert_eq!(report.classified_percent, Decimal::from(100));
+    assert!(report.unclassified.is_empty());
+    assert_eq!(report.stale.len(), 1);
+    assert_eq!(report.stale[0].security_key, "name:target 2055 trust");
+    assert_eq!(q(&repo, "SELECT count(*) FROM sys_allocation_snapshots"), vec![vec![serde_json::json!(4)]]);
+}
+
+#[test]
+fn ambiguous_names_are_refused() {
+    let (_t, repo) = repo_only();
+    let a = Uuid::new_v4();
+    save(&repo, a, &Utc::now().date_naive().to_string(), &snap(vec![
+        pos("SAME NAME", Some("111111111"), "1"),
+        pos("SAME NAME", Some("222222222"), "1"),
+    ]));
+    let h = HoldingsService::new(repo.clone());
+    let e = h.classify(&["same name".into()], None, &[cw("stock", None, 100)], None, None).unwrap_err();
+    assert!(e.to_string().contains("matches several securities"), "{e}");
+    h.classify(&["cusip:222222222".into()], None, &[cw("stock", None, 100)], None, None).unwrap();
+}
+
+/// A cookbook sql block, found by its first comment line.
+fn cookbook_query(title: &str) -> String {
+    let page = std::fs::read_to_string(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../docs/src/content/docs/ai-agents/query-cookbook.mdx"),
+    )
+    .unwrap();
+    let start = page.find(&format!("-- {title}")).unwrap_or_else(|| panic!("no cookbook query {title}"));
+    let rest = &page[start..];
+    // Up to the next comment-titled query or the end of the block.
+    let end = rest[3..].find("\n-- ").map(|i| i + 3).unwrap_or_else(|| rest.find("```").unwrap());
+    rest[..end].to_string()
+}
+
+#[test]
+fn cookbook_current_allocation_on_demo_data() {
+    let dir = TempDir::new().unwrap();
+    treeline_core::services::DemoService::new(dir.path()).enable().unwrap();
+    let repo = DuckDbRepository::new(&dir.path().join("demo.duckdb"), None).unwrap();
+    let rows = q(&repo, &cookbook_query("Current allocation by asset class and region"));
+    let got: Vec<(String, String, String)> = rows
+        .iter()
+        .map(|r| (r[0].as_str().unwrap().to_string(), r[1].as_str().unwrap_or("").to_string(), r[2].to_string()))
+        .collect();
+    // 2055 trust 89,432.70 uses its newer breakdown (54/36/7/3); VTI 36,000
+    // domestic stock; SPAXX 4,323.15 cash; Apple 7,500 unclassified.
+    let expect = |c: &str, r: &str, v: &str| (c.to_string(), r.to_string(), v.to_string());
+    assert_eq!(
+        got,
+        vec![
+            expect("stock", "domestic", "84293.66"),
+            expect("stock", "international", "32195.77"),
+            expect("unclassified", "", "7500.0"),
+            expect("bond", "domestic", "6260.29"),
+            expect("cash", "", "4323.15"),
+            expect("bond", "international", "2682.98"),
+        ]
+    );
+}
+
+#[test]
+fn cookbook_allocation_over_time_uses_the_breakdown_of_each_date() {
+    let (_t, repo) = repo_only();
+    let a = Uuid::new_v4();
+    let fund = |q: &str| snap(vec![pos("TARGET FUND", None, q)]);
+    // pos() values each unit at 1.00: Jan 100, Feb 100, Mar 100.
+    save(&repo, a, "2026-01-31", &fund("100"));
+    save(&repo, a, "2026-02-28", &fund("100"));
+    save(&repo, a, "2026-03-31", &fund("100"));
+    let part = |c: &str, w: i64| AllocationPart { asset_class: c.into(), region: None, weight: Decimal::new(w, 2) };
+    let key = vec![("name:target fund".to_string(), Some("TARGET FUND".to_string()))];
+    // First breakdown dated mid-February, a newer one in March.
+    repo.save_allocation_snapshots(&key, d("2026-02-15"), &[part("stock", 90), part("bond", 10)], Some("t")).unwrap();
+    repo.save_allocation_snapshots(&key, d("2026-03-15"), &[part("stock", 80), part("bond", 20)], Some("t")).unwrap();
+    let rows = q(&repo, &cookbook_query("Allocation over time"));
+    let got: Vec<(String, String, String)> = rows
+        .iter()
+        .map(|r| (r[0].as_str().unwrap().to_string(), r[1].to_string(), r[2].to_string()))
+        .collect();
+    let row = |m: &str, s: &str, b: &str| (m.to_string(), s.to_string(), b.to_string());
+    assert_eq!(
+        got,
+        vec![
+            row("2026-01", "90.0", "10.0"), // before the first breakdown: uses the first
+            row("2026-02", "90.0", "10.0"),
+            row("2026-03", "80.0", "20.0"), // newer breakdown, older months unchanged
+        ]
+    );
+}
+
+#[test]
+fn hub_merges_treat_a_breakdown_as_one_unit() {
+    use diffy_duck::{DatabaseConfig, DiffOptions, Merge3Strategy};
+    let t = TempDir::new().unwrap();
+    let base = t.path().join("base.duckdb");
+    {
+        let repo = DuckDbRepository::new(&base, None).unwrap();
+        repo.ensure_schema().unwrap();
+    }
+    let make = |name: &str| {
+        let path = t.path().join(name);
+        std::fs::copy(&base, &path).unwrap();
+        let repo = DuckDbRepository::new(&path, None).unwrap();
+        (path, repo)
+    };
+    let part = |c: &str, r: Option<&str>, w: i64| AllocationPart { asset_class: c.into(), region: r.map(String::from), weight: Decimal::new(w, 2) };
+    let key = |k: &str| vec![(k.to_string(), None)];
+    let day = d("2026-12-01");
+    // Both sides classify the same fund the same day, differently.
+    let (l, lr) = make("l.duckdb");
+    lr.save_allocation_snapshots(&key("name:fund"), day, &[part("stock", None, 60), part("bond", None, 40)], Some("desktop")).unwrap();
+    lr.save_allocation_snapshots(&key("ticker:AAA"), day, &[part("cash", None, 100)], None).unwrap();
+    let (h, hr) = make("h.duckdb");
+    hr.save_allocation_snapshots(&key("name:fund"), day, &[part("stock", Some("domestic"), 54), part("stock", Some("international"), 36), part("bond", None, 10)], Some("hub")).unwrap();
+    drop((lr, hr));
+    let cfg = |p: &std::path::Path| DatabaseConfig::new(p.to_string_lossy());
+    let report = diffy_duck::diff3(&cfg(&base), &cfg(&l), &cfg(&h), &DiffOptions::default()).unwrap();
+    assert_eq!(report.summary.total_conflicts, 1);
+    let m = t.path().join("m.duckdb");
+    std::fs::copy(&base, &m).unwrap();
+    diffy_duck::merge3(&cfg(&m), &cfg(&l), &cfg(&h), &Merge3Strategy::AcceptB).unwrap();
+    let repo = DuckDbRepository::new(&m, None).unwrap();
+    let rows = q(&repo, "SELECT security_key, source, list_sum(list_transform(breakdown, b -> b.weight))::VARCHAR FROM sys_allocation_snapshots ORDER BY 1");
+    let expected: Vec<Vec<serde_json::Value>> = vec![
+        vec!["name:fund".into(), "hub".into(), "1.000000".into()],
+        vec!["ticker:AAA".into(), serde_json::Value::Null, "1.000000".into()],
+    ];
+    assert_eq!(rows, expected, "one whole breakdown wins; never a mix summing past 1");
+}
+
+#[test]
+fn breakdowns_survive_encrypting_the_database() {
+    use treeline_core::services::{BackupService, EncryptionService};
+    let t = TempDir::new().unwrap();
+    let db_path = t.path().join("treeline.duckdb");
+    {
+        let repo = DuckDbRepository::new(&db_path, None).unwrap();
+        repo.ensure_schema().unwrap();
+        let parts = vec![
+            AllocationPart { asset_class: "stock".into(), region: Some("domestic".into()), weight: Decimal::new(9, 1) },
+            AllocationPart { asset_class: "cash".into(), region: None, weight: Decimal::new(1, 1) },
+        ];
+        repo.save_allocation_snapshots(&[("name:o'brien fund".into(), Some("O'BRIEN FUND".into()))], d("2026-12-01"), &parts, Some("fact sheet")).unwrap();
+    }
+    let enc = EncryptionService::new(t.path().to_path_buf(), db_path.clone());
+    let backups = BackupService::new(t.path().to_path_buf(), "treeline.duckdb".to_string());
+    enc.encrypt("alloc-test-pwd", &backups).unwrap();
+    let key = enc.derive_key_for_connection("alloc-test-pwd").unwrap();
+    let repo = DuckDbRepository::new(&db_path, Some(&key)).unwrap();
+    let snaps = repo.get_allocation_snapshots().unwrap();
+    assert_eq!(snaps.len(), 1);
+    assert_eq!(snaps[0].0, "name:o'brien fund");
+    assert_eq!(snaps[0].3[0], AllocationPart { asset_class: "cash".into(), region: None, weight: Decimal::new(1, 1) });
+    assert_eq!(snaps[0].3[1].region.as_deref(), Some("domestic"));
+}

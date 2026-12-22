@@ -14,7 +14,9 @@ use sqlparser::dialect::DuckDbDialect;
 use sqlparser::parser::Parser;
 use uuid::Uuid;
 
-use crate::domain::{Account, AutoTagRule, BalanceSnapshot, Holding, HoldingsSnapshot, Transaction};
+use crate::domain::{
+    Account, AllocationPart, AutoTagRule, BalanceSnapshot, Holding, HoldingsSnapshot, Transaction,
+};
 use crate::services::MigrationService;
 
 /// Number of database connections this process has opened. Each one is a
@@ -854,6 +856,157 @@ impl DuckDbRepository {
                 .filter_map(|r| r.ok())
                 .collect();
             Ok(rows)
+        })
+    }
+
+    /// Securities in each account's latest holdings snapshot:
+    /// (account_id, security_key, name, ticker, cusip, value).
+    pub fn get_latest_positions(
+        &self,
+    ) -> Result<Vec<(String, String, Option<String>, Option<String>, Option<String>, Option<Decimal>)>> {
+        self.with_connection(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT account_id, security_key, name, ticker, cusip, value::VARCHAR
+                 FROM holdings ORDER BY account_id, security_key",
+            )?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                    ))
+                })?
+                .filter_map(|r| r.ok())
+                .map(|(a, k, n, t, c, v)| (a, k, n, t, c, v.and_then(|v| v.parse().ok())))
+                .collect();
+            Ok(rows)
+        })
+    }
+
+    /// Stored allocation snapshots: (security_key, as_of, name, breakdown,
+    /// source), oldest first per security.
+    #[allow(clippy::type_complexity)]
+    pub fn get_allocation_snapshots(
+        &self,
+    ) -> Result<Vec<(String, String, Option<String>, Vec<AllocationPart>, Option<String>)>> {
+        self.with_connection(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT security_key, strftime(as_of, '%Y-%m-%d'), name,
+                        to_json(list_transform(breakdown, b -> {
+                            'asset_class': b.asset_class,
+                            'region': b.region,
+                            'weight': b.weight::VARCHAR
+                        }))::VARCHAR,
+                        source
+                 FROM sys_allocation_snapshots ORDER BY security_key, as_of",
+            )?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                    ))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            rows.into_iter()
+                .map(|(k, d, n, b, s)| {
+                    #[derive(serde::Deserialize)]
+                    struct Raw {
+                        asset_class: String,
+                        region: Option<String>,
+                        weight: String,
+                    }
+                    let raw: Vec<Raw> = serde_json::from_str(&b)?;
+                    let parts = raw
+                        .into_iter()
+                        .map(|r| {
+                            Ok(AllocationPart {
+                                asset_class: r.asset_class,
+                                region: r.region,
+                                weight: r.weight.parse()?,
+                            })
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    Ok((k, d, n, parts, s))
+                })
+                .collect()
+        })
+    }
+
+    /// Save one breakdown, dated `as_of`, for each security, replacing any
+    /// breakdown of the same security and date. Weights are fractions summing
+    /// to 1. One transaction.
+    pub fn save_allocation_snapshots(
+        &self,
+        securities: &[(String, Option<String>)],
+        as_of: NaiveDate,
+        breakdown: &[AllocationPart],
+        source: Option<&str>,
+    ) -> Result<()> {
+        const BREAKDOWN_TYPE: &str =
+            r#"[{"asset_class":"VARCHAR","region":"VARCHAR","weight":"DECIMAL(7,6)"}]"#;
+        let mut sorted = breakdown.to_vec();
+        sorted.sort_by(|a, b| (&a.asset_class, &a.region).cmp(&(&b.asset_class, &b.region)));
+        let json = serde_json::to_string(
+            &sorted
+                .iter()
+                .map(|p| {
+                    serde_json::json!({
+                        "asset_class": p.asset_class,
+                        "region": p.region,
+                        "weight": p.weight.to_string()
+                    })
+                })
+                .collect::<Vec<_>>(),
+        )?;
+        let day = as_of.format("%Y-%m-%d").to_string();
+        self.with_connection_write(|conn| {
+            conn.execute_batch("BEGIN TRANSACTION")?;
+            let outcome = (|| -> Result<()> {
+                for (key, name) in securities {
+                    conn.execute(
+                        "DELETE FROM sys_allocation_snapshots WHERE security_key = ? AND as_of = CAST(? AS DATE)",
+                        params![key, day],
+                    )?;
+                    conn.execute(
+                        "INSERT INTO sys_allocation_snapshots (security_key, as_of, name, breakdown, source)
+                         VALUES (?, CAST(? AS DATE), ?, from_json(?, ?), ?)",
+                        params![key, day, name, json, BREAKDOWN_TYPE, source],
+                    )?;
+                }
+                Ok(())
+            })();
+            match outcome {
+                Ok(()) => {
+                    conn.execute_batch("COMMIT")?;
+                    Ok(())
+                }
+                Err(e) => {
+                    let _ = conn.execute_batch("ROLLBACK");
+                    Err(e)
+                }
+            }
+        })
+    }
+
+    /// Delete every allocation snapshot of these securities. Returns rows deleted.
+    pub fn delete_allocation_snapshots(&self, keys: &[String]) -> Result<usize> {
+        self.with_connection_write(|conn| {
+            let mut n = 0;
+            for key in keys {
+                n += conn.execute(
+                    "DELETE FROM sys_allocation_snapshots WHERE security_key = ?",
+                    params![key],
+                )?;
+            }
+            Ok(n)
         })
     }
 

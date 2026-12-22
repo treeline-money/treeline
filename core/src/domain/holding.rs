@@ -98,3 +98,15 @@ mod tests {
         assert_eq!(Holding::default().security_key(), "unknown");
     }
 }
+
+/// One slice of a security's asset-class breakdown.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AllocationPart {
+    /// stock, bond, real_estate, cash or other.
+    pub asset_class: String,
+    /// domestic, international, or None (not specified).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    /// Fraction of the security, 0-1.
+    pub weight: rust_decimal::Decimal,
+}

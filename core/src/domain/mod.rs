@@ -16,7 +16,7 @@ mod user;
 pub use account::Account;
 pub use backup::BackupMetadata;
 pub use balance::BalanceSnapshot;
-pub use holding::{Holding, HoldingsSnapshot};
+pub use holding::{AllocationPart, Holding, HoldingsSnapshot};
 pub use encryption::{Argon2Params, EncryptionMetadata, EncryptionStatus};
 pub use rule::AutoTagRule;
 pub use transaction::Transaction;

@@ -402,7 +402,89 @@ Rules:
 - **Compare positions over time by `security_key`**: `cusip:…`, else `isin:…`, else `ticker:…`, else `name:…` (some 401(k) funds have no identifiers at all). A position missing from a later snapshot was sold or moved, not lost.
 - **History thins out with age.** Every snapshot from the last 90 days is kept; older months keep only their last snapshot, under its real date. For "holdings at the end of March", use the latest snapshot on or before Mar 31 and say its date.
 - **`as_of` is when Treeline fetched the data, not the price date.** Mutual fund prices are usually the previous close.
-- **Asset allocation isn't stored.** Providers don't report what's inside a fund. To answer "stocks vs bonds", classify each holding yourself: look through target-date and other blended funds instead of counting them as 100% stocks, treat money market funds as cash, and tell the user which assumptions you made. A 401(k) fund with no ticker is often a collective trust version of a public fund; say which one you looked up.
+- **Look through blended funds.** A target-date fund isn't 100% stocks; see [Asset allocation](#asset-allocation) for stored breakdowns.
+
+### Asset allocation
+
+Providers don't report what's inside a fund, so Treeline stores asset-class breakdowns that the user or an agent records, with where the numbers came from. Save them with the MCP `holdings_classify` tool (or `tl holdings classify`); call it with no arguments to list held securities that are unclassified or whose breakdown is over a year old.
+
+- `sys_allocation_snapshots`: one row per security per breakdown date: `security_key` (matches positions), `as_of` (the date the breakdown describes, e.g. the fact sheet's), `name`, `breakdown` (a list of `{asset_class, region, weight}`, weights summing to 1), `source`. A new breakdown adds a row; older ones are kept.
+- `asset_class` is `stock`, `bond`, `real_estate`, `cash` or `other`. `region` is `domestic` (the user's home market), `international`, or null (not specified); only stock, bond and real estate have one.
+
+A position uses the **newest breakdown dated on or before its snapshot**. For dates before a security's first breakdown, use that first one and tell the user (the queries below do this; `allocation_as_of > as_of` marks those rows). Positions with no breakdown count as `unclassified`; show them, don't drop them.
+
+```sql
+-- Current allocation by asset class and region
+WITH pos AS (
+  SELECT as_of, security_key, value FROM holdings
+),
+alloc AS (
+  SELECT security_key, as_of AS allocation_as_of, source, unnest(breakdown) AS b,
+         lead(as_of) OVER (PARTITION BY security_key ORDER BY as_of) AS next_as_of,
+         as_of = min(as_of) OVER (PARTITION BY security_key) AS is_first
+  FROM sys_allocation_snapshots
+),
+split AS (
+  SELECT coalesce(a.b.asset_class, 'unclassified') AS asset_class,
+         a.b.region AS region,
+         p.value * coalesce(a.b.weight, 1) AS value
+  FROM pos p
+  LEFT JOIN alloc a
+    ON a.security_key = p.security_key
+   AND (p.as_of >= a.allocation_as_of OR a.is_first)
+   AND (a.next_as_of IS NULL OR p.as_of < a.next_as_of)
+)
+SELECT asset_class, region,
+       round(sum(value), 2) AS value,
+       round(100 * sum(value) / sum(sum(value)) OVER (), 1) AS pct
+FROM split
+GROUP BY ALL
+ORDER BY value DESC;
+
+-- Allocation over time: stock / bond / cash share at each month's end
+WITH month_end AS (
+  -- each account's last snapshot per month
+  SELECT account_id, max(as_of) AS as_of
+  FROM sys_holding_snapshots
+  GROUP BY account_id, date_trunc('month', as_of)
+),
+pos AS (
+  SELECT h.as_of, date_trunc('month', h.as_of) AS month, h.security_key, h.value
+  FROM holdings_history h
+  JOIN month_end m USING (account_id, as_of)
+),
+alloc AS (
+  SELECT security_key, as_of AS allocation_as_of, unnest(breakdown) AS b,
+         lead(as_of) OVER (PARTITION BY security_key ORDER BY as_of) AS next_as_of,
+         as_of = min(as_of) OVER (PARTITION BY security_key) AS is_first
+  FROM sys_allocation_snapshots
+),
+split AS (
+  SELECT p.month,
+         coalesce(a.b.asset_class, 'unclassified') AS asset_class,
+         p.value * coalesce(a.b.weight, 1) AS value
+  FROM pos p
+  LEFT JOIN alloc a
+    ON a.security_key = p.security_key
+   AND (p.as_of >= a.allocation_as_of OR a.is_first)
+   AND (a.next_as_of IS NULL OR p.as_of < a.next_as_of)
+)
+SELECT strftime(month, '%Y-%m') AS month,
+       round(100 * sum(value) FILTER (WHERE asset_class = 'stock') / sum(value), 1) AS stock_pct,
+       round(100 * sum(value) FILTER (WHERE asset_class = 'bond') / sum(value), 1) AS bond_pct,
+       round(100 * sum(value) FILTER (WHERE asset_class = 'cash') / sum(value), 1) AS cash_pct,
+       round(100 * sum(value) FILTER (WHERE asset_class NOT IN ('stock', 'bond', 'cash')) / sum(value), 1) AS other_pct
+FROM split
+GROUP BY month
+ORDER BY month;
+```
+
+Rules:
+
+- **Breakdowns describe the fund, not the account.** The same breakdown applies wherever the security is held. To see allocation by account type (for "rebalance inside the IRA, not the taxable account"), join `holdings` to `accounts` on `account_id` and group by `account_type` or account.
+- **Record where numbers came from** in `source`: `"401k fact sheet"`, `"vanguard.com fact sheet"`, or `"proxy: Vanguard Target Retirement 2055 Fund"` when a plan-only trust isn't public. Use the fact sheet's date as `as_of`. Target-date funds drift toward bonds every year; refresh breakdowns over a year old and say how old the one you used is.
+- **Ask before saving a breakdown**, and check `unclassified` first: classifying the few largest funds usually covers most of the value. A direct-indexing basket can be classified at once with `account`; newly bought stocks show up as unclassified until classified.
+- **Treeline doesn't store a target allocation.** Ask the user what they're aiming for and compare it to the current numbers.
 
 ## Gotchas for agents
 

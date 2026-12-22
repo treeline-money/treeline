@@ -334,6 +334,25 @@ def main():
         c.ok(ok and isinstance(rows, dict) and rows.get("rows") == [["Account 0", "TMKT", "2550.00", "550.00"]],
              "holdings view shows the position with gain", str(rows)[:300])
 
+        print("MCP: asset-class breakdowns")
+        ok, rep = tool("holdings_classify")
+        unc = [u.get("ticker") for u in rep.get("unclassified", [])] if ok and isinstance(rep, dict) else None
+        c.ok(unc == ["TMKT"] and rep.get("classified_percent") in ("0", 0),
+             "holdings_classify with no arguments lists unclassified holdings", str(rep)[:300])
+        ok, bad = tool("holdings_classify", {"securities": ["TMKT"], "breakdown": [
+            {"asset_class": "stock", "region": "domestic", "percent": 60}, {"asset_class": "bond", "percent": 30}]})
+        c.ok(not ok and "add up to 90" in str(bad), "breakdowns that don't add up to 100 are refused", str(bad)[:200])
+        ok, saved = tool("holdings_classify", {"securities": ["TMKT"], "source": "e2e fact sheet", "as_of": "2026-01-31", "breakdown": [
+            {"asset_class": "stock", "region": "domestic", "percent": 60},
+            {"asset_class": "stock", "region": "international", "percent": 30},
+            {"asset_class": "bond", "percent": 10}]})
+        s0 = (saved.get("saved") or [{}])[0] if ok and isinstance(saved, dict) else {}
+        c.ok(s0.get("security_key") == "cusip:111111111" and s0.get("as_of") == "2026-01-31",
+             "holdings_classify saves a dated breakdown", str(saved)[:300])
+        ok, rows = tool("query", {"sql": "SELECT source, len(breakdown) FROM sys_allocation_snapshots"})
+        c.ok(ok and isinstance(rows, dict) and rows.get("rows") == [["e2e fact sheet", 3]],
+             "breakdown is stored with its source", str(rows)[:300])
+
         print("Hub log")
         log.flush()
         text = open(log_path).read()

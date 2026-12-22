@@ -260,6 +260,58 @@ pub fn tool_definitions() -> Value {
                 }
             },
             {
+                "name": "holdings_classify",
+                "description": "Record what a held security holds by asset class, as a dated breakdown (older breakdowns are kept as history; a breakdown with the same security and as_of replaces it). Providers don't report this, so find it in the fund's fact sheet (ask the user for plan-only funds like 401(k) trusts, or use a close public fund and say so in source), and confirm with the user before saving. Call with no arguments to list held securities that are unclassified or whose breakdown is over a year old, biggest first. Classes: stock, bond, real_estate (each optionally region domestic = the user's home market, or international), cash, other; percents must add up to 100, and a class can't be given both with and without a region. Read stored breakdowns from sys_allocation_snapshots; see the query cookbook for allocation queries.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "securities": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Ticker, CUSIP, exact name or security_key of held securities"
+                        },
+                        "account": {
+                            "type": "string",
+                            "description": "Classify every security in this account's latest holdings (e.g. a direct-indexing basket)"
+                        },
+                        "breakdown": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "asset_class": {"type": "string", "enum": ["stock", "bond", "real_estate", "cash", "other"]},
+                                    "region": {"type": "string", "enum": ["domestic", "international"]},
+                                    "percent": {"type": "number", "exclusiveMinimum": 0, "maximum": 100}
+                                },
+                                "required": ["asset_class", "percent"],
+                                "additionalProperties": false
+                            },
+                            "description": "Slices of the security, percents adding up to 100"
+                        },
+                        "source": {
+                            "type": "string",
+                            "description": "Where the numbers came from, e.g. \"401k fact sheet\" or \"proxy: public 2055 fund\""
+                        },
+                        "as_of": {
+                            "type": "string",
+                            "description": "Date the breakdown describes, YYYY-MM-DD (default today)"
+                        },
+                        "clear": {
+                            "type": "boolean",
+                            "description": "Delete every breakdown of the given securities instead"
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "annotations": {
+                    "title": "Classify Holdings",
+                    "readOnlyHint": false,
+                    "destructiveHint": false,
+                    "idempotentHint": true,
+                    "openWorldHint": false
+                }
+            },
+            {
                 "name": "doctor",
                 "description": "Run database health checks. Detects orphaned transactions, missing data, and other issues.",
                 "inputSchema": {
@@ -413,6 +465,7 @@ pub fn execute_tool(name: &str, args: &Value) -> Result<Value, String> {
             };
             tool_holdings_settings(list("enable"), list("disable"))
         }
+        "holdings_classify" => tool_holdings_classify(args),
         "doctor" => tool_doctor(),
         "demo" => {
             let action = args
@@ -463,6 +516,49 @@ fn tool_holdings_settings(enable: Vec<String>, disable: Vec<String>) -> Result<V
     }
     let accounts = svc.list().map_err(|e| e.to_string())?;
     Ok(json!({ "accounts": accounts }))
+}
+
+fn tool_holdings_classify(args: &Value) -> Result<Value, String> {
+    let ctx = get_context().map_err(|e| e.to_string())?;
+    let svc = &ctx.holdings_service;
+    let securities: Vec<String> = args
+        .get("securities")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str()).map(String::from).collect())
+        .unwrap_or_default();
+    let account = args.get("account").and_then(|v| v.as_str());
+    let clear = args.get("clear").and_then(|v| v.as_bool()).unwrap_or(false);
+    if clear {
+        let deleted = svc.clear_classification(&securities).map_err(|e| e.to_string())?;
+        return Ok(json!({ "deleted": deleted }));
+    }
+    let Some(parts) = args.get("breakdown") else {
+        if !securities.is_empty() || account.is_some() {
+            return Err("Give a breakdown to classify, or clear: true to delete".to_string());
+        }
+        let report = svc.classification_report().map_err(|e| e.to_string())?;
+        return serde_json::to_value(&report).map_err(|e| e.to_string());
+    };
+    let breakdown: Vec<treeline_core::services::ClassWeight> =
+        serde_json::from_value(parts.clone()).map_err(|e| format!("Invalid breakdown: {}", e))?;
+    let as_of = args
+        .get("as_of")
+        .and_then(|v| v.as_str())
+        .map(|d| {
+            chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d")
+                .map_err(|_| "as_of must be YYYY-MM-DD".to_string())
+        })
+        .transpose()?;
+    let saved = svc
+        .classify(
+            &securities,
+            account,
+            &breakdown,
+            args.get("source").and_then(|v| v.as_str()),
+            as_of,
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(json!({ "saved": saved }))
 }
 
 fn tool_query_write_once(sql: &str, key: &str) -> Result<Value, String> {
