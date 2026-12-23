@@ -136,14 +136,28 @@ impl SyncService {
             integrations.iter().collect()
         };
 
+        // With several integrations, one failing (a bank down, a lapsed
+        // subscription) mustn't stop the others: its result carries the
+        // error instead. A sync of a single integration, or one where every
+        // integration fails, still fails as a whole.
+        let total = integrations_to_sync.len();
+        let mut failures: Vec<String> = Vec::new();
         for int in integrations_to_sync {
-            let result = self.sync_integration(
+            let result = match self.sync_integration(
                 &int.name,
                 &int.settings,
                 dry_run,
                 balances_only,
                 lookback_days,
-            )?;
+            ) {
+                Ok(result) => result,
+                Err(e) if total > 1 => {
+                    failures.push(format!("{}: {:#}", int.name, e));
+                    results.push(IntegrationSyncResult::failed(&int.name, &e));
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             // Freshness proof for agents: only a clean, full sync counts. A
             // provider warning can mean an account's transactions were never
             // fetched (a bank needing re-auth, a failed request), and a
@@ -183,6 +197,10 @@ impl SyncService {
                     eprintln!("Warning: auto-compact after sync failed: {}", e);
                 }
             }
+        }
+
+        if total > 1 && failures.len() == total {
+            anyhow::bail!("Every integration failed to sync:\n{}", failures.join("\n"));
         }
 
         Ok(SyncResult {
@@ -824,6 +842,42 @@ pub struct IntegrationSyncResult {
     /// Holdings fetched this sync (only when some account has holdings on)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub holdings: Option<HoldingsSyncSummary>,
+}
+
+impl IntegrationSyncResult {
+    /// The result for an integration whose sync failed outright while others
+    /// went ahead: nothing synced, the error, and the same as an issue.
+    fn failed(name: &str, error: &anyhow::Error) -> Self {
+        let message = format!("{:#}", error);
+        let issue = ProviderIssue::from_error(error, message.clone(), None);
+        Self {
+            integration: name.to_string(),
+            accounts_synced: 0,
+            transactions_synced: 0,
+            transaction_stats: TransactionStats {
+                discovered: 0,
+                new: 0,
+                skipped: 0,
+            },
+            sync_type: "failed".to_string(),
+            start_date: String::new(),
+            end_date: String::new(),
+            lookback_days: None,
+            provider_warnings: vec![message.clone()],
+            issues: vec![SyncIssue {
+                kind: issue.kind,
+                code: issue.code,
+                message: issue.message,
+                account_id: None,
+                account_name: None,
+                connection: None,
+            }],
+            error: Some(message),
+            auto_tag_failures: vec![],
+            discovered_accounts: vec![],
+            holdings: None,
+        }
+    }
 }
 
 /// A provider problem from a sync, for agents to act on.

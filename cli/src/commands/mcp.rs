@@ -173,7 +173,7 @@ pub fn tool_definitions() -> Value {
             },
             {
                 "name": "sync",
-                "description": "Sync accounts and transactions from connected bank integrations. Prefer calling with no arguments — that syncs every configured integration. Can take a minute; it calls the bank APIs. Each result's issues list (present only when something wasn't fetched) says what kind of problem it was — reconnect (the user signs in to the bank again at the provider), credentials (set the integration up again), payment, retry_later (temporary), other — and which account or bank it concerns.",
+                "description": "Sync accounts and transactions from connected bank integrations. Prefer calling with no arguments — that syncs every configured integration. Can take a minute; it calls the bank APIs. Each result's issues list (present only when something wasn't fetched) says what kind of problem it was — reconnect (the user signs in to the bank again at the provider), credentials (set the integration up again), payment, retry_later (temporary), other — and which account or bank it concerns. If one integration fails outright, the others still sync: its result has error set, sync_type \"failed\" and one issue.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {

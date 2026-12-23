@@ -50,7 +50,13 @@ impl ProviderIssue {
         message: String,
         provider_account_id: Option<String>,
     ) -> Self {
-        let (kind, code) = match error.downcast_ref::<RequestFailure>() {
+        let failure = error.downcast_ref::<RequestFailure>().or_else(|| {
+            match error.downcast_ref::<crate::domain::result::Error>() {
+                Some(crate::domain::result::Error::Provider(f)) => Some(f),
+                _ => None,
+            }
+        });
+        let (kind, code) = match failure {
             Some(f) => (f.kind, f.code.clone()),
             None => (IssueKind::Other, None),
         };

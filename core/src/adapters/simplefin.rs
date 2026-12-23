@@ -799,11 +799,11 @@ impl DataAggregationProvider for SimpleFINProvider {
             })?;
 
         let client = SimpleFINClient::new(access_url)
-            .map_err(|e| crate::domain::result::Error::Sync(e.to_string()))?;
+            .map_err(crate::domain::result::Error::from_provider)?;
 
         let synced = client
             .get_accounts()
-            .map_err(|e| crate::domain::result::Error::Sync(e.to_string()))?;
+            .map_err(crate::domain::result::Error::from_provider)?;
 
         Ok(FetchAccountsResult {
             accounts: synced.accounts,
@@ -830,7 +830,7 @@ impl DataAggregationProvider for SimpleFINProvider {
             })?;
 
         let client = SimpleFINClient::new(access_url)
-            .map_err(|e| crate::domain::result::Error::Sync(e.to_string()))?;
+            .map_err(crate::domain::result::Error::from_provider)?;
 
         let ids = if account_ids.is_empty() {
             None
@@ -839,7 +839,7 @@ impl DataAggregationProvider for SimpleFINProvider {
         };
         let synced = client
             .get_transactions(start_date, end_date, ids)
-            .map_err(|e| crate::domain::result::Error::Sync(e.to_string()))?;
+            .map_err(crate::domain::result::Error::from_provider)?;
 
         Ok(FetchTransactionsResult {
             transactions: synced.transactions,

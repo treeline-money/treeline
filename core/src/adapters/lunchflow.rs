@@ -742,11 +742,11 @@ impl DataAggregationProvider for LunchflowProvider {
         } else {
             LunchflowClient::new(api_key)
         }
-        .map_err(|e| DomainError::Sync(e.to_string()))?;
+        .map_err(DomainError::from_provider)?;
 
         let synced = client
             .get_accounts()
-            .map_err(|e| DomainError::Sync(e.to_string()))?;
+            .map_err(DomainError::from_provider)?;
 
         Ok(FetchAccountsResult {
             accounts: synced.accounts,
@@ -778,7 +778,7 @@ impl DataAggregationProvider for LunchflowProvider {
         } else {
             LunchflowClient::new(api_key)
         }
-        .map_err(|e| DomainError::Sync(e.to_string()))?;
+        .map_err(DomainError::from_provider)?;
 
         let ids = if account_ids.is_empty() {
             None
@@ -788,7 +788,7 @@ impl DataAggregationProvider for LunchflowProvider {
 
         let synced = client
             .get_transactions(start_date, end_date, ids)
-            .map_err(|e| DomainError::Sync(e.to_string()))?;
+            .map_err(DomainError::from_provider)?;
 
         Ok(FetchTransactionsResult {
             transactions: synced.transactions,
@@ -817,7 +817,7 @@ impl DataAggregationProvider for LunchflowProvider {
         } else {
             LunchflowClient::new(api_key)
         }
-        .map_err(|e| DomainError::Sync(e.to_string()))?;
+        .map_err(DomainError::from_provider)?;
         let (snapshots, warnings) = client.get_holdings(account_ids);
         Ok(FetchHoldingsResult { snapshots, warnings })
     }
@@ -840,7 +840,7 @@ impl IntegrationProvider for LunchflowProvider {
         } else {
             LunchflowClient::new(api_key)
         }
-        .map_err(|e| DomainError::Sync(e.to_string()))?;
+        .map_err(DomainError::from_provider)?;
 
         // Validate API key by fetching accounts
         let _ = client.get_accounts().map_err(|e| {

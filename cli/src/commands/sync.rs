@@ -17,8 +17,15 @@ pub fn run(
         .sync_service
         .sync(integration.as_deref(), dry_run, false, lookback_days)?;
 
+    // One integration failing while others synced still exits non-zero, as
+    // it did when the whole sync stopped at the first failure.
+    let any_failed = result.results.iter().any(|r| r.error.is_some());
+
     if json {
         println!("{}", serde_json::to_string_pretty(&result)?);
+        if any_failed {
+            std::process::exit(1);
+        }
         return Ok(());
     }
 
@@ -29,7 +36,10 @@ pub fn run(
 
     for sync_result in &result.results {
         if let Some(error) = &sync_result.error {
-            println!("{} {} - {}", "Error:".red(), sync_result.integration, error);
+            println!("{} {} - {}", "Failed:".red(), sync_result.integration, error);
+            if let Some(issue) = sync_result.issues.first() {
+                println!("  {}", what_to_do(issue.kind, &sync_result.integration).dimmed());
+            }
         } else {
             println!("{} {}", "Synced:".green(), sync_result.integration);
             println!("  Accounts synced: {}", sync_result.accounts_synced);
@@ -102,6 +112,9 @@ pub fn run(
         );
     }
 
+    if any_failed {
+        std::process::exit(1);
+    }
     Ok(())
 }
 

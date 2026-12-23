@@ -29,6 +29,11 @@ pub enum Error {
     #[error("Sync error: {0}")]
     Sync(String),
 
+    /// A provider request that failed in a known way (sign in again, retry
+    /// later, payment...), kept typed so sync can say what to do about it.
+    #[error("{0}")]
+    Provider(crate::ports::RequestFailure),
+
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 
@@ -152,5 +157,16 @@ mod tests {
         let result: OperationResult<i32> = err.into();
         assert!(!result.success);
         assert!(result.error.unwrap().contains("Validation error"));
+    }
+}
+
+impl Error {
+    /// A provider failure: typed when it's a known request failure, a plain
+    /// sync error otherwise.
+    pub fn from_provider(error: anyhow::Error) -> Self {
+        match error.downcast::<crate::ports::RequestFailure>() {
+            Ok(failure) => Error::Provider(failure),
+            Err(other) => Error::Sync(other.to_string()),
+        }
     }
 }

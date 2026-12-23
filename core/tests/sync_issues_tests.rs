@@ -103,3 +103,54 @@ fn sync_reports_structured_issues_with_accounts() {
         "each warning has its issue"
     );
 }
+
+/// A provider API that answers every request with `code`.
+fn failing_api(code: u16) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            loop {
+                let mut h = String::new();
+                if reader.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
+                    break;
+                }
+            }
+            let _ = write!(stream, "HTTP/1.1 {code} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    format!("http://{addr}/api/v1")
+}
+
+#[test]
+fn one_failing_integration_does_not_stop_the_others() {
+    let temp = TempDir::new().unwrap();
+    let repo = Arc::new(DuckDbRepository::new(&temp.path().join("treeline.duckdb"), None).unwrap());
+    repo.ensure_schema().unwrap();
+    let sync = SyncService::new(repo.clone(), temp.path().to_path_buf());
+    sync.setup_integration("demo", &serde_json::json!({})).unwrap();
+    // Lunch Flow whose subscription has lapsed: every request is refused.
+    repo.upsert_integration("lunchflow", &serde_json::json!({"apiKey": "k", "baseUrl": failing_api(402)})).unwrap();
+
+    let r = sync.sync(None, false, false, None).expect("the healthy integration still syncs");
+    let by_name = |n: &str| r.results.iter().find(|x| x.integration == n).unwrap();
+    let demo = by_name("demo");
+    assert!(demo.error.is_none());
+    assert!(demo.accounts_synced > 0);
+    let lf = by_name("lunchflow");
+    assert!(lf.error.is_some());
+    assert_eq!(lf.sync_type, "failed");
+    let json = serde_json::to_value(lf).unwrap();
+    assert_eq!(json["issues"][0]["kind"], "payment", "{json}");
+
+    // Syncing only the failing one is still an error, as before.
+    assert!(sync.sync(Some("lunchflow"), false, false, None).is_err());
+    // So is a sync where every integration fails.
+    repo.delete_integration("demo").unwrap();
+    repo.upsert_integration("simplefin", &serde_json::json!({"accessUrl": "http://u:p@127.0.0.1:9/simplefin"})).unwrap();
+    let err = sync.sync(None, false, false, None).unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(msg.contains("Every integration failed") && msg.contains("lunchflow") && msg.contains("simplefin"), "{msg}");
+}
