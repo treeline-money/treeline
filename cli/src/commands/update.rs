@@ -151,6 +151,13 @@ pub fn latest_known_version() -> Option<String> {
     state.latest_version
 }
 
+/// A newer release than this build, from the cached update check only (no
+/// network): `Some(latest)` when one is known.
+pub fn cached_update_available() -> Option<String> {
+    let latest = UpdateState::load().latest_version?;
+    is_newer_version(env!("CARGO_PKG_VERSION"), &latest).then_some(latest)
+}
+
 /// Compare two CalVer versions (e.g., "26.2.301" vs "26.2.302")
 /// Returns true if `latest` is newer than `current`. A development build
 /// (`26.12.2002-dev.g10130fa`) compares as the release it was built after.

@@ -114,7 +114,7 @@ pub fn tool_definitions() -> Value {
         "tools": [
             {
                 "name": "status",
-                "description": "Get account summary including balances, transaction counts, and connected integrations. Returns a high-level overview of the user's financial data. Freshness: integrations[].last_synced_at is when each integration last finished a clean sync (UTC): transactions fetched, no errors, no provider warnings. If it moved forward after your sync and the transaction count didn't, there were no new transactions; if it didn't move, check the sync result's provider_warnings. accounts[].balance_as_of is the date of each account's latest balance; stale_manual_balances lists manual accounts with no balance or none in over 30 days.",
+                "description": "Get account summary including balances, transaction counts, and connected integrations. Returns a high-level overview of the user's financial data. Freshness: integrations[].last_synced_at is when each integration last finished a clean sync (UTC): transactions fetched, no errors, no provider warnings. If it moved forward after your sync and the transaction count didn't, there were no new transactions; if it didn't move, check the sync result's provider_warnings. accounts[].balance_as_of is the date of each account's latest balance; stale_manual_balances lists manual accounts with no balance or none in over 30 days. update_available appears only when a newer Treeline release is out: tell the user once.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {},
@@ -491,7 +491,21 @@ pub fn execute_tool(name: &str, args: &Value) -> Result<Value, String> {
 fn tool_status() -> Result<Value, String> {
     let ctx = get_context().map_err(|e| e.to_string())?;
     let status = ctx.status_service.get_status().map_err(|e| e.to_string())?;
-    serde_json::to_value(&status).map_err(|e| e.to_string())
+    let mut value = serde_json::to_value(&status).map_err(|e| e.to_string())?;
+    // Self-hosters rarely look at their hub, but their agent calls status
+    // all the time: say so here, so the agent can tell them.
+    if let Some(latest) = super::update::cached_update_available() {
+        value["update_available"] = json!({
+            "current_version": env!("CARGO_PKG_VERSION"),
+            "latest_version": latest,
+            "note": format!(
+                "Treeline {} is out; this runs {}. Mention it to the user once; the version tool says how to update.",
+                latest,
+                env!("CARGO_PKG_VERSION")
+            ),
+        });
+    }
+    Ok(value)
 }
 
 fn tool_query(sql: &str, allow_writes: bool) -> Result<Value, String> {

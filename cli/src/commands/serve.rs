@@ -271,6 +271,22 @@ pub fn run(host: &str, port: u16) -> Result<()> {
     let treeline_dir = get_treeline_dir();
     std::fs::create_dir_all(&treeline_dir)?;
 
+    // Keep the update check fresh (the status tool reads it from cache) and
+    // say in the log when this hub is behind.
+    std::thread::spawn(|| loop {
+        use super::update::{is_newer_version, latest_known_version};
+        if let Some(latest) = latest_known_version() {
+            if is_newer_version(env!("CARGO_PKG_VERSION"), &latest) {
+                tracing::warn!(
+                    "Treeline {} is available (this hub runs {}). Redeploy with the latest image to update.",
+                    latest,
+                    env!("CARGO_PKG_VERSION")
+                );
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_secs(6 * 60 * 60));
+    });
+
     let (master_token, token_source) = HubService::load_or_create_token_with_source(&treeline_dir)?;
     // Demo mode serves `demo.duckdb`, and the hub has to agree with the rest
     // of the CLI about that: the MCP tools resolve their database through
