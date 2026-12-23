@@ -103,16 +103,18 @@ pub enum HubCommands {
 
 #[derive(Subcommand)]
 pub enum TokensCommands {
-    /// List active access tokens issued to thin clients
+    /// List the apps and devices that can access this hub
     List {
         /// Output as JSON
         #[arg(long)]
         json: bool,
     },
 
-    /// Revoke an access token by its displayed prefix
+    /// Cut off an app or device: removes all of its tokens, so it has to be
+    /// approved again to reconnect
     Revoke {
-        /// Token prefix (first 8 characters as shown by `tokens list`)
+        /// The ID shown by `tokens list` (or any unique start of the client
+        /// ID, or of one of its access tokens)
         prefix: String,
         /// Output as JSON
         #[arg(long)]
@@ -143,64 +145,87 @@ fn run_tokens(command: TokensCommands) -> Result<()> {
 
 fn run_tokens_list(json: bool) -> Result<()> {
     use treeline_core::services::oauth::OAuthStore;
-    let treeline_dir = get_treeline_dir();
-    let store = OAuthStore::new(treeline_dir);
-    let tokens = store.list_tokens().context("Failed to read OAuth state")?;
+    let store = OAuthStore::new(get_treeline_dir());
+    let clients = store
+        .list_active_clients()
+        .context("Failed to read OAuth state")?;
 
     if json {
-        println!("{}", serde_json::to_string_pretty(&tokens)?);
+        println!("{}", serde_json::to_string_pretty(&clients)?);
         return Ok(());
     }
 
-    if tokens.is_empty() {
-        eprintln!("No active OAuth tokens.");
+    if clients.is_empty() {
+        eprintln!("No apps or devices can access this hub.");
         return Ok(());
     }
 
     use comfy_table::{Cell, Table};
     let mut table = Table::new();
-    table.set_header(vec!["Prefix", "Client", "Scopes", "Issued", "Expires"]);
-    for t in &tokens {
+    table.set_header(vec!["ID", "Name", "Scopes", "Last token", "Access until"]);
+    for c in &clients {
         table.add_row(vec![
-            Cell::new(&t.access_token_prefix),
-            Cell::new(t.client_name.as_deref().unwrap_or("—")),
-            Cell::new(t.scopes.join(", ")),
-            Cell::new(t.issued_at.format("%Y-%m-%d %H:%M")),
-            Cell::new(t.expires_at.format("%Y-%m-%d %H:%M")),
+            Cell::new(c.client_id.chars().take(8).collect::<String>()),
+            Cell::new(c.name.as_deref().unwrap_or("—")),
+            Cell::new(c.scopes.join(", ")),
+            Cell::new(c.last_token_issued_at.format("%Y-%m-%d")),
+            Cell::new(c.expires_at.format("%Y-%m-%d")),
         ]);
     }
     println!("{}", table);
+    eprintln!("Revoke one with: tl hub tokens revoke <ID>");
     Ok(())
 }
 
 fn run_tokens_revoke(prefix: &str, json: bool) -> Result<()> {
     use treeline_core::services::oauth::OAuthStore;
-    let treeline_dir = get_treeline_dir();
-    let store = OAuthStore::new(treeline_dir);
+    let prefix = prefix.trim();
+    if prefix.len() < 4 {
+        anyhow::bail!("Give at least 4 characters of the ID shown by `tl hub tokens list`.");
+    }
+    let store = OAuthStore::new(get_treeline_dir());
 
-    let n = store
-        .revoke_access_token_by_prefix(prefix)
-        .context("Failed to revoke token")?;
+    // Match the client ID, or an access token's prefix (what older versions
+    // of `tokens list` showed). Either way the whole client is revoked:
+    // removing only an access token would let it refresh straight back in.
+    let mut ids: Vec<String> = store
+        .list_active_clients()
+        .context("Failed to read OAuth state")?
+        .into_iter()
+        .filter(|c| c.client_id.starts_with(prefix))
+        .map(|c| c.client_id)
+        .collect();
+    ids.extend(
+        store
+            .list_tokens()
+            .context("Failed to read OAuth state")?
+            .into_iter()
+            .filter(|t| t.access_token_prefix.starts_with(prefix) || prefix.starts_with(&t.access_token_prefix))
+            .map(|t| t.client_id),
+    );
+    ids.sort();
+    ids.dedup();
+
+    let client_id = match ids.as_slice() {
+        [one] => one.clone(),
+        [] => anyhow::bail!("No app or device with access matches '{}'. See `tl hub tokens list`.", prefix),
+        _ => anyhow::bail!("'{}' matches {} apps or devices; give more of the ID.", prefix, ids.len()),
+    };
+    let name = store
+        .get_client(&client_id)?
+        .and_then(|c| c.client_name)
+        .unwrap_or_else(|| "unnamed client".to_string());
+    store
+        .revoke_client(&client_id)
+        .context("Failed to revoke access")?;
 
     if json {
         println!(
             "{}",
-            serde_json::to_string_pretty(&serde_json::json!({ "revoked": n, "prefix": prefix }))?
+            serde_json::to_string_pretty(&serde_json::json!({ "revoked": client_id, "name": name }))?
         );
-        return Ok(());
-    }
-
-    if n == 0 {
-        eprintln!("No token matched prefix '{}'.", prefix);
-    } else if n == 1 {
-        eprintln!("{} Revoked 1 token.", "✓".green());
     } else {
-        eprintln!(
-            "{} Revoked {} tokens matching prefix '{}'.",
-            "✓".green(),
-            n,
-            prefix
-        );
+        eprintln!("{} Revoked {} ({}). It has to be approved again to reconnect.", "✓".green(), name, &client_id[..8.min(client_id.len())]);
     }
     Ok(())
 }

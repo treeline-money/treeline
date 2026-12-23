@@ -568,3 +568,32 @@ fn test_revoke_access_token_by_prefix_no_match_returns_zero() {
     let n = store.revoke_access_token_by_prefix("zzzzzzzz").unwrap();
     assert_eq!(n, 0);
 }
+
+/// A client whose access token has lapsed can still refresh its way back in,
+/// so it must show up as connected (and revoking it must end that).
+#[test]
+fn test_active_clients_include_refresh_only_clients() {
+    let temp_dir = TempDir::new().unwrap();
+    // Access tokens are born expired; refresh tokens last a year.
+    let store = make_store_with_ttls(&temp_dir, Duration::seconds(-1), Duration::days(365));
+
+    let client = store
+        .register_client(vec!["http://a/cb".into()], Some("Old agent".into()))
+        .unwrap();
+    let (verifier, challenge) = pkce_pair();
+    let code = store
+        .issue_authorization_code(&client.client_id, "http://a/cb", Some(challenge), default_scopes())
+        .unwrap();
+    let pair = store.exchange_authorization_code(&code, Some(&verifier)).unwrap();
+
+    assert!(store.list_tokens().unwrap().is_empty(), "no live access token");
+    let active = store.list_active_clients().unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].client_id, client.client_id);
+    assert_eq!(active[0].name.as_deref(), Some("Old agent"));
+    assert!(active[0].expires_at > chrono::Utc::now() + Duration::days(300), "access lasts as long as the refresh token");
+
+    store.revoke_client(&client.client_id).unwrap();
+    assert!(store.list_active_clients().unwrap().is_empty());
+    assert!(store.refresh_access_token(&pair.refresh_token).is_err(), "can't refresh back in");
+}

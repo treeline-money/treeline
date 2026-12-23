@@ -88,9 +88,9 @@ impl ClientKind {
     }
 }
 
-/// What `/api/clients` returns per row — a registered OAuth client that
-/// currently has at least one valid access token. Surfaces enough for Pro
-/// to render the "Devices" and "Apps" tables on the dashboard.
+/// What `/api/clients` and `tl hub tokens list` return per row — a
+/// registered OAuth client that can still reach the hub (it holds a valid
+/// access or refresh token).
 #[derive(Debug, Clone, Serialize)]
 pub struct ClientSummary {
     pub client_id: String,
@@ -100,6 +100,8 @@ pub struct ClientSummary {
     pub created_at: DateTime<Utc>,
     /// "Last seen" for UI — the issued_at of the freshest active token.
     pub last_token_issued_at: DateTime<Utc>,
+    /// When the client's access ends unless it's revoked first: the latest
+    /// expiry among its live access and refresh tokens.
     pub expires_at: DateTime<Utc>,
 }
 
@@ -811,11 +813,12 @@ impl OAuthStore {
             .collect())
     }
 
-    /// One row per registered client that currently has at least one
-    /// non-expired access token. Surfaces what Pro's "Devices / Apps"
-    /// dashboard needs: who connected, what they can do, when they last hit
-    /// the hub. The `kind` field is derived from scopes (pull/push ⟹
-    /// device, read/write ⟹ app) so the same JSON powers both UI lists.
+    /// One row per registered client that can still reach the hub: it holds
+    /// a non-expired access token or a non-expired refresh token (which it
+    /// can trade for a new access token at any time). Surfaces who connected,
+    /// what they can do, when they last got a token, and how long they can
+    /// keep connecting without the user's say. The `kind` field is derived
+    /// from scopes (pull/push ⟹ device, read/write ⟹ app).
     pub fn list_active_clients(&self) -> Result<Vec<ClientSummary>> {
         let _guard = self.lock.lock().unwrap();
         let state = self.load_state()?;
@@ -824,25 +827,34 @@ impl OAuthStore {
         let mut summaries: Vec<ClientSummary> = Vec::new();
 
         for client in &state.clients {
-            // Pick the freshest non-expired access token for this client (if any).
-            let active_token = state
+            // Every live token for this client: (scopes, issued, expires).
+            let live: Vec<(&Vec<String>, DateTime<Utc>, DateTime<Utc>)> = state
                 .access_tokens
                 .iter()
                 .filter(|t| t.client_id == client.client_id && t.expires_at > now)
-                .max_by_key(|t| t.issued_at);
+                .map(|t| (&t.scopes, t.issued_at, t.expires_at))
+                .chain(
+                    state
+                        .refresh_tokens
+                        .iter()
+                        .filter(|t| t.client_id == client.client_id && t.expires_at > now)
+                        .map(|t| (&t.scopes, t.issued_at, t.expires_at)),
+                )
+                .collect();
 
-            let Some(tok) = active_token else { continue };
-
-            let kind = ClientKind::from_scopes(&tok.scopes);
+            let Some(freshest) = live.iter().max_by_key(|(_, issued, _)| *issued) else {
+                continue;
+            };
+            let expires_at = live.iter().map(|(_, _, exp)| *exp).max().unwrap_or(freshest.2);
 
             summaries.push(ClientSummary {
                 client_id: client.client_id.clone(),
                 name: client.client_name.clone(),
-                kind,
-                scopes: tok.scopes.clone(),
+                kind: ClientKind::from_scopes(freshest.0),
+                scopes: freshest.0.clone(),
                 created_at: client.registered_at,
-                last_token_issued_at: tok.issued_at,
-                expires_at: tok.expires_at,
+                last_token_issued_at: freshest.1,
+                expires_at,
             });
         }
 
