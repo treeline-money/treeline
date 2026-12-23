@@ -92,7 +92,7 @@ fn build_instructions() -> String {
 
     // Check if we have a usable key
     let has_env_key = std::env::var("TL_DB_KEY").is_ok() || std::env::var("TL_DB_PASSWORD").is_ok();
-    let has_keychain_key = KeychainService::get_key().unwrap_or(None).is_some();
+    let has_keychain_key = KeychainService::get_key_for(&encryption_service).is_some();
 
     if has_env_key || has_keychain_key {
         return base.to_string();
@@ -752,7 +752,7 @@ fn tool_encryption_status() -> Result<Value, String> {
         let has_env_key =
             std::env::var("TL_DB_KEY").is_ok() || std::env::var("TL_DB_PASSWORD").is_ok();
         let has_keychain_key = if keychain_available {
-            KeychainService::get_key().unwrap_or(None).is_some()
+            KeychainService::get_key_for(&encryption_service).is_some()
         } else {
             false
         };

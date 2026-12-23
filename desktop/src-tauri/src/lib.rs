@@ -243,6 +243,11 @@ fn derive_key(password: &str, salt: &[u8], params: &Argon2Params) -> Result<Vec<
 
 /// Get the path to the DuckDB database file.
 /// Centralized location for database path logic.
+/// The encryption service for the database the app is using.
+fn current_encryption_service() -> Result<EncryptionService, String> {
+    Ok(EncryptionService::new(get_treeline_dir()?, get_db_path()?))
+}
+
 fn get_db_path() -> Result<PathBuf, String> {
     let treeline_dir = get_treeline_dir()?;
 
@@ -1693,7 +1698,9 @@ fn get_encryption_status(
                     .lock()
                     .map_err(|_| "Failed to lock encryption state")?;
                 key_guard.is_some()
-            } || KeychainService::get_key().unwrap_or(None).is_some();
+            } || current_encryption_service()
+                .map(|e| KeychainService::get_key_for(&e).is_some())
+                .unwrap_or(false);
 
             Ok(EncryptionStatus {
                 encrypted: true,
@@ -1733,25 +1740,16 @@ fn try_auto_unlock(encryption_state: State<EncryptionState>) -> Result<bool, Str
         }
     }
 
-    // Try keychain
-    if let Ok(Some(key)) = KeychainService::get_key() {
-        // Validate the key still works (user may have re-encrypted from CLI)
-        let db_path = get_db_path()?;
-        let treeline_dir = get_treeline_dir()?;
-        let encryption_service = EncryptionService::new(treeline_dir, db_path);
-
-        if encryption_service.validate_key(&key).is_ok() {
-            // Valid key — store in memory for this session
-            let mut key_guard = encryption_state
-                .key
-                .lock()
-                .map_err(|_| "Failed to lock encryption state")?;
-            *key_guard = Some(key);
-            return Ok(true);
-        } else {
-            // Stale key — clear it
-            let _ = KeychainService::delete_key();
-        }
+    // Try keychain: a stored key that opens this database (validated; a key
+    // belonging to another database is left alone)
+    let encryption_service = current_encryption_service()?;
+    if let Some(key) = KeychainService::get_key_for(&encryption_service) {
+        let mut key_guard = encryption_state
+            .key
+            .lock()
+            .map_err(|_| "Failed to lock encryption state")?;
+        *key_guard = Some(key);
+        return Ok(true);
     }
 
     // Database is encrypted and no key available - need password
@@ -1816,7 +1814,9 @@ fn unlock_database(
     drop(key_guard);
 
     // Best-effort: also store in OS keychain for cross-app access
-    let _ = KeychainService::store_key(&key_hex);
+    if let Ok(encryption_service) = current_encryption_service() {
+        let _ = KeychainService::store_key_for(&encryption_service, &key_hex);
+    }
 
     Ok(())
 }
@@ -1878,7 +1878,9 @@ async fn enable_encryption(
     drop(key_guard);
 
     // Best-effort: store in OS keychain for cross-app access
-    let _ = KeychainService::store_key(&key_hex);
+    if let Ok(encryption_service) = current_encryption_service() {
+        let _ = KeychainService::store_key_for(&encryption_service, &key_hex);
+    }
 
     Ok(())
 }
@@ -1893,6 +1895,12 @@ async fn disable_encryption(
     // Invalidate the shared context first to release the database connection
     // This allows the EncryptionService to get exclusive access
     context_state.invalidate();
+
+    // Which keychain key belongs to this database, taken while it's still
+    // encrypted: afterwards it can't tell its key from another database's.
+    let keychain_key = current_encryption_service().ok().and_then(|e| {
+        Some((e.key_id().ok()?, e.derive_key_for_connection(&password).ok()?))
+    });
 
     // Run decryption in blocking task
     tauri::async_runtime::spawn_blocking(move || {
@@ -1924,8 +1932,10 @@ async fn disable_encryption(
     *key_guard = None;
     drop(key_guard);
 
-    // Best-effort: clear from OS keychain
-    let _ = KeychainService::delete_key();
+    // Best-effort: clear this database's key from the OS keychain
+    if let Some((key_id, key_hex)) = keychain_key {
+        let _ = KeychainService::forget_key(&key_id, &key_hex);
+    }
 
     Ok(())
 }
@@ -1944,8 +1954,11 @@ fn lock_database(
     *key_guard = None;
     drop(key_guard);
 
-    // Best-effort: clear from OS keychain (may not be available on all platforms)
-    let _ = KeychainService::delete_key();
+    // Best-effort: clear this database's key from the OS keychain (may not
+    // be available on all platforms); other databases' keys are kept
+    if let Ok(encryption_service) = current_encryption_service() {
+        let _ = KeychainService::delete_key_for(&encryption_service);
+    }
 
     // Invalidate context so next access triggers re-auth
     context_state.invalidate();

@@ -101,7 +101,7 @@ pub fn get_context() -> Result<TreelineContext> {
                     // Best-effort: also store in keychain for future use
                     // (once per process, not on every cached lookup).
                     if fresh {
-                        let _ = KeychainService::store_key(&key);
+                        let _ = KeychainService::store_key_for(&encryption_service, &key);
                     }
                     Some(key)
                 }
@@ -126,16 +126,10 @@ pub fn get_context() -> Result<TreelineContext> {
         let is_encrypted = encryption_service.is_encrypted().unwrap_or(false);
 
         if is_encrypted {
-            // Priority 3: Try keychain
-            if let Ok(Some(key)) = KeychainService::get_key() {
-                // Validate the key still works (user may have re-encrypted)
-                if encryption_service.validate_key(&key).is_ok() {
-                    Some(key)
-                } else {
-                    // Stale key — clear it and fall through to prompt/error
-                    let _ = KeychainService::delete_key();
-                    prompt_or_error_for_key(&encryption_service)?
-                }
+            // Priority 3: a stored key that opens this database
+            // (validated; another database's key is left alone)
+            if let Some(key) = KeychainService::get_key_for(&encryption_service) {
+                Some(key)
             } else {
                 // Priority 4/5: Prompt or error
                 prompt_or_error_for_key(&encryption_service)?
@@ -230,7 +224,7 @@ fn prompt_or_error_for_key(encryption_service: &EncryptionService) -> Result<Opt
             .map_err(|_| anyhow::anyhow!("Invalid password"))?;
 
         // Store in keychain so user doesn't have to type it again
-        let _ = KeychainService::store_key(&key);
+        let _ = KeychainService::store_key_for(encryption_service, &key);
 
         Ok(Some(key))
     } else {

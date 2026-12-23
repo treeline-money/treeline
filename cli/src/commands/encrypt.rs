@@ -106,7 +106,7 @@ pub fn run(command: Option<EncryptCommands>, password: Option<String>, json: boo
                 // locked = encrypted AND no key in keychain AND no env vars set
                 let has_env_key =
                     env::var("TL_DB_KEY").is_ok() || env::var("TL_DB_PASSWORD").is_ok();
-                let has_keychain_key = KeychainService::get_key().unwrap_or(None).is_some();
+                let has_keychain_key = KeychainService::get_key_for(&encryption_service).is_some();
                 status.locked = Some(!has_env_key && !has_keychain_key);
             } else {
                 status.locked = Some(false);
@@ -152,7 +152,7 @@ pub fn run(command: Option<EncryptCommands>, password: Option<String>, json: boo
                 .map_err(|_| anyhow::anyhow!("Invalid password"))?;
 
             // Store in keychain
-            KeychainService::store_key(&key_hex)?;
+            KeychainService::store_key_for(&encryption_service, &key_hex)?;
 
             if json {
                 println!(
@@ -170,7 +170,7 @@ pub fn run(command: Option<EncryptCommands>, password: Option<String>, json: boo
             }
 
             // Best-effort: keychain may not be available (e.g., headless Linux)
-            let _ = KeychainService::delete_key();
+            let _ = KeychainService::delete_key_for(&encryption_service);
 
             if json {
                 println!(
@@ -210,7 +210,7 @@ pub fn run(command: Option<EncryptCommands>, password: Option<String>, json: boo
 
             // Best-effort: store derived key in keychain for seamless access
             if let Ok(key_hex) = encryption_service.derive_key_for_connection(&pwd) {
-                let _ = KeychainService::store_key(&key_hex);
+                let _ = KeychainService::store_key_for(&encryption_service, &key_hex);
             }
 
             if json {
@@ -255,12 +255,19 @@ pub fn run_decrypt(password: Option<String>, json: bool) -> Result<()> {
 
     let pwd = get_password_or_prompt(password, "Enter decryption password")?;
 
+    // Which keychain key belongs to this database, taken while it's still
+    // encrypted: afterwards it can't tell its key from another database's.
+    let key_id = encryption_service.key_id().ok();
+    let key_hex = encryption_service.derive_key_for_connection(&pwd).ok();
+
     // Create BackupService directly - don't need full context for decryption
     let backup_service = BackupService::new(treeline_dir.clone(), "treeline.duckdb".to_string());
     let result = encryption_service.decrypt(&pwd, &backup_service)?;
 
-    // Best-effort: clear key from keychain since DB is no longer encrypted
-    let _ = KeychainService::delete_key();
+    // Best-effort: clear this database's key since it's no longer encrypted
+    if let (Some(id), Some(key)) = (key_id, key_hex) {
+        let _ = KeychainService::forget_key(&id, &key);
+    }
 
     if json {
         println!("{}", serde_json::to_string_pretty(&result)?);

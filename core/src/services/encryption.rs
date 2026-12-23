@@ -79,6 +79,23 @@ impl EncryptionService {
         Ok(EncryptionStatus::from_metadata(&metadata))
     }
 
+    /// A stable, non-secret identifier for this encrypted database: a hash
+    /// of its salt. The salt is random per encryption and stored in plain
+    /// text next to the database, so the identifier survives moving the
+    /// folder and changes when the database is re-encrypted. Used to name its
+    /// keychain entry.
+    pub fn key_id(&self) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        let content =
+            fs::read_to_string(self.encryption_file()).context("Database is not encrypted")?;
+        let metadata: EncryptionMetadata = serde_json::from_str(&content)?;
+        if !metadata.encrypted || metadata.salt.is_empty() {
+            anyhow::bail!("Database is not encrypted");
+        }
+        let digest = Sha256::digest(metadata.salt.as_bytes());
+        Ok(hex::encode(&digest[..8]))
+    }
+
     /// Check if database is encrypted
     pub fn is_encrypted(&self) -> Result<bool> {
         let status = self.get_status()?;
