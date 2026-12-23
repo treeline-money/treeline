@@ -45,7 +45,8 @@ pub fn holdings_enabled_accounts(settings: &serde_json::Value) -> Vec<String> {
 
 /// `from` date for Lunch Flow accounts with no transactions yet: early enough
 /// to mean "everything the bank provides".
-const LUNCHFLOW_HISTORY_START: chrono::NaiveDate = match chrono::NaiveDate::from_ymd_opt(2000, 1, 1) {
+const LUNCHFLOW_HISTORY_START: chrono::NaiveDate = match chrono::NaiveDate::from_ymd_opt(2000, 1, 1)
+{
     Some(d) => d,
     None => panic!("valid date"),
 };
@@ -617,7 +618,9 @@ impl SyncService {
         let fetched = match provider.get_holdings(&ext_ids, settings) {
             Ok(f) => f,
             Err(e) => {
-                summary.warnings.push(format!("Failed to fetch holdings: {}", e));
+                summary
+                    .warnings
+                    .push(format!("Failed to fetch holdings: {}", e));
                 return Some(summary);
             }
         };

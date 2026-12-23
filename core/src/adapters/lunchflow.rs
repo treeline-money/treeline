@@ -504,7 +504,11 @@ impl LunchflowClient {
                         account_id, e
                     );
                     warnings.push(message.clone());
-                    issues.push(ProviderIssue::from_error(&e, message, Some(account_id.clone())));
+                    issues.push(ProviderIssue::from_error(
+                        &e,
+                        message,
+                        Some(account_id.clone()),
+                    ));
                 }
             }
         }
@@ -744,9 +748,7 @@ impl DataAggregationProvider for LunchflowProvider {
         }
         .map_err(DomainError::from_provider)?;
 
-        let synced = client
-            .get_accounts()
-            .map_err(DomainError::from_provider)?;
+        let synced = client.get_accounts().map_err(DomainError::from_provider)?;
 
         Ok(FetchAccountsResult {
             accounts: synced.accounts,
@@ -819,7 +821,10 @@ impl DataAggregationProvider for LunchflowProvider {
         }
         .map_err(DomainError::from_provider)?;
         let (snapshots, warnings) = client.get_holdings(account_ids);
-        Ok(FetchHoldingsResult { snapshots, warnings })
+        Ok(FetchHoldingsResult {
+            snapshots,
+            warnings,
+        })
     }
 }
 
@@ -871,8 +876,14 @@ mod tests {
 
     #[test]
     fn holdings_numbers_become_clean_decimals() {
-        assert_eq!(to_decimal(Some(41913.50000000001), 2).unwrap().to_string(), "41913.5");
-        assert_eq!(to_decimal(Some(2894.344), 8).unwrap().to_string(), "2894.344");
+        assert_eq!(
+            to_decimal(Some(41913.50000000001), 2).unwrap().to_string(),
+            "41913.5"
+        );
+        assert_eq!(
+            to_decimal(Some(2894.344), 8).unwrap().to_string(),
+            "2894.344"
+        );
         assert_eq!(to_decimal(Some(0.29), 2).unwrap().to_string(), "0.29");
         assert_eq!(to_decimal(Some(1e-9), 8).unwrap().to_string(), "0");
         assert!(to_decimal(None, 2).is_none());
@@ -886,7 +897,10 @@ mod tests {
             "totalValue":24.0,"currency":"USD"}"#;
         let r: HoldingsResponse = serde_json::from_str(body).unwrap();
         assert_eq!(r.holdings.len(), 2);
-        assert_eq!(r.holdings[1].security.as_ref().unwrap().cusp.as_deref(), Some("037833100"));
+        assert_eq!(
+            r.holdings[1].security.as_ref().unwrap().cusp.as_deref(),
+            Some("037833100")
+        );
         assert_eq!(r.total_value, Some(24.0));
     }
 

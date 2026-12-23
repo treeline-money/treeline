@@ -851,7 +851,10 @@ impl DuckDbRepository {
             )?;
             let rows = stmt
                 .query_map([], |r| {
-                    Ok((r.get::<_, String>(0)?, (r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        (r.get::<_, String>(1)?, r.get::<_, i64>(2)?),
+                    ))
                 })?
                 .filter_map(|r| r.ok())
                 .collect();
@@ -863,7 +866,16 @@ impl DuckDbRepository {
     /// (account_id, security_key, name, ticker, cusip, value).
     pub fn get_latest_positions(
         &self,
-    ) -> Result<Vec<(String, String, Option<String>, Option<String>, Option<String>, Option<Decimal>)>> {
+    ) -> Result<
+        Vec<(
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<Decimal>,
+        )>,
+    > {
         self.with_connection(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT account_id, security_key, name, ticker, cusip, value::VARCHAR
@@ -892,7 +904,15 @@ impl DuckDbRepository {
     #[allow(clippy::type_complexity)]
     pub fn get_allocation_snapshots(
         &self,
-    ) -> Result<Vec<(String, String, Option<String>, Vec<AllocationPart>, Option<String>)>> {
+    ) -> Result<
+        Vec<(
+            String,
+            String,
+            Option<String>,
+            Vec<AllocationPart>,
+            Option<String>,
+        )>,
+    > {
         self.with_connection(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT security_key, strftime(as_of, '%Y-%m-%d'), name,

@@ -86,10 +86,7 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "018_write_receipts.sql",
         include_str!("018_write_receipts.sql"),
     ),
-    (
-        "019_holdings.sql",
-        include_str!("019_holdings.sql"),
-    ),
+    ("019_holdings.sql", include_str!("019_holdings.sql")),
     (
         "020_allocation_snapshots.sql",
         include_str!("020_allocation_snapshots.sql"),

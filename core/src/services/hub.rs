@@ -234,7 +234,8 @@ impl SyncBundle {
         // rewrite would only churn mtimes, and file watchers (desktop plugin
         // hot-reload) treat that as a real change. Most pulls carry data
         // changes, not plugin changes, so this keeps them quiet.
-        let unchanged_plugins = unchanged_plugin_dirs(&mut archive, treeline_dir, &bundle_plugin_ids)?;
+        let unchanged_plugins =
+            unchanged_plugin_dirs(&mut archive, treeline_dir, &bundle_plugin_ids)?;
         for plugin_id in &bundle_plugin_ids {
             if unchanged_plugins.contains(plugin_id) {
                 continue;
@@ -651,8 +652,9 @@ impl HubService {
             .open(token_path);
         match created {
             Ok(mut f) => {
-                f.write_all(token.as_bytes())
-                    .with_context(|| format!("Failed to write hub token to {}", token_path.display()))?;
+                f.write_all(token.as_bytes()).with_context(|| {
+                    format!("Failed to write hub token to {}", token_path.display())
+                })?;
                 Ok(())
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -666,13 +668,18 @@ impl HubService {
                     .truncate(true)
                     .custom_flags(libc::O_NOFOLLOW)
                     .open(token_path)
-                    .with_context(|| format!("Failed to open hub token {}", token_path.display()))?;
-                f.write_all(token.as_bytes())
-                    .with_context(|| format!("Failed to write hub token to {}", token_path.display()))?;
+                    .with_context(|| {
+                        format!("Failed to open hub token {}", token_path.display())
+                    })?;
+                f.write_all(token.as_bytes()).with_context(|| {
+                    format!("Failed to write hub token to {}", token_path.display())
+                })?;
                 Ok(())
             }
-            Err(e) => Err(anyhow::Error::new(e)
-                .context(format!("Failed to create hub token {}", token_path.display()))),
+            Err(e) => Err(anyhow::Error::new(e).context(format!(
+                "Failed to create hub token {}",
+                token_path.display()
+            ))),
         }
     }
 

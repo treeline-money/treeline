@@ -582,18 +582,34 @@ fn test_active_clients_include_refresh_only_clients() {
         .unwrap();
     let (verifier, challenge) = pkce_pair();
     let code = store
-        .issue_authorization_code(&client.client_id, "http://a/cb", Some(challenge), default_scopes())
+        .issue_authorization_code(
+            &client.client_id,
+            "http://a/cb",
+            Some(challenge),
+            default_scopes(),
+        )
         .unwrap();
-    let pair = store.exchange_authorization_code(&code, Some(&verifier)).unwrap();
+    let pair = store
+        .exchange_authorization_code(&code, Some(&verifier))
+        .unwrap();
 
-    assert!(store.list_tokens().unwrap().is_empty(), "no live access token");
+    assert!(
+        store.list_tokens().unwrap().is_empty(),
+        "no live access token"
+    );
     let active = store.list_active_clients().unwrap();
     assert_eq!(active.len(), 1);
     assert_eq!(active[0].client_id, client.client_id);
     assert_eq!(active[0].name.as_deref(), Some("Old agent"));
-    assert!(active[0].expires_at > chrono::Utc::now() + Duration::days(300), "access lasts as long as the refresh token");
+    assert!(
+        active[0].expires_at > chrono::Utc::now() + Duration::days(300),
+        "access lasts as long as the refresh token"
+    );
 
     store.revoke_client(&client.client_id).unwrap();
     assert!(store.list_active_clients().unwrap().is_empty());
-    assert!(store.refresh_access_token(&pair.refresh_token).is_err(), "can't refresh back in");
+    assert!(
+        store.refresh_access_token(&pair.refresh_token).is_err(),
+        "can't refresh back in"
+    );
 }

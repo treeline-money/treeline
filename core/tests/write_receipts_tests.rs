@@ -9,7 +9,8 @@ fn repo() -> (TempDir, Arc<DuckDbRepository>) {
     let dir = TempDir::new().unwrap();
     let repo = Arc::new(DuckDbRepository::new(&dir.path().join("treeline.duckdb"), None).unwrap());
     repo.ensure_schema().unwrap();
-    repo.execute_sql("CREATE TABLE notes (id INTEGER, body VARCHAR)").unwrap();
+    repo.execute_sql("CREATE TABLE notes (id INTEGER, body VARCHAR)")
+        .unwrap();
     (dir, repo)
 }
 
@@ -42,7 +43,8 @@ fn different_keys_run_separately() {
 #[test]
 fn reusing_a_key_for_different_sql_is_refused() {
     let (_d, repo) = repo();
-    repo.execute_sql_idempotent("INSERT INTO notes VALUES (1, 'a')", "k").unwrap();
+    repo.execute_sql_idempotent("INSERT INTO notes VALUES (1, 'a')", "k")
+        .unwrap();
     let err = repo
         .execute_sql_idempotent("INSERT INTO notes VALUES (2, 'b')", "k")
         .unwrap_err();
@@ -55,24 +57,33 @@ fn failed_write_leaves_no_receipt_and_can_be_retried() {
     let (_d, repo) = repo();
     let bad = "INSERT INTO no_such_table VALUES (1)";
     assert!(repo.execute_sql_idempotent(bad, "k").is_err());
-    repo.execute_sql("CREATE TABLE no_such_table (x INTEGER)").unwrap();
+    repo.execute_sql("CREATE TABLE no_such_table (x INTEGER)")
+        .unwrap();
     let (_, replayed) = repo.execute_sql_idempotent(bad, "k").unwrap();
     assert!(!replayed);
-    let r = repo.execute_sql("SELECT count(*) FROM no_such_table").unwrap();
+    let r = repo
+        .execute_sql("SELECT count(*) FROM no_such_table")
+        .unwrap();
     assert_eq!(r.rows[0][0].as_i64().unwrap(), 1);
 }
 
 #[test]
 fn key_rules_and_reads() {
     let (_d, repo) = repo();
-    assert!(repo.execute_sql_idempotent("INSERT INTO notes VALUES (1,'x')", "  ").is_err());
+    assert!(repo
+        .execute_sql_idempotent("INSERT INTO notes VALUES (1,'x')", "  ")
+        .is_err());
     let long = "x".repeat(201);
-    assert!(repo.execute_sql_idempotent("INSERT INTO notes VALUES (1,'x')", &long).is_err());
+    assert!(repo
+        .execute_sql_idempotent("INSERT INTO notes VALUES (1,'x')", &long)
+        .is_err());
     // Reads ignore the key and leave no receipt.
     let (r, replayed) = repo.execute_sql_idempotent("SELECT 1", "read-key").unwrap();
     assert!(!replayed);
     assert_eq!(r.row_count, 1);
-    let receipts = repo.execute_sql("SELECT count(*) FROM sys_write_receipts").unwrap();
+    let receipts = repo
+        .execute_sql("SELECT count(*) FROM sys_write_receipts")
+        .unwrap();
     assert_eq!(receipts.rows[0][0].as_i64().unwrap(), 0);
 }
 
@@ -89,7 +100,10 @@ fn concurrent_retries_still_write_once() {
             })
         })
         .collect();
-    let replays: usize = handles.into_iter().map(|h| h.join().unwrap() as usize).sum();
+    let replays: usize = handles
+        .into_iter()
+        .map(|h| h.join().unwrap() as usize)
+        .sum();
     assert_eq!(replays, 3);
     assert_eq!(count(&repo), 1);
 }

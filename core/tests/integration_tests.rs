@@ -1177,9 +1177,18 @@ fn test_context_removes_legacy_logs_db() {
 
     let _ctx = treeline_core::TreelineContext::new(dir, None).expect("context should build");
 
-    assert!(!dir.join("logs.duckdb").exists(), "logs.duckdb should be deleted");
-    assert!(!dir.join("logs.duckdb.wal").exists(), "logs.duckdb.wal should be deleted");
-    assert!(!dir.join("logs.duckdb.lock").exists(), "logs.duckdb.lock should be deleted");
+    assert!(
+        !dir.join("logs.duckdb").exists(),
+        "logs.duckdb should be deleted"
+    );
+    assert!(
+        !dir.join("logs.duckdb.wal").exists(),
+        "logs.duckdb.wal should be deleted"
+    );
+    assert!(
+        !dir.join("logs.duckdb.lock").exists(),
+        "logs.duckdb.lock should be deleted"
+    );
 }
 
 /// Cleanup is best-effort: a directory with no legacy logs database must still
@@ -1220,8 +1229,11 @@ fn test_readonly_query_path_blocks_writes_and_host_access() {
     let secret = temp_dir.path().join("secret.txt");
     std::fs::write(&secret, "TOPSECRET").unwrap();
     assert!(
-        repo.execute_query(&format!("SELECT content FROM read_text('{}')", secret.display()))
-            .is_err(),
+        repo.execute_query(&format!(
+            "SELECT content FROM read_text('{}')",
+            secret.display()
+        ))
+        .is_err(),
         "read-only path must not read host files"
     );
 
@@ -1235,5 +1247,7 @@ fn test_readonly_query_path_blocks_writes_and_host_access() {
     assert!(!out.exists());
 
     // A genuine read still works.
-    assert!(repo.execute_query("SELECT COUNT(*) FROM sys_accounts").is_ok());
+    assert!(repo
+        .execute_query("SELECT COUNT(*) FROM sys_accounts")
+        .is_ok());
 }

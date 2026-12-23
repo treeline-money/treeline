@@ -59,7 +59,10 @@ pub fn run(json: bool) -> Result<()> {
         for stale in &status.stale_manual_balances {
             match (&stale.balance_as_of, stale.days_old) {
                 (Some(date), Some(days)) => {
-                    println!("  • {}: last updated {} ({} days ago)", stale.name, date, days)
+                    println!(
+                        "  • {}: last updated {} ({} days ago)",
+                        stale.name, date, days
+                    )
                 }
                 _ => println!("  • {}: no balance entered yet", stale.name),
             }

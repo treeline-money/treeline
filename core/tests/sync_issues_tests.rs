@@ -47,9 +47,17 @@ fn fake_lunchflow(state: Arc<Mutex<State>>) -> String {
                             let acct = |id: i64, status: &str| serde_json::json!({"id": id, "name": format!("Account {id}"), "institution_name": "Fidelity", "currency": "USD", "status": status});
                             (200, serde_json::json!({"accounts": [acct(3001, "ACTIVE"), acct(3002, &st.status_3002)], "total": 2}).to_string())
                         }
-                        ["accounts", _, "balance"] => (200, r#"{"balance":{"amount":10.0,"currency":"USD"}}"#.to_string()),
-                        ["accounts", "3001", "transactions"] if st.tx_status_3001 != 200 => (st.tx_status_3001, r#"{"error":"x","message":"x"}"#.to_string()),
-                        ["accounts", _, "transactions"] => (200, r#"{"transactions":[],"total":0}"#.to_string()),
+                        ["accounts", _, "balance"] => (
+                            200,
+                            r#"{"balance":{"amount":10.0,"currency":"USD"}}"#.to_string(),
+                        ),
+                        ["accounts", "3001", "transactions"] if st.tx_status_3001 != 200 => (
+                            st.tx_status_3001,
+                            r#"{"error":"x","message":"x"}"#.to_string(),
+                        ),
+                        ["accounts", _, "transactions"] => {
+                            (200, r#"{"transactions":[],"total":0}"#.to_string())
+                        }
                         _ => (404, String::new()),
                     }
                 };
@@ -65,7 +73,10 @@ fn sync_reports_structured_issues_with_accounts() {
     let temp = TempDir::new().unwrap();
     let repo = Arc::new(DuckDbRepository::new(&temp.path().join("treeline.duckdb"), None).unwrap());
     repo.ensure_schema().unwrap();
-    let state = Arc::new(Mutex::new(State { status_3002: "ACTIVE".into(), tx_status_3001: 200 }));
+    let state = Arc::new(Mutex::new(State {
+        status_3002: "ACTIVE".into(),
+        tx_status_3001: 200,
+    }));
     let base = fake_lunchflow(state.clone());
     let sync = SyncService::new(repo.clone(), temp.path().to_path_buf());
     sync.setup_lunchflow("test-key", Some(&base)).unwrap();
@@ -84,10 +95,21 @@ fn sync_reports_structured_issues_with_accounts() {
     }
     let r = sync.sync(Some("lunchflow"), false, false, None).unwrap();
     let result = &r.results[0];
-    assert_eq!(result.provider_warnings.len(), 2, "warnings unchanged: {:?}", result.provider_warnings);
+    assert_eq!(
+        result.provider_warnings.len(),
+        2,
+        "warnings unchanged: {:?}",
+        result.provider_warnings
+    );
     let json = serde_json::to_value(&r).unwrap();
     let issues = json["results"][0]["issues"].as_array().unwrap().clone();
-    let pick = |kind: &str| issues.iter().find(|i| i["kind"] == kind).cloned().unwrap_or_else(|| panic!("no {kind} in {issues:?}"));
+    let pick = |kind: &str| {
+        issues
+            .iter()
+            .find(|i| i["kind"] == kind)
+            .cloned()
+            .unwrap_or_else(|| panic!("no {kind} in {issues:?}"))
+    };
     let reconnect = pick("reconnect");
     assert_eq!(reconnect["code"], "status.DISCONNECTED");
     assert_eq!(reconnect["account_name"], "Account 3002");
@@ -98,7 +120,10 @@ fn sync_reports_structured_issues_with_accounts() {
     assert_eq!(retry["account_name"], "Account 3001");
     assert_eq!(issues.len(), 2);
     assert_eq!(
-        issues.iter().map(|i| i["message"].as_str().unwrap().to_string()).collect::<Vec<_>>(),
+        issues
+            .iter()
+            .map(|i| i["message"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>(),
         result.provider_warnings,
         "each warning has its issue"
     );
@@ -118,7 +143,10 @@ fn failing_api(code: u16) -> String {
                     break;
                 }
             }
-            let _ = write!(stream, "HTTP/1.1 {code} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {code} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
         }
     });
     format!("http://{addr}/api/v1")
@@ -130,11 +158,18 @@ fn one_failing_integration_does_not_stop_the_others() {
     let repo = Arc::new(DuckDbRepository::new(&temp.path().join("treeline.duckdb"), None).unwrap());
     repo.ensure_schema().unwrap();
     let sync = SyncService::new(repo.clone(), temp.path().to_path_buf());
-    sync.setup_integration("demo", &serde_json::json!({})).unwrap();
+    sync.setup_integration("demo", &serde_json::json!({}))
+        .unwrap();
     // Lunch Flow whose subscription has lapsed: every request is refused.
-    repo.upsert_integration("lunchflow", &serde_json::json!({"apiKey": "k", "baseUrl": failing_api(402)})).unwrap();
+    repo.upsert_integration(
+        "lunchflow",
+        &serde_json::json!({"apiKey": "k", "baseUrl": failing_api(402)}),
+    )
+    .unwrap();
 
-    let r = sync.sync(None, false, false, None).expect("the healthy integration still syncs");
+    let r = sync
+        .sync(None, false, false, None)
+        .expect("the healthy integration still syncs");
     let by_name = |n: &str| r.results.iter().find(|x| x.integration == n).unwrap();
     let demo = by_name("demo");
     assert!(demo.error.is_none());
@@ -149,8 +184,17 @@ fn one_failing_integration_does_not_stop_the_others() {
     assert!(sync.sync(Some("lunchflow"), false, false, None).is_err());
     // So is a sync where every integration fails.
     repo.delete_integration("demo").unwrap();
-    repo.upsert_integration("simplefin", &serde_json::json!({"accessUrl": "http://u:p@127.0.0.1:9/simplefin"})).unwrap();
+    repo.upsert_integration(
+        "simplefin",
+        &serde_json::json!({"accessUrl": "http://u:p@127.0.0.1:9/simplefin"}),
+    )
+    .unwrap();
     let err = sync.sync(None, false, false, None).unwrap_err();
     let msg = format!("{err:#}");
-    assert!(msg.contains("Every integration failed") && msg.contains("lunchflow") && msg.contains("simplefin"), "{msg}");
+    assert!(
+        msg.contains("Every integration failed")
+            && msg.contains("lunchflow")
+            && msg.contains("simplefin"),
+        "{msg}"
+    );
 }

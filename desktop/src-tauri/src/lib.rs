@@ -1176,8 +1176,7 @@ async fn import_csv_preview(
     let treeline_dir = get_treeline_dir()?;
 
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let import_service =
-            treeline_core::services::ImportService::new(repository, treeline_dir);
+        let import_service = treeline_core::services::ImportService::new(repository, treeline_dir);
 
         let mappings = ColumnMappings {
             date: date_column.unwrap_or_else(|| "Date".to_string()),
@@ -1286,8 +1285,7 @@ async fn import_csv_execute(
     let treeline_dir = get_treeline_dir()?;
 
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let import_service =
-            treeline_core::services::ImportService::new(repository, treeline_dir);
+        let import_service = treeline_core::services::ImportService::new(repository, treeline_dir);
 
         let mappings = ColumnMappings {
             date: date_column.unwrap_or_else(|| "Date".to_string()),
@@ -1899,7 +1897,10 @@ async fn disable_encryption(
     // Which keychain key belongs to this database, taken while it's still
     // encrypted: afterwards it can't tell its key from another database's.
     let keychain_key = current_encryption_service().ok().and_then(|e| {
-        Some((e.key_id().ok()?, e.derive_key_for_connection(&password).ok()?))
+        Some((
+            e.key_id().ok()?,
+            e.derive_key_for_connection(&password).ok()?,
+        ))
     });
 
     // Run decryption in blocking task
@@ -2074,43 +2075,47 @@ fn watch_plugins_dir(
     }
 
     let plugins_dir_clone = plugins_dir.clone();
-    let debouncer = new_debouncer(Duration::from_millis(500), move |res: Result<Vec<notify_debouncer_mini::DebouncedEvent>, notify::Error>| {
-        match res {
-            Ok(events) => {
-                // Collect unique plugin IDs from all events in this debounce batch.
-                // Multiple files (index.js, manifest.json) may change together —
-                // we only want to emit one reload event per plugin.
-                let mut changed_plugins = std::collections::HashSet::new();
-                for event in events {
-                    if event.kind != DebouncedEventKind::Any {
-                        continue;
-                    }
-                    let path = &event.path;
-                    // Only react to index.js or manifest.json changes
-                    if let Some(filename) = path.file_name().and_then(|n| n.to_str()) {
-                        if filename != "index.js" && filename != "manifest.json" {
+    let debouncer = new_debouncer(
+        Duration::from_millis(500),
+        move |res: Result<Vec<notify_debouncer_mini::DebouncedEvent>, notify::Error>| {
+            match res {
+                Ok(events) => {
+                    // Collect unique plugin IDs from all events in this debounce batch.
+                    // Multiple files (index.js, manifest.json) may change together —
+                    // we only want to emit one reload event per plugin.
+                    let mut changed_plugins = std::collections::HashSet::new();
+                    for event in events {
+                        if event.kind != DebouncedEventKind::Any {
                             continue;
                         }
-                    } else {
-                        continue;
-                    }
+                        let path = &event.path;
+                        // Only react to index.js or manifest.json changes
+                        if let Some(filename) = path.file_name().and_then(|n| n.to_str()) {
+                            if filename != "index.js" && filename != "manifest.json" {
+                                continue;
+                            }
+                        } else {
+                            continue;
+                        }
 
-                    // Extract plugin ID from path: plugins_dir/<plugin-id>/filename
-                    if let Ok(relative) = path.strip_prefix(&plugins_dir_clone) {
-                        if let Some(plugin_id) = relative.iter().next().and_then(|c| c.to_str()) {
-                            changed_plugins.insert(plugin_id.to_string());
+                        // Extract plugin ID from path: plugins_dir/<plugin-id>/filename
+                        if let Ok(relative) = path.strip_prefix(&plugins_dir_clone) {
+                            if let Some(plugin_id) = relative.iter().next().and_then(|c| c.to_str())
+                            {
+                                changed_plugins.insert(plugin_id.to_string());
+                            }
                         }
                     }
+                    for plugin_id in changed_plugins {
+                        let _ = app.emit("plugin-file-changed", plugin_id);
+                    }
                 }
-                for plugin_id in changed_plugins {
-                    let _ = app.emit("plugin-file-changed", plugin_id);
+                Err(e) => {
+                    eprintln!("Plugin watcher error: {:?}", e);
                 }
             }
-            Err(e) => {
-                eprintln!("Plugin watcher error: {:?}", e);
-            }
-        }
-    })
+        },
+    )
     .map_err(|e| format!("Failed to create file watcher: {}", e))?;
 
     let mut watcher_lock = watcher_state.watcher.lock().unwrap();
@@ -2228,8 +2233,8 @@ fn start_hub_watch(
     let watcher_dir = treeline_dir.clone();
 
     std::thread::spawn(move || {
-        use treeline_core::services::HubClient;
         use treeline_core::services::hub_client::{WatchEvent, WatchObserver, WatchOptions};
+        use treeline_core::services::HubClient;
 
         struct TauriObserver {
             app: AppHandle,
@@ -2317,7 +2322,10 @@ struct HubLinkInfo {
 enum HubLinkPollResult {
     Pending,
     SlowDown,
-    Linked { hub_url: String, device_name: String },
+    Linked {
+        hub_url: String,
+        device_name: String,
+    },
     Expired,
     Denied,
 }
@@ -2416,7 +2424,10 @@ fn unlink_hub() -> Result<(), String> {
     // `tl hub tokens revoke` or the dashboard.
     let client = HubClient::new(treeline_dir.clone());
     if let Err(e) = client.revoke_tokens() {
-        eprintln!("[unlink_hub] revoke failed (continuing with local cleanup): {}", e);
+        eprintln!(
+            "[unlink_hub] revoke failed (continuing with local cleanup): {}",
+            e
+        );
     }
 
     treeline_core::config::HubConfig::remove(&treeline_dir).map_err(|e| e.to_string())
@@ -2439,8 +2450,8 @@ enum HubPushNowResult {
 async fn push_to_hub_now(
     encryption_state: State<'_, EncryptionState>,
 ) -> Result<HubPushNowResult, String> {
-    use treeline_core::services::HubClient;
     use treeline_core::services::hub_client::PushOutcome;
+    use treeline_core::services::HubClient;
 
     let treeline_dir = get_treeline_dir()?;
     if !treeline_dir.join("hub.json").exists() {
@@ -2521,8 +2532,8 @@ async fn resolve_hub_conflicts(
     encryption_state: State<'_, EncryptionState>,
     keep: String,
 ) -> Result<HubResolveResult, String> {
-    use treeline_core::services::HubClient;
     use treeline_core::services::hub_client::{ConflictResolution, PushOutcome};
+    use treeline_core::services::HubClient;
 
     let resolution = match keep.as_str() {
         "local" => ConflictResolution::KeepLocal,
@@ -3704,11 +3715,11 @@ pub fn run() {
             resolve_hub_conflicts
         ]);
 
-        // WebDriver plugin for e2e testing (only included with --features e2e-testing)
-        #[cfg(feature = "e2e-testing")]
-        let builder = builder.plugin(tauri_plugin_webdriver::init());
+    // WebDriver plugin for e2e testing (only included with --features e2e-testing)
+    #[cfg(feature = "e2e-testing")]
+    let builder = builder.plugin(tauri_plugin_webdriver::init());
 
-        builder
+    builder
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

@@ -1227,7 +1227,8 @@ struct LocalSnapshot {
 /// Map a diffy-duck three-way report to the user-facing `ConflictReport`.
 /// In our diff order A = local, B = hub.
 fn build_conflict_report(report: &diffy_duck::Diff3Report, hub_hash: String) -> ConflictReport {
-    let to_value = |row: &diffy_duck::Row| serde_json::to_value(row).unwrap_or(serde_json::Value::Null);
+    let to_value =
+        |row: &diffy_duck::Row| serde_json::to_value(row).unwrap_or(serde_json::Value::Null);
 
     let mut tables = Vec::new();
     let mut local_only = 0usize;
@@ -1242,7 +1243,10 @@ fn build_conflict_report(report: &diffy_duck::Diff3Report, hub_hash: String) -> 
         let mut conflicts = Vec::new();
         for change in &table_diff.changes {
             match change {
-                Diff3RowChange::Modified { key, column_changes } => {
+                Diff3RowChange::Modified {
+                    key,
+                    column_changes,
+                } => {
                     let columns: Vec<ColumnConflict> = column_changes
                         .iter()
                         .filter(|c| c.origin == Diff3ChangeOrigin::Conflict)

@@ -11,7 +11,9 @@ use chrono::{Datelike, Duration, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
-use crate::domain::{Account, AllocationPart, BalanceSnapshot, Holding, HoldingsSnapshot, Transaction};
+use crate::domain::{
+    Account, AllocationPart, BalanceSnapshot, Holding, HoldingsSnapshot, Transaction,
+};
 
 /// Generate demo accounts
 pub fn generate_demo_accounts() -> Vec<Account> {
@@ -636,7 +638,12 @@ pub fn generate_demo_holdings() -> Vec<(Uuid, NaiveDate, HoldingsSnapshot)> {
     let retirement = Uuid::parse_str("66666666-6666-6666-6666-666666666666").unwrap();
     let today = Utc::now().date_naive();
     let d = |cents: i64| Some(Decimal::new(cents, 2));
-    let pos = |name: &str, ticker: Option<&str>, cusip: Option<&str>, qty: i64, price_c: i64, basis_c: Option<i64>| Holding {
+    let pos = |name: &str,
+               ticker: Option<&str>,
+               cusip: Option<&str>,
+               qty: i64,
+               price_c: i64,
+               basis_c: Option<i64>| Holding {
         name: Some(name.to_string()),
         ticker: ticker.map(str::to_string),
         cusip: cusip.map(str::to_string),
@@ -657,18 +664,71 @@ pub fn generate_demo_holdings() -> Vec<(Uuid, NaiveDate, HoldingsSnapshot)> {
         }
     };
     let brokerage_today = vec![
-        pos("VANGUARD TOTAL STOCK MARKET ETF", Some("VTI"), Some("922908769"), 120_000, 30000, Some(3_120_000)),
-        pos("APPLE INC", Some("AAPL"), Some("037833100"), 30_000, 25000, Some(540_000)),
-        pos("FIDELITY GOVERNMENT MONEY MARKET", Some("SPAXX"), Some("31617H102"), 4_323_150, 100, None),
+        pos(
+            "VANGUARD TOTAL STOCK MARKET ETF",
+            Some("VTI"),
+            Some("922908769"),
+            120_000,
+            30000,
+            Some(3_120_000),
+        ),
+        pos(
+            "APPLE INC",
+            Some("AAPL"),
+            Some("037833100"),
+            30_000,
+            25000,
+            Some(540_000),
+        ),
+        pos(
+            "FIDELITY GOVERNMENT MONEY MARKET",
+            Some("SPAXX"),
+            Some("31617H102"),
+            4_323_150,
+            100,
+            None,
+        ),
     ];
     let brokerage_last_month = vec![
-        pos("VANGUARD TOTAL STOCK MARKET ETF", Some("VTI"), Some("922908769"), 115_000, 29250, Some(2_970_000)),
-        pos("APPLE INC", Some("AAPL"), Some("037833100"), 30_000, 24120, Some(540_000)),
-        pos("FIDELITY GOVERNMENT MONEY MARKET", Some("SPAXX"), Some("31617H102"), 5_811_640, 100, None),
+        pos(
+            "VANGUARD TOTAL STOCK MARKET ETF",
+            Some("VTI"),
+            Some("922908769"),
+            115_000,
+            29250,
+            Some(2_970_000),
+        ),
+        pos(
+            "APPLE INC",
+            Some("AAPL"),
+            Some("037833100"),
+            30_000,
+            24120,
+            Some(540_000),
+        ),
+        pos(
+            "FIDELITY GOVERNMENT MONEY MARKET",
+            Some("SPAXX"),
+            Some("31617H102"),
+            5_811_640,
+            100,
+            None,
+        ),
     ];
-    let retirement_today = vec![pos("TARGET RETIREMENT 2055 TRUST", None, None, 575_500, 15540, None)];
+    let retirement_today = vec![pos(
+        "TARGET RETIREMENT 2055 TRUST",
+        None,
+        None,
+        575_500,
+        15540,
+        None,
+    )];
     vec![
-        (brokerage, today - Duration::days(35), snapshot(brokerage, brokerage_last_month)),
+        (
+            brokerage,
+            today - Duration::days(35),
+            snapshot(brokerage, brokerage_last_month),
+        ),
         (brokerage, today, snapshot(brokerage, brokerage_today)),
         (retirement, today, snapshot(retirement, retirement_today)),
     ]
@@ -677,7 +737,8 @@ pub fn generate_demo_holdings() -> Vec<(Uuid, NaiveDate, HoldingsSnapshot)> {
 /// Demo asset-class breakdowns: (security_key, name, as_of, breakdown, source).
 /// The 2055 fund has an older and a newer breakdown to show drift; Apple is
 /// left unclassified on purpose.
-pub fn generate_demo_allocations() -> Vec<(String, String, NaiveDate, Vec<AllocationPart>, String)> {
+pub fn generate_demo_allocations() -> Vec<(String, String, NaiveDate, Vec<AllocationPart>, String)>
+{
     let today = Utc::now().date_naive();
     let part = |class: &str, region: Option<&str>, pct: i64| AllocationPart {
         asset_class: class.to_string(),

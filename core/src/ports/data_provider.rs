@@ -178,7 +178,11 @@ pub trait DataAggregationProvider: Send + Sync {
 
     /// Fetch current investment holdings for the given provider account IDs.
     /// Providers without holdings support return nothing.
-    fn get_holdings(&self, _account_ids: &[String], _settings: &JsonValue) -> Result<FetchHoldingsResult> {
+    fn get_holdings(
+        &self,
+        _account_ids: &[String],
+        _settings: &JsonValue,
+    ) -> Result<FetchHoldingsResult> {
         Ok(FetchHoldingsResult::default())
     }
 }

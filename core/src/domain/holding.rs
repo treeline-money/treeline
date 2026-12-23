@@ -86,7 +86,10 @@ mod tests {
 
     #[test]
     fn key_prefers_cusip_then_isin_then_ticker_then_name() {
-        assert_eq!(h("APPLE INC", Some("AAPL"), Some("037833100")).security_key(), "cusip:037833100");
+        assert_eq!(
+            h("APPLE INC", Some("AAPL"), Some("037833100")).security_key(),
+            "cusip:037833100"
+        );
         let mut x = h("APPLE INC", Some("aapl"), None);
         assert_eq!(x.security_key(), "ticker:AAPL");
         x.isin = Some("US0378331005".into());

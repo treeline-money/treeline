@@ -105,14 +105,44 @@ pub struct ClassifyArgs {
 impl ClassifyArgs {
     fn breakdown(&self) -> Result<Vec<ClassWeight>> {
         let flags: [(&str, Option<&str>, &str, &Option<Option<String>>); 11] = [
-            ("stock", Some("domestic"), "--domestic-stock", &self.domestic_stock),
-            ("stock", Some("international"), "--international-stock", &self.international_stock),
+            (
+                "stock",
+                Some("domestic"),
+                "--domestic-stock",
+                &self.domestic_stock,
+            ),
+            (
+                "stock",
+                Some("international"),
+                "--international-stock",
+                &self.international_stock,
+            ),
             ("stock", None, "--stock", &self.stock),
-            ("bond", Some("domestic"), "--domestic-bond", &self.domestic_bond),
-            ("bond", Some("international"), "--international-bond", &self.international_bond),
+            (
+                "bond",
+                Some("domestic"),
+                "--domestic-bond",
+                &self.domestic_bond,
+            ),
+            (
+                "bond",
+                Some("international"),
+                "--international-bond",
+                &self.international_bond,
+            ),
             ("bond", None, "--bond", &self.bond),
-            ("real_estate", Some("domestic"), "--domestic-real-estate", &self.domestic_real_estate),
-            ("real_estate", Some("international"), "--international-real-estate", &self.international_real_estate),
+            (
+                "real_estate",
+                Some("domestic"),
+                "--domestic-real-estate",
+                &self.domestic_real_estate,
+            ),
+            (
+                "real_estate",
+                Some("international"),
+                "--international-real-estate",
+                &self.international_real_estate,
+            ),
             ("real_estate", None, "--real-estate", &self.real_estate),
             ("cash", None, "--cash", &self.cash),
             ("other", None, "--other", &self.other),
@@ -121,12 +151,20 @@ impl ClassifyArgs {
         let mut out = Vec::new();
         for (class, region, flag, value) in &given {
             let percent = match value.as_ref().and_then(|v| v.as_deref()) {
-                Some(v) => v
-                    .trim_end_matches('%')
-                    .parse::<Decimal>()
-                    .map_err(|_| anyhow!("{} {}: the percent must be a number (put securities before the flags)", flag, v))?,
+                Some(v) => v.trim_end_matches('%').parse::<Decimal>().map_err(|_| {
+                    anyhow!(
+                        "{} {}: the percent must be a number (put securities before the flags)",
+                        flag,
+                        v
+                    )
+                })?,
                 None if given.len() == 1 => Decimal::from(100),
-                None => return Err(anyhow!("{} needs a percent when more than one class is given", flag)),
+                None => {
+                    return Err(anyhow!(
+                        "{} needs a percent when more than one class is given",
+                        flag
+                    ))
+                }
             };
             out.push(ClassWeight {
                 asset_class: class.to_string(),
@@ -156,7 +194,9 @@ pub fn run(command: Option<HoldingsCommands>, json: bool) -> Result<()> {
         return Ok(());
     }
     if accounts.is_empty() {
-        println!("No Lunch Flow accounts. Holdings come from Lunch Flow-connected investment accounts.");
+        println!(
+            "No Lunch Flow accounts. Holdings come from Lunch Flow-connected investment accounts."
+        );
         return Ok(());
     }
     println!("{}", "Holdings by account".bold());
@@ -176,7 +216,8 @@ pub fn run(command: Option<HoldingsCommands>, json: bool) -> Result<()> {
     }
     println!(
         "\n{}",
-        "Turn on with `tl holdings enable \"<account>\"`; holdings are saved on the next sync.".dimmed()
+        "Turn on with `tl holdings enable \"<account>\"`; holdings are saved on the next sync."
+            .dimmed()
     );
     Ok(())
 }
@@ -213,7 +254,9 @@ fn classify(args: ClassifyArgs, json: bool) -> Result<()> {
     let ctx = get_context()?;
     let json = json || args.json;
     if args.clear {
-        let n = ctx.holdings_service.clear_classification(&args.securities)?;
+        let n = ctx
+            .holdings_service
+            .clear_classification(&args.securities)?;
         if json {
             println!("{}", serde_json::json!({ "deleted": n }));
         } else {
@@ -292,7 +335,12 @@ fn unclassified(json: bool) -> Result<()> {
                 .as_deref()
                 .map(|d| format!("  as of {}", d))
                 .unwrap_or_default();
-            println!("  {:>14}  {}{}", format!("${}", s.value.round_dp(2)), label, when.dimmed());
+            println!(
+                "  {:>14}  {}{}",
+                format!("${}", s.value.round_dp(2)),
+                label,
+                when.dimmed()
+            );
         }
         if list.len() > 25 {
             println!("  … and {} more (use --json for all)", list.len() - 25);

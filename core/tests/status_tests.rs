@@ -172,14 +172,20 @@ fn last_synced_at_tracks_only_real_successful_syncs() {
         &serde_json::json!({"apiKey": "test-key", "baseUrl": "http://127.0.0.1:9/api/v1"}),
     )
     .unwrap();
-    assert_eq!(last_synced(&status, "lunchflow").as_deref(), Some(recorded.as_str()));
+    assert_eq!(
+        last_synced(&status, "lunchflow").as_deref(),
+        Some(recorded.as_str())
+    );
     let failed = sync.sync(Some("lunchflow"), false, false, None);
     let errored = match &failed {
         Err(_) => true,
         Ok(r) => r.results.iter().any(|r| r.error.is_some()),
     };
     assert!(errored, "sync against an unreachable API should fail");
-    assert_eq!(last_synced(&status, "lunchflow").as_deref(), Some(recorded.as_str()));
+    assert_eq!(
+        last_synced(&status, "lunchflow").as_deref(),
+        Some(recorded.as_str())
+    );
 }
 
 #[test]
@@ -231,9 +237,15 @@ fn stale_manual_balances_lists_only_old_manual_accounts() {
 
     // Every account reports its latest balance date and manual flag.
     let by_name = |n: &str| s.accounts.iter().find(|a| a.name == n).unwrap();
-    assert_eq!(by_name("House value").balance_as_of.as_deref(), Some("2026-06-01"));
+    assert_eq!(
+        by_name("House value").balance_as_of.as_deref(),
+        Some("2026-06-01")
+    );
     assert!(by_name("House value").is_manual);
-    assert_eq!(by_name("Linked but old").balance_as_of.as_deref(), Some("2026-01-01"));
+    assert_eq!(
+        by_name("Linked but old").balance_as_of.as_deref(),
+        Some("2026-01-01")
+    );
     assert!(!by_name("Linked but old").is_manual);
     assert_eq!(by_name("Manual, no balance yet").balance_as_of, None);
 }
@@ -272,7 +284,11 @@ fn lunchflow_requests_use_date_filters() {
     let today = Utc::now().date_naive();
     let tx_requests = |log: &Arc<Mutex<Vec<String>>>| -> Vec<String> {
         let mut entries = log.lock().unwrap();
-        let out = entries.iter().filter(|p| p.contains("/transactions")).cloned().collect();
+        let out = entries
+            .iter()
+            .filter(|p| p.contains("/transactions"))
+            .cloned()
+            .collect();
         entries.clear();
         out
     };
@@ -293,11 +309,18 @@ fn lunchflow_requests_use_date_filters() {
     let second = tx_requests(&log);
     let from = today - chrono::Duration::days(7);
     assert_eq!(second.len(), 2, "{second:?}");
-    assert!(second.iter().all(|p| p.contains(&format!("from={from}"))), "{second:?}");
+    assert!(
+        second.iter().all(|p| p.contains(&format!("from={from}"))),
+        "{second:?}"
+    );
 
     // An explicit lookback applies to every account.
-    sync.sync(Some("lunchflow"), false, false, Some(30)).unwrap();
+    sync.sync(Some("lunchflow"), false, false, Some(30))
+        .unwrap();
     let third = tx_requests(&log);
     let from = today - chrono::Duration::days(30);
-    assert!(third.iter().all(|p| p.contains(&format!("from={from}"))), "{third:?}");
+    assert!(
+        third.iter().all(|p| p.contains(&format!("from={from}"))),
+        "{third:?}"
+    );
 }

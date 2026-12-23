@@ -281,7 +281,10 @@ impl SimpleFINClient {
                 .map_err(|e| self.map_request_error(e))
         };
         let sep = if query.is_empty() { "?" } else { "&" };
-        let mut response = send(&format!("{}/accounts{}{}version=2", self.base_url, query, sep))?;
+        let mut response = send(&format!(
+            "{}/accounts{}{}version=2",
+            self.base_url, query, sep
+        ))?;
         if VERSION_FALLBACK_STATUSES.contains(&response.status().as_u16()) {
             response = send(&format!("{}/accounts{}", self.base_url, query))?;
         }
@@ -304,7 +307,8 @@ impl SimpleFINClient {
         let (warnings, issues) = data.problems();
 
         for sf_account in &data.accounts {
-            let account = self.map_account(sf_account, data.connection(sf_account.conn_id.as_deref()));
+            let account =
+                self.map_account(sf_account, data.connection(sf_account.conn_id.as_deref()));
 
             // Create balance snapshot if balance is available
             if let Some(balance_str) = &sf_account.balance {
@@ -397,12 +401,19 @@ impl SimpleFINClient {
             .as_ref()
             .and_then(|o| o.url.clone())
             .or_else(|| connection.and_then(|c| c.org_url.clone()));
-        let org_domain = sf_account.org.as_ref().and_then(|o| o.domain.clone()).or_else(|| {
-            org_url
-                .as_deref()
-                .and_then(|u| Url::parse(u).ok())
-                .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string()))
-        });
+        let org_domain = sf_account
+            .org
+            .as_ref()
+            .and_then(|o| o.domain.clone())
+            .or_else(|| {
+                org_url
+                    .as_deref()
+                    .and_then(|u| Url::parse(u).ok())
+                    .and_then(|u| {
+                        u.host_str()
+                            .map(|h| h.trim_start_matches("www.").to_string())
+                    })
+            });
         // Parse balance if available
         let balance = sf_account
             .balance
@@ -522,9 +533,15 @@ impl SimpleFINClient {
     /// Map request errors to user-friendly messages
     fn map_request_error(&self, error: reqwest::Error) -> anyhow::Error {
         if error.is_timeout() {
-            RequestFailure::network("timeout", "SimpleFIN timed out after 120 seconds; try again later")
+            RequestFailure::network(
+                "timeout",
+                "SimpleFIN timed out after 120 seconds; try again later",
+            )
         } else if error.is_connect() {
-            RequestFailure::network("connect", "Unable to connect to SimpleFIN servers; try again later")
+            RequestFailure::network(
+                "connect",
+                "Unable to connect to SimpleFIN servers; try again later",
+            )
         } else {
             anyhow::anyhow!("SimpleFIN request failed: {}", error)
         }
@@ -591,7 +608,10 @@ mod tests {
 
     fn client_for(base: &str) -> SimpleFINClient {
         SimpleFINClient {
-            client: Client::builder().timeout(Duration::from_secs(5)).build().unwrap(),
+            client: Client::builder()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap(),
             base_url: base.to_string(),
             username: "u".into(),
             password: "p".into(),
@@ -651,7 +671,10 @@ mod tests {
     fn v1_errors_become_issues_of_kind_other() {
         let data: AccountsResponse = serde_json::from_str(V1_BODY).unwrap();
         let (warnings, issues) = data.problems();
-        assert_eq!(warnings, vec!["Connection to Chase may need attention".to_string()]);
+        assert_eq!(
+            warnings,
+            vec!["Connection to Chase may need attention".to_string()]
+        );
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].kind, IssueKind::Other);
         assert_eq!(issues[0].code, None);
@@ -664,11 +687,19 @@ mod tests {
     fn v2_errlist_maps_codes_and_connections() {
         let data: AccountsResponse = serde_json::from_str(V2_BODY).unwrap();
         let (warnings, issues) = data.problems();
-        assert_eq!(warnings[0], "Chase needs you to sign in again. Visit the bridge.", "one sanitized line");
+        assert_eq!(
+            warnings[0], "Chase needs you to sign in again. Visit the bridge.",
+            "one sanitized line"
+        );
         let kinds: Vec<_> = issues.iter().map(|i| i.kind).collect();
         assert_eq!(
             kinds,
-            vec![IssueKind::Reconnect, IssueKind::RetryLater, IssueKind::Other, IssueKind::Credentials],
+            vec![
+                IssueKind::Reconnect,
+                IssueKind::RetryLater,
+                IssueKind::Other,
+                IssueKind::Credentials
+            ],
             "unknown subcodes fall back to their prefix (other)"
         );
         assert_eq!(issues[0].connection.as_deref(), Some("Chase"));
@@ -676,9 +707,15 @@ mod tests {
         assert_eq!(issues[1].provider_account_id.as_deref(), Some("ACT-2"));
         // No org in v2: the bank comes from the account's connection.
         let c = client_for("http://x");
-        let acct = c.map_account(&data.accounts[0], data.connection(data.accounts[0].conn_id.as_deref()));
+        let acct = c.map_account(
+            &data.accounts[0],
+            data.connection(data.accounts[0].conn_id.as_deref()),
+        );
         assert_eq!(acct.institution_name.as_deref(), Some("Chase"));
-        assert_eq!(acct.institution_url.as_deref(), Some("https://www.chase.com"));
+        assert_eq!(
+            acct.institution_url.as_deref(),
+            Some("https://www.chase.com")
+        );
         assert_eq!(acct.institution_domain.as_deref(), Some("chase.com"));
         assert_eq!(acct.sf_org_name.as_deref(), Some("Chase"));
     }
@@ -689,38 +726,61 @@ mod tests {
         let data: AccountsResponse = serde_json::from_str(body).unwrap();
         let (warnings, issues) = data.problems();
         assert_eq!((warnings.len(), issues.len()), (1, 1), "not reported twice");
-        let empty: AccountsResponse = serde_json::from_str(r#"{"errors":null,"accounts":[]}"#).unwrap();
+        let empty: AccountsResponse =
+            serde_json::from_str(r#"{"errors":null,"accounts":[]}"#).unwrap();
         assert_eq!(empty.problems().0.len(), 0);
     }
 
     #[test]
     fn asks_for_version_2_and_parses_it() {
         let (base, log) = fake_bridge(|q| {
-            if q.contains("version=2") { (200, V2_BODY.to_string()) } else { (500, String::new()) }
+            if q.contains("version=2") {
+                (200, V2_BODY.to_string())
+            } else {
+                (500, String::new())
+            }
         });
         let c = client_for(&base);
         let accounts = c.get_accounts().unwrap();
         assert_eq!(accounts.accounts.len(), 2);
         assert_eq!(accounts.issues[0].kind, IssueKind::Reconnect);
         let start = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
-        let txs = c.get_transactions(start, start, Some(&["ACT-2".to_string()])).unwrap();
+        let txs = c
+            .get_transactions(start, start, Some(&["ACT-2".to_string()]))
+            .unwrap();
         assert_eq!(txs.transactions.len(), 1);
         let log = log.lock().unwrap();
         assert_eq!(log.len(), 2, "one request each, no retries: {log:?}");
-        assert!(log[0].starts_with("/simplefin/accounts?balances-only=1&version=2"), "{log:?}");
+        assert!(
+            log[0].starts_with("/simplefin/accounts?balances-only=1&version=2"),
+            "{log:?}"
+        );
         assert!(log[1].contains("&account=ACT-2&version=2"), "{log:?}");
     }
 
     #[test]
     fn falls_back_once_when_the_bridge_refuses_version_2() {
         let (base, log) = fake_bridge(|q| {
-            if q.contains("version=2") { (400, "unsupported".into()) } else { (200, V1_BODY.to_string()) }
+            if q.contains("version=2") {
+                (400, "unsupported".into())
+            } else {
+                (200, V1_BODY.to_string())
+            }
         });
         let accounts = client_for(&base).get_accounts().unwrap();
         assert_eq!(accounts.accounts.len(), 1);
-        assert_eq!(accounts.warnings, vec!["Connection to Chase may need attention".to_string()]);
+        assert_eq!(
+            accounts.warnings,
+            vec!["Connection to Chase may need attention".to_string()]
+        );
         let log = log.lock().unwrap();
-        assert_eq!(log.as_slice(), ["/simplefin/accounts?balances-only=1&version=2", "/simplefin/accounts?balances-only=1"]);
+        assert_eq!(
+            log.as_slice(),
+            [
+                "/simplefin/accounts?balances-only=1&version=2",
+                "/simplefin/accounts?balances-only=1"
+            ]
+        );
     }
 
     #[test]
@@ -728,17 +788,29 @@ mod tests {
         let (base, log) = fake_bridge(|_| (403, String::new()));
         let err = client_for(&base).get_accounts().unwrap_err();
         let f = err.downcast_ref::<RequestFailure>().expect("typed failure");
-        assert_eq!((f.kind, f.code.as_deref()), (IssueKind::Credentials, Some("http.403")));
+        assert_eq!(
+            (f.kind, f.code.as_deref()),
+            (IssueKind::Credentials, Some("http.403"))
+        );
         assert!(f.message.contains("set up SimpleFIN again"));
-        assert_eq!(log.lock().unwrap().len(), 1, "403 is an answer, not a version problem");
+        assert_eq!(
+            log.lock().unwrap().len(),
+            1,
+            "403 is an answer, not a version problem"
+        );
         let (base, _) = fake_bridge(|_| (402, String::new()));
         let err = client_for(&base).get_accounts().unwrap_err();
-        assert_eq!(err.downcast_ref::<RequestFailure>().unwrap().kind, IssueKind::Payment);
+        assert_eq!(
+            err.downcast_ref::<RequestFailure>().unwrap().kind,
+            IssueKind::Payment
+        );
         let (base, _) = fake_bridge(|_| (503, String::new()));
         let err = client_for(&base).get_accounts().unwrap_err();
-        assert_eq!(err.downcast_ref::<RequestFailure>().unwrap().kind, IssueKind::RetryLater);
+        assert_eq!(
+            err.downcast_ref::<RequestFailure>().unwrap().kind,
+            IssueKind::RetryLater
+        );
     }
-
 }
 
 // =============================================================================

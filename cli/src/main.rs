@@ -10,8 +10,8 @@ mod commands;
 mod output;
 
 use commands::{
-    backup, compact, demo, doctor, holdings, encrypt, hub, import, mcp, plugin, query, schema, serve, setup,
-    status, sync, tag, update,
+    backup, compact, demo, doctor, encrypt, holdings, hub, import, mcp, plugin, query, schema,
+    serve, setup, status, sync, tag, update,
 };
 
 /// Treeline - personal finance in your terminal

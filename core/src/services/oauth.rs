@@ -845,7 +845,11 @@ impl OAuthStore {
             let Some(freshest) = live.iter().max_by_key(|(_, issued, _)| *issued) else {
                 continue;
             };
-            let expires_at = live.iter().map(|(_, _, exp)| *exp).max().unwrap_or(freshest.2);
+            let expires_at = live
+                .iter()
+                .map(|(_, _, exp)| *exp)
+                .max()
+                .unwrap_or(freshest.2);
 
             summaries.push(ClientSummary {
                 client_id: client.client_id.clone(),

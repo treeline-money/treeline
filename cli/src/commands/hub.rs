@@ -200,7 +200,10 @@ fn run_tokens_revoke(prefix: &str, json: bool) -> Result<()> {
             .list_tokens()
             .context("Failed to read OAuth state")?
             .into_iter()
-            .filter(|t| t.access_token_prefix.starts_with(prefix) || prefix.starts_with(&t.access_token_prefix))
+            .filter(|t| {
+                t.access_token_prefix.starts_with(prefix)
+                    || prefix.starts_with(&t.access_token_prefix)
+            })
             .map(|t| t.client_id),
     );
     ids.sort();
@@ -208,8 +211,15 @@ fn run_tokens_revoke(prefix: &str, json: bool) -> Result<()> {
 
     let client_id = match ids.as_slice() {
         [one] => one.clone(),
-        [] => anyhow::bail!("No app or device with access matches '{}'. See `tl hub tokens list`.", prefix),
-        _ => anyhow::bail!("'{}' matches {} apps or devices; give more of the ID.", prefix, ids.len()),
+        [] => anyhow::bail!(
+            "No app or device with access matches '{}'. See `tl hub tokens list`.",
+            prefix
+        ),
+        _ => anyhow::bail!(
+            "'{}' matches {} apps or devices; give more of the ID.",
+            prefix,
+            ids.len()
+        ),
     };
     let name = store
         .get_client(&client_id)?
@@ -222,10 +232,17 @@ fn run_tokens_revoke(prefix: &str, json: bool) -> Result<()> {
     if json {
         println!(
             "{}",
-            serde_json::to_string_pretty(&serde_json::json!({ "revoked": client_id, "name": name }))?
+            serde_json::to_string_pretty(
+                &serde_json::json!({ "revoked": client_id, "name": name })
+            )?
         );
     } else {
-        eprintln!("{} Revoked {} ({}). It has to be approved again to reconnect.", "✓".green(), name, &client_id[..8.min(client_id.len())]);
+        eprintln!(
+            "{} Revoked {} ({}). It has to be approved again to reconnect.",
+            "✓".green(),
+            name,
+            &client_id[..8.min(client_id.len())]
+        );
     }
     Ok(())
 }
@@ -503,7 +520,9 @@ fn run_push(json: bool, force: bool) -> Result<()> {
                 print_conflicts(&conflicts);
                 eprintln!();
                 eprintln!("Inspect with 'tl hub conflicts', then resolve:");
-                eprintln!("  tl hub resolve local   (conflicting values take this device's version)");
+                eprintln!(
+                    "  tl hub resolve local   (conflicting values take this device's version)"
+                );
                 eprintln!("  tl hub resolve hub     (conflicting values take the hub's version)");
             }
         }

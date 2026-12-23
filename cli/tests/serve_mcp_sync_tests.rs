@@ -149,7 +149,10 @@ async fn mcp_sync_does_not_block_other_requests() {
 
     // Mid-sync, the hub must still answer.
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    assert!(!sync.is_finished(), "sync finished too fast to test anything");
+    assert!(
+        !sync.is_finished(),
+        "sync finished too fast to test anything"
+    );
     let probe = Instant::now();
     let health = tokio::time::timeout(
         Duration::from_secs(2),
@@ -171,5 +174,8 @@ async fn mcp_sync_does_not_block_other_requests() {
         &body[..body.len().min(300)]
     );
     assert!(!body.contains("\"isError\":true"), "sync errored: {body}");
-    assert!(body.contains("lunchflow"), "unexpected sync response: {body}");
+    assert!(
+        body.contains("lunchflow"),
+        "unexpected sync response: {body}"
+    );
 }

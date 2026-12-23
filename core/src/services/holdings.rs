@@ -105,14 +105,21 @@ fn validate_breakdown(breakdown: &[ClassWeight]) -> Result<Vec<AllocationPart>> 
                 ASSET_CLASSES.join(", ")
             ));
         }
-        let region = part.region.as_deref().map(|r| r.trim().to_lowercase()).filter(|r| !r.is_empty());
+        let region = part
+            .region
+            .as_deref()
+            .map(|r| r.trim().to_lowercase())
+            .filter(|r| !r.is_empty());
         let label = match &region {
             Some(r) => format!("{} {}", r, class),
             None => class.clone(),
         };
         if let Some(r) = &region {
             if !REGIONS.contains(&r.as_str()) {
-                return Err(anyhow!("Unknown region \"{}\"; use domestic or international", r));
+                return Err(anyhow!(
+                    "Unknown region \"{}\"; use domestic or international",
+                    r
+                ));
             }
             if !REGIONAL_CLASSES.contains(&class.as_str()) {
                 return Err(anyhow!("{} has no region", class));
@@ -122,7 +129,10 @@ fn validate_breakdown(breakdown: &[ClassWeight]) -> Result<Vec<AllocationPart>> 
             return Err(anyhow!("{} is listed twice", label));
         }
         if part.percent <= Decimal::ZERO || part.percent > Decimal::from(100) {
-            return Err(anyhow!("{} must be more than 0 and at most 100 percent", label));
+            return Err(anyhow!(
+                "{} must be more than 0 and at most 100 percent",
+                label
+            ));
         }
         sum += part.percent;
         out.push(AllocationPart {
@@ -142,7 +152,10 @@ fn validate_breakdown(breakdown: &[ClassWeight]) -> Result<Vec<AllocationPart>> 
         }
     }
     if (sum - Decimal::from(100)).abs() > Decimal::new(1, 2) {
-        return Err(anyhow!("Percentages add up to {}, not 100", sum.normalize()));
+        return Err(anyhow!(
+            "Percentages add up to {}, not 100",
+            sum.normalize()
+        ));
     }
     Ok(out)
 }
@@ -173,9 +186,7 @@ impl HoldingsService {
             let Some(settings) = integrations.get(integration) else {
                 continue;
             };
-            let acc = settings
-                .get("accountSettings")
-                .and_then(|m| m.get(&ext_id));
+            let acc = settings.get("accountSettings").and_then(|m| m.get(&ext_id));
             let flag = |k: &str| {
                 acc.and_then(|a| a.get(k))
                     .and_then(|v| v.as_bool())
@@ -184,7 +195,10 @@ impl HoldingsService {
             let snap = latest.get(&account.id.to_string());
             out.push(HoldingsAccount {
                 account_id: account.id.to_string(),
-                name: account.nickname.clone().unwrap_or_else(|| account.name.clone()),
+                name: account
+                    .nickname
+                    .clone()
+                    .unwrap_or_else(|| account.name.clone()),
                 integration: integration.to_string(),
                 holdings_enabled: flag("holdings"),
                 skipped: flag("disabled"),
@@ -237,7 +251,9 @@ impl HoldingsService {
             let map = map
                 .as_object_mut()
                 .ok_or_else(|| anyhow!("accountSettings is not an object"))?;
-            let entry = map.entry(ext.clone()).or_insert_with(|| serde_json::json!({}));
+            let entry = map
+                .entry(ext.clone())
+                .or_insert_with(|| serde_json::json!({}));
             entry
                 .as_object_mut()
                 .ok_or_else(|| anyhow!("account settings are not an object"))?
@@ -323,20 +339,22 @@ impl HoldingsService {
             .repository
             .get_allocation_snapshots()?
             .into_iter()
-            .map(|(security_key, as_of, name, breakdown, source)| AllocationSnapshot {
-                security_key,
-                name,
-                as_of,
-                breakdown: breakdown
-                    .into_iter()
-                    .map(|p| ClassWeight {
-                        asset_class: p.asset_class,
-                        region: p.region,
-                        percent: (p.weight * Decimal::from(100)).normalize(),
-                    })
-                    .collect(),
-                source,
-            })
+            .map(
+                |(security_key, as_of, name, breakdown, source)| AllocationSnapshot {
+                    security_key,
+                    name,
+                    as_of,
+                    breakdown: breakdown
+                        .into_iter()
+                        .map(|p| ClassWeight {
+                            asset_class: p.asset_class,
+                            region: p.region,
+                            percent: (p.weight * Decimal::from(100)).normalize(),
+                        })
+                        .collect(),
+                    source,
+                },
+            )
             .collect())
     }
 
@@ -359,7 +377,9 @@ impl HoldingsService {
         let mut by_key: std::collections::BTreeMap<String, HeldSecurity> = Default::default();
         let mut total = Decimal::ZERO;
         let mut classified = Decimal::ZERO;
-        for (account_id, key, name, ticker, _cusip, value) in self.repository.get_latest_positions()? {
+        for (account_id, key, name, ticker, _cusip, value) in
+            self.repository.get_latest_positions()?
+        {
             let value = value.unwrap_or_default();
             total += value;
             if newest.contains_key(&key) {
@@ -435,7 +455,10 @@ impl HoldingsService {
                 1 => out.push(keys.remove(0)),
                 0 => {
                     let lower = w.to_lowercase();
-                    if ["cusip:", "isin:", "ticker:", "name:"].iter().any(|p| lower.starts_with(p)) {
+                    if ["cusip:", "isin:", "ticker:", "name:"]
+                        .iter()
+                        .any(|p| lower.starts_with(p))
+                    {
                         out.push((w.to_string(), None));
                     } else {
                         return Err(anyhow!("No held security matches \"{}\"", w));
@@ -445,7 +468,10 @@ impl HoldingsService {
                     return Err(anyhow!(
                         "\"{}\" matches several securities ({}); use the security_key",
                         w,
-                        keys.iter().map(|k| k.0.as_str()).collect::<Vec<_>>().join(", ")
+                        keys.iter()
+                            .map(|k| k.0.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     ))
                 }
             }
@@ -472,7 +498,9 @@ fn find_account<'a>(
         .filter(|a| {
             a.id.to_string().eq_ignore_ascii_case(w)
                 || a.name.eq_ignore_ascii_case(w)
-                || a.nickname.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(w))
+                || a.nickname
+                    .as_deref()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(w))
         })
         .collect();
     match matches.as_slice() {

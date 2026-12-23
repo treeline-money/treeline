@@ -139,9 +139,9 @@ pub fn run(
     };
 
     // Run import (preview or execute)
-    let result = ctx
-        .import_service
-        .import(&file_path, &account_id, &mappings, &options, dry_run)?;
+    let result =
+        ctx.import_service
+            .import(&file_path, &account_id, &mappings, &options, dry_run)?;
 
     // Save profile if requested (only on successful non-preview import)
     if let Some(profile_name) = save_profile {

@@ -460,7 +460,12 @@ pub fn execute_tool(name: &str, args: &Value) -> Result<Value, String> {
             let list = |k: &str| -> Vec<String> {
                 args.get(k)
                     .and_then(|v| v.as_array())
-                    .map(|a| a.iter().filter_map(|v| v.as_str()).map(String::from).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str())
+                            .map(String::from)
+                            .collect()
+                    })
                     .unwrap_or_default()
             };
             tool_holdings_settings(list("enable"), list("disable"))
@@ -538,12 +543,19 @@ fn tool_holdings_classify(args: &Value) -> Result<Value, String> {
     let securities: Vec<String> = args
         .get("securities")
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str()).map(String::from).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str())
+                .map(String::from)
+                .collect()
+        })
         .unwrap_or_default();
     let account = args.get("account").and_then(|v| v.as_str());
     let clear = args.get("clear").and_then(|v| v.as_bool()).unwrap_or(false);
     if clear {
-        let deleted = svc.clear_classification(&securities).map_err(|e| e.to_string())?;
+        let deleted = svc
+            .clear_classification(&securities)
+            .map_err(|e| e.to_string())?;
         return Ok(json!({ "deleted": deleted }));
     }
     let Some(parts) = args.get("breakdown") else {

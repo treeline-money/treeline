@@ -36,9 +36,17 @@ pub fn run(
 
     for sync_result in &result.results {
         if let Some(error) = &sync_result.error {
-            println!("{} {} - {}", "Failed:".red(), sync_result.integration, error);
+            println!(
+                "{} {} - {}",
+                "Failed:".red(),
+                sync_result.integration,
+                error
+            );
             if let Some(issue) = sync_result.issues.first() {
-                println!("  {}", what_to_do(issue.kind, &sync_result.integration).dimmed());
+                println!(
+                    "  {}",
+                    what_to_do(issue.kind, &sync_result.integration).dimmed()
+                );
             }
         } else {
             println!("{} {}", "Synced:".green(), sync_result.integration);
@@ -87,7 +95,10 @@ pub fn run(
                         _ => String::new(),
                     };
                     println!("    - {}{}", about, issue.message);
-                    println!("      {}", what_to_do(issue.kind, &sync_result.integration).dimmed());
+                    println!(
+                        "      {}",
+                        what_to_do(issue.kind, &sync_result.integration).dimmed()
+                    );
                 }
             } else {
                 for w in &sync_result.provider_warnings {
