@@ -7,3 +7,7 @@ dependencies = [
     "pytest>=9.0.3",
     "selenium>=4.43.0",
 ]
+
+[tool.pytest.ini_options]
+addopts = "-m 'not live'"
+markers = ["live: connects to a real service; run with `pytest -m live`"]

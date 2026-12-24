@@ -37,7 +37,6 @@ import argparse
 import json
 import os
 import shutil
-import signal
 import subprocess
 import sys
 import time
@@ -50,10 +49,11 @@ from selenium.webdriver.support.ui import WebDriverWait
 
 from conftest import (
     DESKTOP_DIR,
-    WEBDRIVER_PORT,
+    NPX,
     WEBDRIVER_URL,
     load_named_seed,
     seed_from_config,
+    stop_app,
     wait_for_webdriver,
 )
 
@@ -130,7 +130,7 @@ def cmd_launch(args) -> None:
 
     log = open(LOG_FILE, "w")
     proc = subprocess.Popen(
-        ["npx", "tauri", "dev", "--features", "e2e-testing"],
+        [NPX, "tauri", "dev", "--features", "e2e-testing"],
         cwd=DESKTOP_DIR,
         env=env,
         stdout=log,
@@ -154,15 +154,9 @@ def cmd_kill(args) -> None:
         print("No PID file — nothing to kill.")
         return
     pid = int(PID_FILE.read_text().strip())
-    try:
-        os.killpg(os.getpgid(pid), signal.SIGTERM)
-        time.sleep(2)
-        try:
-            os.killpg(os.getpgid(pid), signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-    except ProcessLookupError:
-        print("Process already gone.")
+    stop_app(pid)
+    time.sleep(2)
+    stop_app(pid, force=True)
     PID_FILE.unlink(missing_ok=True)
     print("Killed.")
 

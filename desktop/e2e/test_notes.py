@@ -8,15 +8,10 @@ from selenium.webdriver.support.ui import WebDriverWait
 
 from helpers import dismiss_modals, navigate_to, screenshot
 
-# Match test_smoke.py's SEED — the session-scoped treeline_dir fixture picks the
-# first module's SEED it finds, so mismatched SEEDs across test modules would
-# cause whichever is collected first to silently deprive the other.
 SEED = {
     "accounts": [
         {"file": "checking.csv", "name": "Test Checking", "type": "depository"},
-        {"file": "credit_card.csv", "name": "Test Credit Card", "type": "credit"},
     ],
-    "plugins": ["budget", "goals", "subscriptions", "cashflow", "emergency-fund"],
 }
 
 NOTE_TEXT = "Tried a new burger spot\nOrdered the special"
@@ -24,8 +19,7 @@ NOTE_TEXT = "Tried a new burger spot\nOrdered the special"
 
 def test_notes_round_trip(driver):
     # CI runners (especially headed WebKit on Linux) can be noticeably slower
-    # than local dev. This test is collected before test_smoke alphabetically,
-    # so we can't rely on test_smoke's warmup — wait for the sidebar ourselves.
+    # than local dev.
     WebDriverWait(driver, 30).until(
         EC.presence_of_element_located((By.CSS_SELECTOR, "aside.sidebar"))
     )

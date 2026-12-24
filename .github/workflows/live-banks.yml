@@ -1,0 +1,77 @@
+name: Live Bank Sync
+
+# Real syncs against SimpleFIN's public demo account and Lunch Flow's sandbox.
+# Kept out of ci.yml so an outage on their side can't block a merge or a release.
+on:
+  schedule:
+    - cron: '17 9 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/live-banks.yml'
+      - 'cli/tests/live_bank_tests.rs'
+      - 'desktop/e2e/test_live_bank.py'
+      - 'core/src/adapters/simplefin.rs'
+      - 'core/src/adapters/lunchflow.rs'
+
+concurrency:
+  group: live-banks-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  TREELINE_DISABLE_UPDATE_CHECKS: "1"
+  # Same profile as ci.yml's core tests, to share their cache.
+  CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  sync:
+    name: Sync (${{ matrix.os }})
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install system dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev
+
+      - name: Get cache key
+        id: cache-key
+        shell: bash
+        run: echo "week=$(date -u +%Y-%W)" >> $GITHUB_OUTPUT
+
+      # Same cache as ci.yml's core tests, read-only.
+      - name: Restore Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: "ci-core-${{ steps.cache-key.outputs.week }}"
+          shared-key: "test-core-cli"
+          save-if: false
+
+      - name: Sync with the banks' test accounts
+        env:
+          LUNCHFLOW_SANDBOX_KEY: ${{ secrets.LUNCHFLOW_SANDBOX_KEY }}
+        run: cargo test -p treeline-cli --test live_bank_tests -- --ignored --nocapture
+
+  connect:
+    name: Connect in the app
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15-intel, windows-latest]
+    uses: ./.github/workflows/desktop-tests.yml
+    with:
+      os: ${{ matrix.os }}
+      live: true

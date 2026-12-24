@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+from selenium.common.exceptions import WebDriverException
+from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.common.by import By
 from selenium.webdriver.remote.webdriver import WebDriver
 from selenium.webdriver.support import expected_conditions as EC
@@ -34,14 +36,84 @@ def dismiss_modals(driver: WebDriver, timeout=3):
         pass  # No modal
 
 
-def navigate_to(driver: WebDriver, view_id: str, timeout=10):
-    """Click a sidebar item and wait for its tab to appear."""
-    btn = driver.find_element(By.CSS_SELECTOR, f'[data-testid="sidebar-{view_id}"]')
-    btn.click()
-    wait = WebDriverWait(driver, timeout)
-    wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, f'[data-testid="tab-{view_id}"]')))
+def navigate_to(driver: WebDriver, view_id: str, timeout=60):
+    """Click a sidebar item, once the app has loaded, and wait for its tab."""
+    click(driver, f'[data-testid="sidebar-{view_id}"]', timeout=timeout)
+    # Present, not visible: in a short window the tabs can be scrolled away.
+    WebDriverWait(driver, 30).until(
+        EC.presence_of_element_located((By.CSS_SELECTOR, f'[data-testid="tab-{view_id}"]'))
+    )
 
 
 def testid(driver: WebDriver, test_id: str):
     """Find an element by data-testid."""
     return driver.find_element(By.CSS_SELECTOR, f'[data-testid="{test_id}"]')
+
+
+def wait_for(driver: WebDriver, css: str, timeout=30):
+    """Wait until an element is visible, and return it."""
+    return WebDriverWait(driver, timeout).until(
+        EC.visibility_of_element_located((By.CSS_SELECTOR, css))
+    )
+
+
+def wait_gone(driver: WebDriver, css: str, timeout=30):
+    WebDriverWait(driver, timeout).until(
+        EC.invisibility_of_element_located((By.CSS_SELECTOR, css))
+    )
+
+
+def _find(driver: WebDriver, css: str, text: str):
+    """The first element matching css that contains text. Elements that get
+    replaced while we look are skipped: the next poll sees their replacement."""
+    for el in driver.find_elements(By.CSS_SELECTOR, css):
+        try:
+            if text in el.text:
+                return el
+        except WebDriverException:
+            pass
+    return None
+
+
+def wait_text(driver: WebDriver, css: str, text: str, timeout=30):
+    """Wait until some element matching css contains text, and return it."""
+    return WebDriverWait(driver, timeout).until(
+        lambda d: _find(d, css, text), f"no {css} containing {text!r}"
+    )
+
+
+def click(driver: WebDriver, css: str, text: str = "", timeout=30):
+    """Click the first enabled element matching css that contains text."""
+
+    def attempt(d):
+        el = _find(d, css, text)
+        try:
+            if el is None or not el.is_enabled():
+                return False
+            el.click()
+            return True
+        except WebDriverException:
+            return False
+
+    WebDriverWait(driver, timeout).until(attempt, f"couldn't click {css} {text!r}")
+
+
+def click_button(driver: WebDriver, text: str, within="body", timeout=30):
+    click(driver, f"{within} button", text, timeout)
+
+
+def press(driver: WebDriver, key: str):
+    """Press a key like Enter. send_keys() on an element types it as a character."""
+    ActionChains(driver).send_keys(key).perform()
+
+
+def fill(driver: WebDriver, css: str, text: str, timeout=30):
+    field = wait_for(driver, css, timeout)
+    field.clear()
+    field.send_keys(text)
+
+
+def open_settings(driver: WebDriver, section: str):
+    """Open Settings at a section, e.g. "Storage"."""
+    click_button(driver, "Settings", within=".sidebar-footer", timeout=60)
+    click_button(driver, section, within=".settings-nav")
