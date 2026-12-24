@@ -23,6 +23,9 @@ permissions:
 
 env:
   TREELINE_DISABLE_UPDATE_CHECKS: "1"
+  # Same profile as ci.yml's core tests, to share their cache.
+  CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
   sync:

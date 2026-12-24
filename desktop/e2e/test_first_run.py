@@ -1,5 +1,7 @@
 """First launch: the welcome screen, demo mode, and not being asked twice."""
 
+import time
+
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 
@@ -13,7 +15,7 @@ def test_demo_mode_from_the_welcome_screen(app):
     screenshot(app.driver, "first-run-01-welcome")
 
     click_button(app.driver, "Try Demo Mode", within=".welcome-modal")
-    wait_gone(app.driver, ".welcome-modal", timeout=120)
+    wait_gone(app.driver, ".welcome-modal", timeout=180)
 
     navigate_to(app.driver, "transactions")
     WebDriverWait(app.driver, 30).until(
@@ -25,7 +27,6 @@ def test_demo_mode_from_the_welcome_screen(app):
 
 def test_welcome_screen_shows_only_once(app):
     app.restart()
-    wait_for(app.driver, "aside.sidebar", timeout=60)
-    # The welcome screen opens over the app once it has loaded.
     navigate_to(app.driver, "transactions")
+    time.sleep(5)  # It would open over the app, a moment after it loads.
     assert not app.driver.find_elements(By.CSS_SELECTOR, ".welcome-modal")

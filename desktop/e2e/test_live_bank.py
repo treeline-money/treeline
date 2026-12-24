@@ -7,7 +7,7 @@ import urllib.request
 
 import pytest
 
-from helpers import click_button, fill, navigate_to, screenshot, wait_for, wait_gone, wait_text
+from helpers import click_button, fill, screenshot, wait_for, wait_gone, wait_text
 
 pytestmark = pytest.mark.live
 

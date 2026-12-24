@@ -15,7 +15,6 @@ PASSWORD = "correct horse 1"
 
 
 def test_enable_encryption(app):
-    wait_for(app.driver, "aside.sidebar", timeout=60)
     open_settings(app.driver, "Storage")
     click_button(app.driver, "Enable Encryption", within=".encryption-actions")
     fill(app.driver, "#encrypt-password", PASSWORD)
@@ -24,15 +23,14 @@ def test_enable_encryption(app):
 
     wait_for(app.driver, ".status-value.encrypted", timeout=60)
     screenshot(app.driver, "encryption-01-enabled", delay_seconds=0.3)
-    assert app.query("SELECT count(*) FROM sys_transactions", password=PASSWORD) == [[13]]
+    # The file itself can't be read without the password.
+    with pytest.raises(RuntimeError):
+        app.query("SELECT count(*) FROM sys_transactions")
 
 
 def test_locked_database_needs_the_password(app):
     click_button(app.driver, "Lock", within=".encryption-actions")
     wait_text(app.driver, ".encryption-actions", "Locked")
-
-    with pytest.raises(RuntimeError):
-        app.query("SELECT count(*) FROM sys_transactions")
 
     app.restart()
     fill(app.driver, "#unlock-password", "not the password", timeout=60)

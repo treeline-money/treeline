@@ -3,7 +3,7 @@
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 
-from helpers import click_button, fill, navigate_to, screenshot, wait_for, wait_text
+from helpers import click, click_button, fill, navigate_to, press, screenshot, wait_text
 
 SEED = {
     "accounts": [
@@ -15,12 +15,12 @@ TAGS = "SELECT coalesce(array_to_string(tags, ','), '') FROM sys_transactions WH
 
 
 def test_tag_a_transaction(app):
-    wait_for(app.driver, "aside.sidebar", timeout=60)
     navigate_to(app.driver, "transactions")
 
     row = wait_text(app.driver, '[role="option"]', "Electric Bill")
     row.find_element(By.CSS_SELECTOR, ".add-tag-placeholder").click()
-    wait_for(app.driver, ".inline-row-editor input").send_keys("utilities" + Keys.ENTER)
+    fill(app.driver, ".inline-row-editor input", "utilities")
+    press(app.driver, Keys.ENTER)
 
     wait_text(app.driver, ".row-tags .tag", "utilities")
     screenshot(app.driver, "tagging-01-by-hand", delay_seconds=0.3)
@@ -29,8 +29,8 @@ def test_tag_a_transaction(app):
 
 def test_rule_tags_existing_transactions(app):
     navigate_to(app.driver, "transactions")
-    wait_for(app.driver, ".manage-rules-btn").click()
-    click_button(app.driver, "New Rule", within=".modal-overlay")
+    click(app.driver, ".manage-rules-btn")
+    click_button(app.driver, "Create Rule", within=".modal-overlay")
 
     fill(app.driver, "#rule-name", "Groceries at Whole Foods")
     fill(app.driver, "#rule-tags", "groceries")

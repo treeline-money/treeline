@@ -50,7 +50,6 @@ from selenium.webdriver.support.ui import WebDriverWait
 from conftest import (
     DESKTOP_DIR,
     NPX,
-    WEBDRIVER_PORT,
     WEBDRIVER_URL,
     load_named_seed,
     seed_from_config,

@@ -82,7 +82,7 @@ def wait_for_webdriver(timeout=60):
     raise TimeoutError(f"WebDriver not ready after {timeout}s")
 
 
-def run_tl(treeline_dir: str, *args, env: dict | None = None):
+def run_tl(treeline_dir: str, *args):
     """Run a tl CLI command against the given treeline directory."""
     if not Path(TL_BINARY).exists():
         raise RuntimeError(
@@ -93,7 +93,8 @@ def run_tl(treeline_dir: str, *args, env: dict | None = None):
         **os.environ,
         "TREELINE_DIR": treeline_dir,
         "TREELINE_DISABLE_UPDATE_CHECKS": "1",
-        **(env or {}),
+        # Never the app's keychain entry: macOS would stop and ask permission.
+        "TL_KEYCHAIN_SERVICE": "treeline-e2e-cli",
     }
     result = subprocess.run(
         [TL_BINARY, *args],
@@ -186,6 +187,7 @@ class App:
 
     def __init__(self, treeline_dir: str):
         self.dir = Path(treeline_dir)
+        self.keychain = f"treeline-e2e-{os.getpid()}"
         self.proc = None
         self.driver: WebDriver | None = None
 
@@ -194,6 +196,7 @@ class App:
             **os.environ,
             "TREELINE_DIR": str(self.dir),
             "TREELINE_DISABLE_UPDATE_CHECKS": "1",
+            "TL_KEYCHAIN_SERVICE": self.keychain,
         }
         binary = os.environ.get("TAURI_E2E_BINARY")
         if binary:
@@ -233,10 +236,16 @@ class App:
         self.stop()
         self.start()
 
-    def query(self, sql: str, password: str | None = None) -> list:
+    def query(self, sql: str) -> list:
         """What's really in the database, read by the CLI rather than the app."""
-        env = {"TL_DB_PASSWORD": password} if password else {}
-        return json.loads(run_tl(str(self.dir), "query", sql, "--json", env=env))["rows"]
+        return json.loads(run_tl(str(self.dir), "query", sql, "--json"))["rows"]
+
+    def forget_keys(self):
+        """Remove what the app saved to the Mac's keychain."""
+        if sys.platform == "darwin":
+            delete = ["security", "delete-generic-password", "-s", self.keychain]
+            while subprocess.run(delete, capture_output=True).returncode == 0:
+                pass
 
 
 @pytest.fixture(scope="module")
@@ -253,6 +262,7 @@ def app(request):
         yield app
     finally:
         app.stop()
+        app.forget_keys()
         shutil.rmtree(root, ignore_errors=True)
 
 

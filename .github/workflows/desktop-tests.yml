@@ -18,6 +18,9 @@ permissions:
 
 env:
   TREELINE_DISABLE_UPDATE_CHECKS: "1"
+  # Unoptimized, DuckDB takes minutes to generate the demo data.
+  CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
   test:
@@ -138,7 +141,6 @@ jobs:
         env:
           TAURI_E2E_BINARY: ${{ github.workspace }}/desktop/src-tauri/target/debug/treeline${{ runner.os == 'Windows' && '.exe' || '' }}
           TAURI_E2E_PLUGINS_DIR: ${{ github.workspace }}
-          TL_KEYCHAIN_SERVICE: treeline-test
           PYTHONUTF8: "1"
           TESTS: ${{ inputs.live && 'live' || 'not live' }}
         run: |

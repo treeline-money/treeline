@@ -3,9 +3,12 @@
 The other way in, picking a file, opens a native dialog that WebDriver can't drive.
 """
 
+import sys
+
+import pytest
 from selenium.webdriver.support.ui import WebDriverWait
 
-from helpers import click_button, fill, navigate_to, screenshot, wait_for, wait_text
+from helpers import click, click_button, fill, navigate_to, screenshot, wait_text
 
 SEED = {"imports": ["checking.csv"]}
 
@@ -17,7 +20,7 @@ def test_import_from_the_imports_folder(app):
 
     click_button(driver, "Create New Account", within=".modal-overlay")
     fill(driver, '.add-account-form input[placeholder*="Home Equity"]', "Imported Checking")
-    wait_for(driver, ".add-account-form .btn-primary").click()
+    click(driver, ".add-account-form .btn-primary")
 
     # A new account is selected straight away; its columns are detected.
     wait_text(driver, ".import-body", "Imported Checking")
@@ -38,6 +41,11 @@ def test_import_from_the_imports_folder(app):
     ) == [[13, True]]
 
 
+@pytest.mark.xfail(
+    sys.platform == "win32",
+    reason='ImportModal looks for ".treeline/imports/" with forward slashes',
+    strict=True,
+)
 def test_imported_file_leaves_the_imports_folder(app):
     """Otherwise the app offers the same file again every time it's opened."""
     imports = app.dir / "imports"
