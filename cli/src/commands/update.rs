@@ -120,8 +120,9 @@ fn fetch_latest_release() -> Result<GitHubRelease> {
         .context("Failed to parse GitHub release response")
 }
 
-/// How often to look for a new version.
+/// How often to look for a new version, and how soon to try again if that failed.
 const CHECK_EVERY_HOURS: i64 = 24;
+const RETRY_AFTER_HOURS: i64 = 2;
 
 static RUNNING_AS_HUB: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -190,12 +191,17 @@ pub fn latest_known_version() -> Option<String> {
         .map(|last| Utc::now().signed_duration_since(last).num_hours() >= CHECK_EVERY_HOURS)
         .unwrap_or(true);
     if stale && !update_checks_disabled() {
-        // Record the attempt even if it fails, so being offline doesn't slow
-        // down every command.
-        state.last_check = Some(Utc::now());
         let releases = format!("https://github.com/{}/releases", GITHUB_REPO);
-        if let Ok(version) = fetch_latest_version(&releases) {
-            state.latest_version = Some(version);
+        match fetch_latest_version(&releases) {
+            Ok(version) => {
+                state.last_check = Some(Utc::now());
+                state.latest_version = Some(version);
+            }
+            // Don't slow down every command while offline.
+            Err(_) => {
+                let wait = chrono::Duration::hours(CHECK_EVERY_HOURS - RETRY_AFTER_HOURS);
+                state.last_check = Some(Utc::now() - wait);
+            }
         }
         let _ = state.save();
     }
