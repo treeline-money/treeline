@@ -18,7 +18,9 @@ DEMO_PAGE = "https://beta-bridge.simplefin.org/info/developers"
 
 def demo_setup_token() -> str:
     """The demo page issues a new single-use token on every load."""
-    page = urllib.request.urlopen(DEMO_PAGE, timeout=30).read().decode()
+    # Python's default client name is turned away with a 403.
+    request = urllib.request.Request(DEMO_PAGE, headers={"User-Agent": "ui-test/1.0"})
+    page = urllib.request.urlopen(request, timeout=30).read().decode()
     return re.search(r"aHR0cHM6[A-Za-z0-9+/=]{50,}", page).group()
 
 
