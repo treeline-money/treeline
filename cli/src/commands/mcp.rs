@@ -92,9 +92,8 @@ fn build_instructions() -> String {
 
     // Check if we have a usable key
     let has_env_key = std::env::var("TL_DB_KEY").is_ok() || std::env::var("TL_DB_PASSWORD").is_ok();
-    let has_keychain_key = KeychainService::get_key_for(&encryption_service).is_some();
 
-    if has_env_key || has_keychain_key {
+    if has_env_key || KeychainService::get_key_for(&encryption_service).is_some() {
         return base.to_string();
     }
 
@@ -769,20 +768,17 @@ fn tool_encryption_status() -> Result<Value, String> {
 
     let mut status = encryption_service.get_status().map_err(|e| e.to_string())?;
 
-    // Only probe keychain if the database is actually encrypted.
-    // Keychain probing triggers macOS system prompts, so avoid it when unnecessary.
+    // Reading the key can make macOS ask permission, so only look for it when
+    // the answer depends on it.
     if status.encrypted {
         let keychain_available = KeychainService::is_available();
         status.keychain_available = Some(keychain_available);
 
         let has_env_key =
             std::env::var("TL_DB_KEY").is_ok() || std::env::var("TL_DB_PASSWORD").is_ok();
-        let has_keychain_key = if keychain_available {
-            KeychainService::get_key_for(&encryption_service).is_some()
-        } else {
-            false
-        };
-        status.locked = Some(!has_env_key && !has_keychain_key);
+        let unlocked = has_env_key
+            || (keychain_available && KeychainService::get_key_for(&encryption_service).is_some());
+        status.locked = Some(!unlocked);
     } else {
         status.locked = Some(false);
     }

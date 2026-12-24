@@ -314,3 +314,18 @@ fn key_id_is_stable_and_not_secret() {
     );
     assert_eq!(moved_enc.key_id().unwrap(), id);
 }
+
+#[test]
+fn checking_for_a_keychain_leaves_stored_keys_alone() {
+    let _lock = KEYCHAIN_LOCK.lock().unwrap();
+    require_keychain!();
+    let main = encrypted_db("main-pwd");
+    cleanup(&[&main]);
+
+    assert!(KeychainService::is_available(), "with no key stored");
+    KeychainService::store_key_for(&main.enc, &main.key).unwrap();
+    assert!(KeychainService::is_available(), "with a key stored");
+    assert_eq!(shared_value().as_deref(), Some(main.key.as_str()));
+
+    cleanup(&[&main]);
+}

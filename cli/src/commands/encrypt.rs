@@ -106,8 +106,9 @@ pub fn run(command: Option<EncryptCommands>, password: Option<String>, json: boo
                 // locked = encrypted AND no key in keychain AND no env vars set
                 let has_env_key =
                     env::var("TL_DB_KEY").is_ok() || env::var("TL_DB_PASSWORD").is_ok();
-                let has_keychain_key = KeychainService::get_key_for(&encryption_service).is_some();
-                status.locked = Some(!has_env_key && !has_keychain_key);
+                status.locked = Some(
+                    !has_env_key && KeychainService::get_key_for(&encryption_service).is_none(),
+                );
             } else {
                 status.locked = Some(false);
             }

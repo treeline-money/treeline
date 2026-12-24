@@ -44,23 +44,22 @@ pub fn get_treeline_dir() -> PathBuf {
 /// that was seconds of CPU and a 64 MiB allocation per request. The cache is
 /// keyed by the password and the encryption metadata (salt and parameters),
 /// so re-encrypting the database or changing the password derives afresh.
-/// Returns the key and whether it was derived just now.
 fn derive_key_cached(
     encryption_service: &EncryptionService,
     treeline_dir: &Path,
     password: &str,
-) -> Result<(String, bool)> {
+) -> Result<String> {
     static CACHE: OnceLock<Mutex<HashMap<(String, String), String>>> = OnceLock::new();
     let metadata =
         std::fs::read_to_string(treeline_dir.join("encryption.json")).unwrap_or_default();
     let cache_key = (password.to_string(), metadata);
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(key) = cache.lock().unwrap().get(&cache_key) {
-        return Ok((key.clone(), false));
+        return Ok(key.clone());
     }
     let key = encryption_service.derive_key_for_connection(password)?;
     cache.lock().unwrap().insert(cache_key, key.clone());
-    Ok((key, true))
+    Ok(key)
 }
 
 /// Get or create treeline context
@@ -96,19 +95,11 @@ pub fn get_context() -> Result<TreelineContext> {
         let is_encrypted = encryption_service.is_encrypted().unwrap_or(false);
 
         if is_encrypted {
-            match derive_key_cached(&encryption_service, &treeline_dir, &password) {
-                Ok((key, fresh)) => {
-                    // Best-effort: also store in keychain for future use
-                    // (once per process, not on every cached lookup).
-                    if fresh {
-                        let _ = KeychainService::store_key_for(&encryption_service, &key);
-                    }
-                    Some(key)
-                }
-                Err(e) => {
-                    return Err(e).context("Failed to derive encryption key from password");
-                }
-            }
+            // Not saved to the keychain: scripts pass the password this way, and
+            // macOS could stop them to ask permission with nobody there to answer.
+            let key = derive_key_cached(&encryption_service, &treeline_dir, &password)
+                .context("Failed to derive encryption key from password")?;
+            Some(key)
         } else {
             None
         }
@@ -173,10 +164,9 @@ pub fn get_context_non_interactive() -> Result<TreelineContext> {
 
         let encryption_service = EncryptionService::new(treeline_dir.clone(), db_path);
         if encryption_service.is_encrypted().unwrap_or(false) {
-            match derive_key_cached(&encryption_service, &treeline_dir, &password) {
-                Ok((key, _)) => Some(key),
-                Err(e) => return Err(e).context("Failed to derive encryption key from password"),
-            }
+            let key = derive_key_cached(&encryption_service, &treeline_dir, &password)
+                .context("Failed to derive encryption key from password")?;
+            Some(key)
         } else {
             None
         }

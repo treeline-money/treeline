@@ -132,17 +132,11 @@ impl KeychainService {
 
     /// Check if the OS keychain is functional on this system.
     ///
-    /// Probes the keychain with a get operation. Returns true if the keychain
-    /// responds (even with NoEntry), false if it's unavailable.
+    /// Looks up an entry that never exists and expects to be told so. Looking
+    /// up a real key would make macOS ask the user's permission whenever a
+    /// different program (the CLI, the app, a test build) had saved it.
     pub fn is_available() -> bool {
-        let entry = match shared_entry() {
-            Ok(e) => e,
-            Err(_) => return false,
-        };
-        match entry.get_password() {
-            Ok(_) => true,
-            Err(keyring::Error::NoEntry) => true,
-            Err(_) => false,
-        }
+        keyring::Entry::new(&service(), "availability-check")
+            .is_ok_and(|entry| matches!(entry.get_password(), Err(keyring::Error::NoEntry)))
     }
 }
