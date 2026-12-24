@@ -1,59 +1,136 @@
 ---
-title: AI & Agents
-description: Use AI agents to query, analyze, and manage your finances through Treeline.
+title: Connect Your AI
+description: Set up Claude, ChatGPT, Gemini, Muse, Claude Code, Codex, Cursor, and other AI apps to work with your Treeline data.
 ---
 
-Treeline is built for AI agents. Your financial data lives in a DuckDB database you own — not a vendor's cloud — and agents query it directly via SQL: no pre-built API to outgrow, no third party in the middle. Run your agent on the same machine, or let any AI agent that supports remote MCP servers — like ChatGPT or Claude — connect to your data over the network.
+Treeline doesn't come with a chatbot. You connect the AI you already use, and it can answer questions about your finances, tag transactions, and sync your accounts.
 
-## Why Local-First Matters for Agents
+Find yours below. Apps on your computer read your data directly. Apps on your phone or the web need a [hub](#on-your-phone-or-the-web).
 
-Most finance apps store your data on their servers. An agent has to go through a rate-limited API, wait for network round-trips, and work within whatever endpoints the app exposes.
+## On your computer
 
-Treeline is different. Your data is a file you control. An agent gets:
+### Claude Desktop
 
-- **Full SQL access** — any query, any join, any aggregation. Not limited to pre-built API endpoints.
-- **Zero latency** — DuckDB runs in-process. Queries return in milliseconds.
-- **No rate limits** — run as many queries as needed for complex analysis.
-- **Your data, not a vendor's** — it's a file you hold and can query, export, or move. Agents work with it; they don't hold it hostage.
+Download the Treeline extension from [treeline.money/download](https://treeline.money/download#claude-extension) and open the file. Claude installs it for you. It's available for Mac and Windows.
 
-This matters more as AI moves into finance. You can wire a cloud assistant to your bank through an aggregator and ask it anything — but the structured data still lives with the aggregator, not you. You're leasing access: the moment you want the underlying records, or to ask something its history window doesn't keep ("how has my net worth moved over the last three years?"), you hit the limits of what it retains. Treeline flips the ownership — your data is a file you hold, full history, structured and queryable, and any agent you trust works against it (Claude, ChatGPT, a local model, your own script).
+If you already have the Treeline command line tool, you can use that instead, and `tl update` will keep Claude up to date. Open **Settings > Developer > Edit Config** in Claude Desktop, add this, and restart Claude:
 
-Be clear-eyed about privacy: point a cloud LLM at your data and the results you ask about go to that LLM — the same as the cloud route. The durable advantage isn't privacy, it's ownership. Privacy only becomes a real edge when you keep things local — a local model, or no LLM at all — and Treeline gives you that option; the cloud route never does.
+```json
+{
+  "mcpServers": {
+    "treeline": {
+      "command": "tl",
+      "args": ["mcp"]
+    }
+  }
+}
+```
 
-## How Agents Connect
+### Install the command line tool first
 
-Agents reach Treeline in two ways: on the same machine as your data, or over the network through a hub you run.
+Everything else in this section uses `tl`, Treeline's command line tool.
 
-### On your machine
+```bash
+# Mac or Linux
+curl -fsSL https://treeline.money/install.sh | sh
 
-The agent runs where your data is and connects locally — no hub needed.
+# Windows (PowerShell)
+irm https://treeline.money/install.ps1 | iex
+```
 
-#### MCP Server
+### Claude Code
 
-The [Model Context Protocol](https://modelcontextprotocol.io/) lets agents discover and use Treeline's tools over STDIO. Works with Claude Desktop, Claude Code, Gemini CLI, Cursor, and any MCP-compatible client.
+```bash
+claude mcp add --scope user treeline -- tl mcp
+```
 
-[Set up the MCP server &rarr;](/ai-agents/mcp-server/)
+`--scope user` makes Treeline available in every folder. Leave it out to add it only to the current one. Claude Code can also run `tl` commands directly, which helps with things like `tl import` and `tl backup`.
 
-#### CLI
+### Codex
 
-The `tl` command-line interface gives agents direct access to all Treeline features. Every command supports `--json` for structured output. Best for OpenClaw, Claude Code, and agent frameworks that can execute shell commands.
+```bash
+codex mcp add treeline -- tl mcp
+```
 
-[CLI for agents &rarr;](/ai-agents/cli-for-agents/)
+### Cursor
 
-#### OpenClaw
+In Cursor's settings, add an MCP server named `treeline` with the command `tl mcp`.
 
-The Treeline skill on ClawHub lets you chat with your finances through Discord, WhatsApp, Telegram, and more.
+### VS Code
 
-[OpenClaw integration &rarr;](/ai-agents/openclaw/)
+Open the Command Palette and run **MCP: Add Server**. Choose **Command (stdio)** and enter `tl mcp`.
 
-### Over the network (via a hub)
+### OpenClaw
 
-Agents that can't spawn a local process — ChatGPT, Claude on your phone, claude.ai — reach Treeline through a **hub** you run, at its `/mcp` endpoint. Same tools as the local MCP server, authorized with the scopes you approve.
+```bash
+openclaw skills install @zack-schrag/treeline-money
+```
 
-[Set up remote access &rarr;](/remote-access/)
+See [OpenClaw](/ai-agents/openclaw/) for trying it with sample data and what gets shared.
 
-## Query Cookbook
+### Something else
 
-Canonical, CI-tested SQL for the questions agents get asked most — net worth, spending, income, savings rate, recurring charges — plus the conventions that make naive queries return wrong numbers.
+- **If it supports MCP servers,** give it the command `tl mcp`.
+- **If it can run commands on your computer,** tell it to use `tl` and start with `tl --help`. [CLI for Agents](/ai-agents/cli-for-agents/) covers the details.
 
-[Read the query cookbook &rarr;](/ai-agents/query-cookbook/)
+## On your phone or the web
+
+These apps run on their company's servers, so they can't reach a file on your computer. They connect to a **hub** instead: your own copy of Treeline running on a server. Hubs are experimental and take some setup, so start with [What's a Hub?](/remote-access/)
+
+Your hub's address for AI apps is its URL with `/mcp` on the end, like `https://your-hub-name.fly.dev/mcp`. The first time an app connects, it sends you to your hub to approve it. Paste your hub's master token there.
+
+### Claude
+
+Works in the Claude apps for web, desktop, and phone once it's added.
+
+1. Open [Connectors](https://claude.ai/customize/connectors) on claude.ai.
+2. Choose **Add**, then **Add custom connector**.
+3. Paste your hub's address and connect.
+
+Free plans allow one custom connector.
+
+### ChatGPT
+
+1. Open [Plugins](https://chatgpt.com/plugins) on chatgpt.com.
+2. Press the plus button and choose **Add custom MCP server**.
+3. Paste your hub's address, choose **OAuth**, and create the plugin.
+4. In a new chat, type `@` and pick Treeline.
+
+[OpenAI's help page](https://help.openai.com/en/articles/12584461-developer-mode-and-full-mcp-connectors-in-chatgpt-beta) lists this for Business, Enterprise, and Edu plans, on the web only.
+
+### Gemini
+
+1. On gemini.google.com, open **Settings**, then **Connected Apps**.
+2. Under Custom apps, choose **Add a custom app** and paste your hub's address.
+3. In a chat, type `@` and pick Treeline. After this it works in the phone app too.
+
+[Google offers this](https://support.google.com/gemini/answer/17209137) in the US, in English, with a personal Google account.
+
+### Muse
+
+Ask it:
+
+> Connect to my Treeline hub at https://your-hub-name.fly.dev/mcp
+
+### Something else
+
+Look for a setting called custom connectors, custom apps, or MCP servers, and paste your hub's address. If there isn't one, try asking the way you would with Muse.
+
+## Try it
+
+You don't need to mention Treeline. Just ask:
+
+- "What's my net worth, and how has it changed this year?"
+- "Find subscriptions I'm still paying for."
+- "Tag my untagged transactions the way I usually do."
+- "Sync my accounts and tell me what's new."
+
+No data yet? Ask it to turn on demo mode and try these with sample accounts. There are more ideas in [Example Workflows](/ai-agents/example-workflows/).
+
+If an answer looks off, point your AI at the [Query Cookbook](/ai-agents/query-cookbook/). It has tested queries for common questions and explains the mistakes that give wrong totals, like counting a credit card payment as spending.
+
+## What your AI can see and do
+
+Your AI sees whatever it looks up to answer you, not the whole file. With a cloud service like Claude or ChatGPT, those results go to the company that runs it. With a model running on your own computer, nothing leaves.
+
+It can also make changes, like adding tags. Reading and changing data are separate tools, so most apps ask you before each change. See [Tools and MCP Server](/ai-agents/mcp-server/) for the full list.

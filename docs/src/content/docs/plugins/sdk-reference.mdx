@@ -558,7 +558,7 @@ These types are used when registering views, commands, and sidebar items in `act
 interface ViewDefinition {
   id: string;                    // Unique view ID
   name: string;                  // Display name (shown in tab)
-  icon: string;                  // Lucide icon name
+  icon: string;                  // Built-in icon name
   mount: (target: HTMLElement, props: { sdk: PluginSDK }) => () => void;
   allowMultiple?: boolean;       // Can multiple instances be open?
 }
@@ -570,7 +570,7 @@ interface ViewDefinition {
 interface SidebarItem {
   id: string;          // Unique ID
   label: string;       // Display label
-  icon: string;        // Lucide icon name
+  icon: string;        // Built-in icon name
   sectionId: string;   // Section this belongs to ("main")
   viewId: string;      // View to open when clicked
   shortcut?: string;   // Keyboard shortcut hint

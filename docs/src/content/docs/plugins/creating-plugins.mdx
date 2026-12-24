@@ -30,6 +30,15 @@ This creates a ready-to-build plugin with:
 
 All files are customized with your plugin's name — no manual renaming needed.
 
+## Have an AI Agent Write It
+
+A coding agent like Claude Code can build a plugin from a description. Scaffold one with the commands above, open the folder in your agent, and tell it what you want to see. It helps to give it:
+
+- the [SDK Reference](/plugins/sdk-reference/) for what a plugin can do
+- the [Database Schema](/reference/database-schema/) and [Query Cookbook](/ai-agents/query-cookbook/), so its totals come out right
+
+Try it with [demo mode](/getting-started/quick-start/#demo-mode) before using your real data, and check its numbers against ones you trust.
+
 ## Project Structure
 
 ```
@@ -582,17 +591,17 @@ In watch mode, vite builds directly to `~/.treeline/plugins/<id>/` on every save
 
 ## Icons
 
-Use [Lucide](https://lucide.dev/icons/) icon names for sidebar items and views:
+Use one of the built-in icon names for sidebar items and views:
 
 ```typescript
 icon: "target"       // Target/crosshair
 icon: "piggy-bank"   // Savings
 icon: "credit-card"  // Payments
-icon: "calendar"     // Scheduling
-icon: "chart-line"   // Analytics
+icon: "repeat"       // Recurring
+icon: "chart"        // Analytics
 ```
 
-Common icons: `target`, `repeat`, `shield`, `wallet`, `credit-card`, `chart-line`, `tag`, `tags`, `calendar`, `settings`, `search`, `plus`, `check`, `x`, `alert-triangle`, `info`, `activity`, `gift`, `piggy-bank`.
+Available icons: `activity`, `arrow-right`, `bank`, `beaker`, `chart`, `check`, `chevron-down`, `chevron-right`, `command`, `credit-card`, `database`, `edit`, `external-link`, `eye`, `info`, `link`, `log-out`, `minus`, `package`, `palette`, `piggy-bank`, `pin`, `play`, `plus`, `refresh`, `repeat`, `search`, `settings`, `shield`, `tag`, `tags`, `target`, `trash`, `trending-up`, `wallet`, `x`, `zap`. Any other name shows the `database` icon.
 
 ## Debugging
 

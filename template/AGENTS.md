@@ -243,14 +243,13 @@ const results = await sdk.sql(
 
 ## Icons
 
-Use Lucide icon names for sidebar items and views:
+Use a built-in icon name for sidebar items and views:
 
 ```typescript
-icon: "target"   // Preferred - icon name
-icon: "gift"     // Also works
+icon: "target"
 ```
 
-**Available icons:** `target`, `repeat`, `shield`, `wallet`, `credit-card`, `chart-line`, `tag`, `tags`, `database`, `refresh`, `link`, `zap`, `calendar`, `file-text`, `settings`, `plus`, `search`, `check`, `x`, `alert-triangle`, `info`, `help-circle`, `activity`, `gift`, `piggy-bank`
+**Available icons:** `activity`, `arrow-right`, `bank`, `beaker`, `chart`, `check`, `chevron-down`, `chevron-right`, `command`, `credit-card`, `database`, `edit`, `external-link`, `eye`, `info`, `link`, `log-out`, `minus`, `package`, `palette`, `piggy-bank`, `pin`, `play`, `plus`, `refresh`, `repeat`, `search`, `settings`, `shield`, `tag`, `tags`, `target`, `trash`, `trending-up`, `wallet`, `x`, `zap`. Any other name shows the `database` icon.
 
 ## Don't Do
 

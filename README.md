@@ -43,7 +43,9 @@ See the [Getting Started guide](https://docs.treeline.money/getting-started/inst
 
 ## AI / MCP Extension
 
-Treeline ships as a [Desktop Extension](https://docs.treeline.money/ai-agents/mcp-server/) for Claude Desktop. Install the `.mcpb` file from the [latest release](https://github.com/treeline-money/treeline/releases/latest), or use the CLI directly as an MCP server.
+Treeline works with Claude, ChatGPT, Gemini, Muse, Claude Code, Codex, Cursor, and others. See [Connect Your AI](https://docs.treeline.money/ai-agents/) for setup.
+
+For Claude Desktop, install the `.mcpb` extension from the [latest release](https://github.com/treeline-money/treeline/releases/latest).
 
 ### Usage Examples
 

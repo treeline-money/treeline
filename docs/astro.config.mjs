@@ -10,6 +10,7 @@ export default defineConfig({
 		'/integrations/mcp': '/ai-agents/mcp-server/',
 		'/integrations/openclaw': '/ai-agents/openclaw/',
 		'/ai-agents/user-skills': '/ai-agents/query-cookbook/',
+		'/ai-agents/claude-code': '/ai-agents/#claude-code',
 	},
 	integrations: [
 		starlight({
@@ -36,15 +37,14 @@ export default defineConfig({
 					],
 				},
 				{
-					label: 'AI & Agents',
+					label: 'AI',
 					items: [
-						{ label: 'Overview', slug: 'ai-agents' },
-						{ label: 'MCP Server', slug: 'ai-agents/mcp-server' },
+						{ label: 'Connect Your AI', slug: 'ai-agents' },
+						{ label: 'Example Workflows', slug: 'ai-agents/example-workflows' },
 						{ label: 'Query Cookbook', slug: 'ai-agents/query-cookbook' },
 						{ label: 'OpenClaw', slug: 'ai-agents/openclaw' },
-						{ label: 'Claude Code', slug: 'ai-agents/claude-code' },
+						{ label: 'Tools and MCP Server', slug: 'ai-agents/mcp-server' },
 						{ label: 'CLI for Agents', slug: 'ai-agents/cli-for-agents' },
-						{ label: 'Example Workflows', slug: 'ai-agents/example-workflows' },
 					],
 				},
 				{

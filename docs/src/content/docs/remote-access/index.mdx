@@ -22,8 +22,8 @@ A Hub isn't a separate app or a product you install. It's just Treeline running 
 
 If you use a single machine and your AI agent runs there too, probably not. For AI, the deciding factor is *how the agent connects*:
 
-- **Agent on the same machine** that can launch `tl` itself — Claude Desktop, Claude Code, Cursor — connects with `tl mcp` (MCP over STDIO). No Hub needed. See [MCP Server](/ai-agents/mcp-server/).
-- **Agent over the network** that can't spawn a local process — Claude on your phone, ChatGPT, claude.ai — needs an HTTP endpoint to reach. That's a Hub.
+- **Agent on the same machine** that can launch `tl` itself — Claude Desktop, Claude Code, Codex, Cursor — connects with `tl mcp`. No Hub needed. See [Connect Your AI](/ai-agents/#on-your-computer).
+- **Agent over the network** that can't spawn a local process — claude.ai, Claude on your phone, ChatGPT, Gemini, Muse — needs an address to reach. That's a Hub.
 
 And if you simply want your data on **more than one device**, a Hub is the shared point they push to and pull from.
 

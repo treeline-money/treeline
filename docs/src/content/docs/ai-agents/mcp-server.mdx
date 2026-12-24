@@ -1,106 +1,63 @@
 ---
-title: MCP Server
-description: Connect Treeline to Claude Desktop, Claude Code, Gemini CLI, and other MCP clients.
+title: Tools and MCP Server
+description: The tools Treeline gives AI apps, and how its MCP server works.
 ---
 
-Treeline includes a built-in [MCP](https://modelcontextprotocol.io/) (Model Context Protocol) server. It lets AI agents query your finances, sync accounts, tag transactions, and more.
+Treeline has a built-in [MCP](https://modelcontextprotocol.io/) (Model Context Protocol) server. MCP is the standard AI apps use to connect to other software. This page is the reference. For setup steps, see [Connect Your AI](/ai-agents/).
 
-It speaks MCP two ways: over **STDIO** for an agent on the same machine (`tl mcp`), and over **HTTP** for a networked agent that connects to a hub you run (`tl serve`). The tools are the same either way.
+## Two ways to connect
 
-## Setup
+| | Command | Used by |
+|---|---|---|
+| **STDIO** | `tl mcp` | Apps on the same computer as your data. The app starts the command itself. |
+| **HTTP** | `tl serve` | Apps that connect over the network, through a [hub](/remote-access/) at its `/mcp` address. |
 
-### On your machine (STDIO)
+The tools are the same either way. On a hub, tools that read your data return an error until you've pushed a database to it with `tl hub push`.
 
-For an agent running on the same machine as your data — it launches `tl mcp` itself. Pick the client you're using; you can use more than one, and they all share the same local database.
+## Tools
 
-#### Claude Desktop
-
-Two ways to connect, depending on whether you use the terminal.
-
-**Don't use the terminal?** Download the `.mcpb` extension from [treeline.money/download](https://treeline.money/download) and open it. Claude Desktop installs it automatically — no configuration needed.
-
-**Already have the CLI?** Open **Settings > Developer > Edit Config** in Claude Desktop and add:
-
-```json
-{
-  "mcpServers": {
-    "treeline": {
-      "command": "tl",
-      "args": ["mcp"]
-    }
-  }
-}
-```
-
-Restart Claude Desktop. You should see Treeline listed in the tools menu.
-
-:::tip[Which should I choose?]
-The extension bundles its own copy of the CLI, so to get new features you download a new extension. The CLI config uses `tl` from your PATH — run `tl update` and Claude Desktop picks up the new version on next restart. If you already have the CLI installed, the CLI config is the better choice.
-:::
-
-Both options work in **Chat** and **Cowork** mode.
-
-#### Claude Code
-
-Requires the [Treeline CLI](/cli/#installation).
-
-```bash
-claude mcp add treeline -- tl mcp
-```
-
-#### Gemini CLI, Cursor, and others
-
-Requires the [Treeline CLI](/cli/#installation). Any client that supports the MCP STDIO transport can connect — point it at `tl mcp` as the command.
-
-### Over the network (a hub)
-
-A **hub** is any Treeline instance running `tl serve`, and it does two things:
-
-- **Replication** — your other devices push and pull the database to and from it, so your data can live on more than one machine.
-- **Remote MCP** — it exposes this MCP server over HTTP so a networked agent can reach it.
-
-(See [What's a Hub?](/remote-access/) for the full picture.)
-
-This page is about the second role. An agent that can't launch a local process — ChatGPT, Claude on your phone, or any client that supports a remote (custom) MCP server — connects to your hub's `/mcp` endpoint and makes requests over the network. Unlike push/pull, **your data isn't copied to the client** — it stays on the hub, and the agent receives only the results of the queries it runs. The hub walks the client through authorizing with the scopes you approve.
-
-[Set up a hub &rarr;](/remote-access/)
-
-## Available Tools
-
-Once connected, the agent has access to these tools:
-
-| Tool | Description | Access |
+| Tool | What it does | Access |
 |------|-------------|--------|
-| `status` | Account list, transaction counts, date range, and connected integrations | Read-only |
-| `schema` | Get database schema (tables, views, columns) for SQL query planning | Read-only |
-| `query` | Execute a read-only SQL query against your financial database | Read-only |
-| `query_write` | Execute a SQL query with write access (INSERT, UPDATE, DELETE) | Read/Write |
-| `sync` | Pull latest transactions from connected bank integrations | Read/Write |
-| `tag` | Apply tags to transactions | Read/Write |
-| `doctor` | Run database health checks | Read-only |
-| `demo` | Enable, disable, or check demo mode | Read/Write |
-| `encryption_status` | Check database encryption and lock status | Read-only |
-| `version` | Get current CLI version and check for updates | Read-only |
+| `status` | Accounts, transaction counts, date range, and when each bank connection last synced | Read |
+| `schema` | Tables, views, and columns, optionally including plugin tables | Read |
+| `query` | Runs a read-only SQL query | Read |
+| `query_write` | Runs SQL that changes data | Write |
+| `tag` | Adds or replaces tags on transactions | Write |
+| `sync` | Pulls the latest from your bank connections | Write |
+| `holdings_settings` | Shows or changes which investment accounts collect holdings | Write |
+| `holdings_classify` | Records what a fund holds, by asset class | Write |
+| `doctor` | Runs database health checks | Read |
+| `demo` | Turns sample data on or off | Write |
+| `encryption_status` | Shows whether the database is encrypted and locked | Read |
+| `version` | Shows the current version and whether there's an update | Read |
 
-Over a hub the same tools are available, but the ones that read your database return an error until you've pushed one to it (`tl hub push`).
+### Syncing
 
-## Usage
+If you have more than one bank connection and one fails, the others still sync. The result lists an issue for each account that wasn't fetched, with a `kind` that says what to do:
 
-You don't need to mention Treeline or MCP by name. Just ask questions naturally:
+| Kind | Meaning |
+|------|---------|
+| `reconnect` | Sign in to the bank again at SimpleFIN or Lunch Flow |
+| `credentials` | Set up the connection in Treeline again |
+| `payment` | The sync service's subscription needs attention |
+| `retry_later` | A temporary problem |
+| `other` | Anything else. The message has the details. |
 
-- "What's my net worth?"
-- "How much did I spend on groceries last month?"
-- "Show me my largest transactions this week"
-- "Tag all Starbucks transactions as coffee"
-- "Sync my bank accounts"
+### Retrying writes
 
-The agent will choose the appropriate Treeline tool based on your question.
+A connection can drop after a change is saved but before the app hears back. To make a retry safe, `query_write` takes an optional `idempotency_key`. Sending the same key and SQL again returns the first result, marked `replayed: true`, and doesn't run the change twice.
+
+### Updates
+
+When a newer version is out, `status` includes `update_available`, so your AI can tell you. A hub also writes a line to its log. See [Updates](/remote-access/connect/#updates).
+
+## Locked databases
+
+If your database is encrypted and locked, the other tools fail until you unlock it in the Treeline app or run `tl encrypt unlock`.
 
 ## Privacy
 
-Where your data goes depends on how the agent connects:
+- **On the same computer:** `tl mcp` reads the file on disk. It doesn't send your data anywhere itself.
+- **Through a hub:** the server runs on your hub. The app gets the results of its queries over HTTPS, and the database stays on the hub.
 
-- **STDIO (same machine):** the server runs on your machine and reads your Treeline database on disk. Nothing is sent anywhere by the server itself.
-- **Over a hub (HTTP):** the server runs on your hub. A networked agent reaches it over HTTPS and gets back only the results of the queries it runs — your full database stays on the hub, not on the client.
-
-Either way, the agent — and the LLM behind it — sees the query results needed to answer you. With a cloud LLM, those results reach the provider (the same as any cloud assistant); with a local model, nothing leaves. The provider sees what you ask about, not your whole database.
+Either way, the AI sees the results it needs to answer you. With a cloud model, those go to its provider. With a local model, they stay with you.

@@ -77,7 +77,48 @@ After your first sync, Treeline shows all discovered accounts. You can:
 
 These settings persist between syncs.
 
+## Investment holdings
+
+With Lunch Flow, Treeline can save the positions inside an investment account each time it syncs: what you hold, how many shares, the price, the value, and the cost basis when your brokerage reports it. SimpleFIN accounts sync balances only.
+
+It's off until you turn it on for an account:
+
+```bash
+tl holdings                          # see which accounts can collect holdings
+tl holdings enable "My Brokerage"    # turn it on for one
+tl sync                              # holdings are saved on the next sync
+```
+
+Or ask your [AI](/ai-agents/) to turn on holdings for an account.
+
+The desktop app doesn't have a holdings screen yet. Ask your AI, or query the [`holdings`](/reference/database-schema/#holdings) view:
+
+```sql
+SELECT account_name, name, ticker, quantity, value
+FROM holdings
+ORDER BY value DESC
+```
+
+### Asset allocation
+
+Brokerages don't report what's inside a fund, so Treeline lets you record it. Then you can ask for your mix of stocks and bonds and see how it changes over time.
+
+```bash
+tl holdings unclassified                    # what still needs a breakdown
+tl holdings classify VTI --domestic-stock   # all one thing
+tl holdings classify "TARGET RETIREMENT 2055 TRUST" \
+  --domestic-stock 54 --international-stock 36 \
+  --domestic-bond 7 --international-bond 3 \
+  --source "401k fact sheet" --as-of 2026-09-30
+```
+
+This is a good job for your AI: ask it to classify your holdings, and it can look up each fund and check with you before saving. Breakdowns are dated, and older ones are kept. The [Query Cookbook](/ai-agents/query-cookbook/#asset-allocation) has the allocation queries.
+
 ## Troubleshooting
+
+### One connection failed
+
+If you use more than one sync service and one has a problem, the other still syncs. Treeline tells you which one failed and what to do about it, such as signing in to your bank again on the service's website.
 
 ### Authentication errors (401, 403)
 

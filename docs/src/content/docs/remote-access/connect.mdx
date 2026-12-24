@@ -40,21 +40,21 @@ tl hub unlink    # disconnect this device (local data is kept)
 
 Or run `tl hub watch` to push and pull automatically as data changes — see [Run Watch as a Service](/remote-access/watch-service/) to keep it running in the background.
 
-## Connect AI agents (remote MCP)
+## Connect AI apps
 
-Point any network-capable MCP client at your Hub's `/mcp` endpoint — your own Hub's address with `/mcp` on the end:
+Give the app your Hub's address with `/mcp` on the end. [Connect Your AI](/ai-agents/#on-your-phone-or-the-web) has the steps for Claude, ChatGPT, Gemini, and Muse.
 
 ```
 https://<your-hub-address>/mcp
 ```
 
-For example, a Fly Hub would be `https://your-hub-name.fly.dev/mcp` — substitute your real address. The Hub runs its own OAuth server, so the client walks you through authorizing on first use: you'll paste your master token to approve it. This is what lets Claude on your phone, ChatGPT, or any networked MCP agent reach your finances.
+For example, a Fly Hub would be `https://your-hub-name.fly.dev/mcp` — substitute your real address. The Hub runs its own OAuth server, so the client walks you through authorizing on first use: you'll paste your master token to approve it. It's added to your Hub's list of approved apps, and you can remove it later.
 
 <img src="/hub-authorize-app.jpg" alt="Treeline's authorize page when connecting an AI agent, requesting Read and Write permissions" width="420" />
 
 Agents request **read**, plus **write** if they'll tag or edit data — you approve exactly what's shown before anything connects.
 
-For an agent on the **same machine** as your data, you don't need a Hub — use `tl mcp` directly. See [MCP Server](/ai-agents/mcp-server/).
+For an AI app on the **same machine** as your data, you don't need a Hub. See [On your computer](/ai-agents/#on-your-computer).
 
 ## Conflicts
 
@@ -77,18 +77,20 @@ To discard one side wholesale instead, `tl hub push --force` (this device wins, 
 Every linked device and connected agent holds its own scoped token. The tokens live on the Hub and never travel with the bundle, so list and revoke them **on the Hub itself** — the machine running `tl serve`, or a shell into the container:
 
 ```sh
-tl hub tokens list
-tl hub tokens revoke <prefix>   # the first 8 characters shown by `tokens list`
+tl hub tokens list          # every device and app that can still connect
+tl hub tokens revoke <ID>   # cut one off, using the ID from the list
 ```
 
-Revoking signs that device or agent out immediately — useful if you lose a device.
+The list shows each one's name, what it can do, when it last got a token, and how long it can keep connecting. Revoking takes effect immediately, and that device or app has to be approved again to come back. Do this if you lose a device or stop using an app.
 
 ## Updates
+
+Hubs don't update themselves. When a new version is out, your Hub writes a line to its log, and your AI will see a notice when it checks Treeline's status.
 
 Updating means pulling a newer image tag and redeploying:
 
 - **Track latest:** deploy `ghcr.io/treeline-money/treeline-hub:latest` and redeploy to pick up changes.
-- **Pin a version:** deploy a specific tag like `:26.8.1203` for a stable, reproducible Hub, and bump it deliberately.
+- **Pin a version:** deploy a specific tag like `:26.12.2301` for a stable, reproducible Hub, and bump it deliberately.
 
 On Fly: `fly deploy --image ghcr.io/treeline-money/treeline-hub:<tag> -a your-hub-name`. On other platforms, change the tag and redeploy. Your data is on the volume, so it survives the upgrade.
 
