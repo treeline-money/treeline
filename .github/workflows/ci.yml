@@ -77,7 +77,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Intel Macs: jobs asking for macos-latest often never get a machine.
+        os: [ubuntu-latest, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     env:
       # Unoptimized, DuckDB makes the tests several times slower.
@@ -105,8 +106,7 @@ jobs:
           prefix-key: "ci-core-${{ steps.cache-key.outputs.week }}"
           shared-key: "test-core-cli"
           # PRs reuse main's cache; saving their own would evict it (10 GB limit).
-          save-if: true # TEMP: main only
-          cache-on-failure: true # TEMP
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Encryption diagnostic
         run: cargo test --test aaa_encryption_diagnostic -- --nocapture
@@ -115,13 +115,13 @@ jobs:
         run: cargo test --no-fail-fast
 
   # Desktop tests + UI tests. Mac and Windows run on main, and on PRs labelled
-  # "all-platforms": GitHub's Mac machines are often slow to become available.
+  # "all-platforms".
   test-desktop:
     name: Test Desktop + E2E
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'all-platforms')) && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
+        os: ${{ fromJSON((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'all-platforms')) && '["ubuntu-latest", "macos-15-intel", "windows-latest"]' || '["ubuntu-latest"]') }}
     uses: ./.github/workflows/desktop-tests.yml
     with:
       os: ${{ matrix.os }}

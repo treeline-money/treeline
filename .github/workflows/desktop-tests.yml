@@ -87,8 +87,7 @@ jobs:
         with:
           workspaces: "desktop/src-tauri -> target"
           prefix-key: "ci-desktop-${{ steps.cache-key.outputs.week }}"
-          save-if: true # TEMP: main only
-          cache-on-failure: true # TEMP
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
