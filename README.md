@@ -6,7 +6,7 @@ Your financial data stays on your computer in a DuckDB database. No cloud accoun
 
 [Download](https://treeline.money/download) · [Documentation](https://docs.treeline.money) · [Discord](https://discord.gg/EcNvBnSft5)
 
-> **Beta**: Treeline is in active development. Back up your data and expect breaking changes.
+> Treeline is free, open source, and a side project, worked on in spare time. Keep a backup of your data.
 
 ## Quick Start
 
