@@ -120,6 +120,60 @@ fn fetch_latest_release() -> Result<GitHubRelease> {
         .context("Failed to parse GitHub release response")
 }
 
+/// How often to look for a new version.
+const CHECK_EVERY_HOURS: i64 = 24;
+
+static RUNNING_AS_HUB: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Make this process check for updates as a hub. Called once by `tl serve`.
+pub fn check_as_hub() {
+    RUNNING_AS_HUB.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The file on each promoted release that says which version it is.
+///
+/// GitHub shows how often a release file is downloaded. That total is the only
+/// way Treeline knows roughly how many hubs and command lines are in use, which
+/// is why the two have a file each. Nothing about the user or computer is sent.
+fn version_file() -> &'static str {
+    if RUNNING_AS_HUB.load(std::sync::atomic::Ordering::Relaxed) {
+        "hub.json"
+    } else {
+        "cli.json"
+    }
+}
+
+/// Ask which version is the latest one promoted to everyone. Fails between a
+/// release and its promotion, when there's nothing to announce yet.
+fn fetch_latest_version(releases_url: &str) -> Result<String> {
+    #[derive(Deserialize)]
+    struct Latest {
+        version: String,
+    }
+    let latest: Latest = reqwest::blocking::Client::builder()
+        .user_agent("treeline-cli")
+        .timeout(std::time::Duration::from_secs(10))
+        .build()?
+        .get(format!(
+            "{}/latest/download/{}",
+            releases_url,
+            version_file()
+        ))
+        .send()
+        .context("Failed to check for updates")?
+        .error_for_status()
+        .context("Failed to check for updates")?
+        .json()
+        .context("Failed to read the latest version")?;
+    Ok(latest.version)
+}
+
+fn update_checks_disabled() -> bool {
+    std::env::var("TREELINE_DISABLE_UPDATE_CHECKS")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+}
+
 /// True for builds that aren't a release: the `0.0.0-dev` placeholder or a
 /// stamped development build like `26.12.2002-dev.g10130fa`.
 pub fn is_dev_build(version: &str) -> bool {
@@ -127,24 +181,21 @@ pub fn is_dev_build(version: &str) -> bool {
 }
 
 /// The latest released version, refreshed from GitHub when the cached value
-/// is more than 2 hours old (the same cadence as the CLI's update notice).
-/// Falls back to the cached value if the refresh fails, and never touches the
-/// network when TREELINE_DISABLE_UPDATE_CHECKS is set.
+/// is more than a day old. Falls back to the cached value if the refresh fails,
+/// and never touches the network when TREELINE_DISABLE_UPDATE_CHECKS is set.
 pub fn latest_known_version() -> Option<String> {
     let mut state = UpdateState::load();
-    let disabled = std::env::var("TREELINE_DISABLE_UPDATE_CHECKS")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
     let stale = state
         .last_check
-        .map(|last| Utc::now().signed_duration_since(last).num_hours() >= 2)
+        .map(|last| Utc::now().signed_duration_since(last).num_hours() >= CHECK_EVERY_HOURS)
         .unwrap_or(true);
-    if stale && !disabled {
-        // Record the attempt even if it fails, so an offline or rate-limited
-        // hub retries on the same 2-hour cadence instead of on every call.
+    if stale && !update_checks_disabled() {
+        // Record the attempt even if it fails, so being offline doesn't slow
+        // down every command.
         state.last_check = Some(Utc::now());
-        if let Ok(release) = fetch_latest_release() {
-            state.latest_version = Some(release.tag_name.trim_start_matches('v').to_string());
+        let releases = format!("https://github.com/{}/releases", GITHUB_REPO);
+        if let Ok(version) = fetch_latest_version(&releases) {
+            state.latest_version = Some(version);
         }
         let _ = state.save();
     }
@@ -376,74 +427,22 @@ pub fn run(yes: bool, check_only: bool) -> Result<()> {
     Ok(())
 }
 
-/// Check for updates in the background (called from other commands).
-/// Shows a notification if an update is available.
+/// Check for updates (called after other commands), and say so once for each
+/// new version.
 pub fn maybe_notify_update() {
-    // Skip entirely when TREELINE_DISABLE_UPDATE_CHECKS=1 — keeps CI runs
-    // and other automated environments from hitting the GitHub API.
-    if std::env::var("TREELINE_DISABLE_UPDATE_CHECKS")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
-    {
+    if update_checks_disabled() {
         return;
     }
-
-    let state = UpdateState::load();
-
-    // Check if we should do a new check (every 2 hours)
-    let should_check = state
-        .last_check
-        .map(|last| {
-            let elapsed = Utc::now().signed_duration_since(last);
-            elapsed.num_hours() >= 2
-        })
-        .unwrap_or(true);
-
-    if should_check {
-        // Do a fresh check (this makes a network request)
-        if let Ok(release) = fetch_latest_release() {
-            let latest = release
-                .tag_name
-                .strip_prefix('v')
-                .unwrap_or(&release.tag_name);
-
-            // Update state
-            let mut state = UpdateState::load();
-            state.last_check = Some(Utc::now());
-            state.latest_version = Some(latest.to_string());
-            let _ = state.save();
-
-            if is_newer_version(CURRENT_VERSION, latest) {
-                let already_notified = state
-                    .notified_version
-                    .as_ref()
-                    .map(|v| v == latest)
-                    .unwrap_or(false);
-
-                if !already_notified {
-                    print_update_notification(latest);
-                    let mut state = UpdateState::load();
-                    state.notified_version = Some(latest.to_string());
-                    let _ = state.save();
-                }
-            }
-        }
-    } else if let Some(latest) = &state.latest_version {
-        // Use cached version info
-        if is_newer_version(CURRENT_VERSION, latest) {
-            let already_notified = state
-                .notified_version
-                .as_ref()
-                .map(|v| v == latest)
-                .unwrap_or(false);
-
-            if !already_notified {
-                print_update_notification(latest);
-                let mut state = UpdateState::load();
-                state.notified_version = Some(latest.clone());
-                let _ = state.save();
-            }
-        }
+    let Some(latest) = latest_known_version() else {
+        return;
+    };
+    let mut state = UpdateState::load();
+    if is_newer_version(CURRENT_VERSION, &latest)
+        && state.notified_version.as_deref() != Some(latest.as_str())
+    {
+        print_update_notification(&latest);
+        state.notified_version = Some(latest);
+        let _ = state.save();
     }
 }
 
@@ -464,6 +463,45 @@ fn print_update_notification(version: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Answer one request like GitHub would, and return the path it asked for.
+    fn serve_once(response: &'static str) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{BufRead, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            let request = lines.next().unwrap().unwrap();
+            while !lines.next().unwrap().unwrap().is_empty() {}
+            stream.write_all(response.as_bytes()).unwrap();
+            request.split(' ').nth(1).unwrap().to_string()
+        });
+        (url, server)
+    }
+
+    #[test]
+    fn cli_and_hub_ask_for_their_own_version_file() {
+        const FOUND: &str = "HTTP/1.1 200 OK\r\nContent-Length: 24\r\nConnection: close\r\n\r\n\
+                             {\"version\":\"26.12.2301\"}";
+        let (url, server) = serve_once(FOUND);
+        assert_eq!(fetch_latest_version(&url).unwrap(), "26.12.2301");
+        assert_eq!(server.join().unwrap(), "/latest/download/cli.json");
+
+        check_as_hub();
+        let (url, server) = serve_once(FOUND);
+        assert_eq!(fetch_latest_version(&url).unwrap(), "26.12.2301");
+        assert_eq!(server.join().unwrap(), "/latest/download/hub.json");
+    }
+
+    #[test]
+    fn a_release_that_is_not_promoted_yet_is_not_announced() {
+        let (url, server) = serve_once(
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found",
+        );
+        assert!(fetch_latest_version(&url).is_err());
+        server.join().unwrap();
+    }
 
     #[test]
     fn test_version_comparison_same() {

@@ -90,7 +90,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           VERSION="${{ steps.version.outputs.version }}"
-          gh release upload "$VERSION" /tmp/latest.json --repo treeline-money/treeline --clobber
+          # The command line and hubs check these; see version_file() in update.rs.
+          for name in cli hub; do
+            jq -n --arg version "$VERSION" '{version: $version}' > "/tmp/$name.json"
+          done
+          gh release upload "$VERSION" /tmp/latest.json /tmp/cli.json /tmp/hub.json --repo treeline-money/treeline --clobber
 
       - name: Post to Discord #releases
         env:

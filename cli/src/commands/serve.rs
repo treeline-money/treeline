@@ -273,6 +273,7 @@ pub fn run(host: &str, port: u16) -> Result<()> {
 
     // Keep the update check fresh (the status tool reads it from cache) and
     // say in the log when this hub is behind.
+    super::update::check_as_hub();
     std::thread::spawn(|| loop {
         use super::update::{is_newer_version, latest_known_version};
         if let Some(latest) = latest_known_version() {
