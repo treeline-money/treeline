@@ -39,7 +39,10 @@ def dismiss_modals(driver: WebDriver, timeout=3):
 def navigate_to(driver: WebDriver, view_id: str, timeout=60):
     """Click a sidebar item, once the app has loaded, and wait for its tab."""
     click(driver, f'[data-testid="sidebar-{view_id}"]', timeout=timeout)
-    wait_for(driver, f'[data-testid="tab-{view_id}"]')
+    # Present, not visible: in a short window the tabs can be scrolled away.
+    WebDriverWait(driver, 30).until(
+        EC.presence_of_element_located((By.CSS_SELECTOR, f'[data-testid="tab-{view_id}"]'))
+    )
 
 
 def testid(driver: WebDriver, test_id: str):
