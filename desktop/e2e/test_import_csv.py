@@ -3,9 +3,6 @@
 The other way in, picking a file, opens a native dialog that WebDriver can't drive.
 """
 
-import sys
-
-import pytest
 from selenium.webdriver.support.ui import WebDriverWait
 
 from helpers import click, click_button, fill, navigate_to, screenshot, wait_text
@@ -41,11 +38,6 @@ def test_import_from_the_imports_folder(app):
     ) == [[13, True]]
 
 
-@pytest.mark.xfail(
-    sys.platform == "win32",
-    reason='ImportModal looks for ".treeline/imports/" with forward slashes',
-    strict=True,
-)
 def test_imported_file_leaves_the_imports_folder(app):
     """Otherwise the app offers the same file again every time it's opened."""
     imports = app.dir / "imports"

@@ -65,7 +65,7 @@
           if (filePath.toLowerCase().endsWith(".csv")) {
             droppedFilePath = filePath;
             importModalOpen = true;
-            toast.info("CSV detected", filePath.split("/").pop() || "file");
+            toast.info("CSV detected", filePath.split(/[\\/]/).pop() || "file");
           } else {
             toast.warning("Unsupported file", "Only CSV files can be imported");
           }

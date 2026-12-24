@@ -344,7 +344,7 @@
     // If we have an initial file path from drag-drop, use it
     if (initialFilePath) {
       filePath = initialFilePath;
-      fileName = initialFilePath.split("/").pop() || "";
+      fileName = initialFilePath.split(/[\\/]/).pop() || "";
     } else {
       filePath = "";
       fileName = "";
@@ -549,7 +549,7 @@
     if (!path) return;
 
     filePath = path;
-    fileName = path.split("/").pop() || path;
+    fileName = path.split(/[\\/]/).pop() || path;
 
     try {
       headers = await getCsvHeaders(path, skipRows);
@@ -654,7 +654,8 @@
         await fetchImportedDateRange(result.batch_id);
       }
       // Move file to imported folder if it was from the watch folder
-      if (filePath.includes(".treeline/imports/") && !filePath.includes("/imported/")) {
+      const slashPath = filePath.replaceAll("\\", "/"); // Windows
+      if (slashPath.includes(".treeline/imports/") && !slashPath.includes("/imported/")) {
         try {
           await moveImportedFile(filePath);
         } catch (e) {
