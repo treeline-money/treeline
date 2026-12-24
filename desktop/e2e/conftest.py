@@ -82,7 +82,7 @@ def wait_for_webdriver(timeout=60):
     raise TimeoutError(f"WebDriver not ready after {timeout}s")
 
 
-def run_tl(treeline_dir: str, *args):
+def run_tl(treeline_dir: str, *args, env: dict | None = None):
     """Run a tl CLI command against the given treeline directory."""
     if not Path(TL_BINARY).exists():
         raise RuntimeError(
@@ -93,12 +93,13 @@ def run_tl(treeline_dir: str, *args):
         **os.environ,
         "TREELINE_DIR": treeline_dir,
         "TREELINE_DISABLE_UPDATE_CHECKS": "1",
+        **(env or {}),
     }
     result = subprocess.run(
         [TL_BINARY, *args],
         env=env,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         timeout=120,
     )
     if result.returncode != 0:
@@ -115,6 +116,8 @@ def seed_from_config(treeline_dir: str, seed: dict):
         accounts: list of {"file": "x.csv", "name": "...", "type": "..."}
         sql: list of SQL filenames in seeds/ directory
         plugins: list of plugin short names (e.g. "budget", "goals")
+        imports: list of CSV filenames in seeds/ to leave in the imports folder
+        first_run: True to start at the welcome screen
     """
     print(f"Seeding data in {treeline_dir}...")
 
@@ -122,10 +125,14 @@ def seed_from_config(treeline_dir: str, seed: dict):
     run_tl(treeline_dir, "status")
     print("  Initialized database")
 
-    # Skip onboarding and what's-new modals
-    settings_path = Path(treeline_dir) / "settings.json"
-    settings = {"app": {"hasCompletedOnboarding": True, "lastSeenVersion": "0.0.0-dev"}}
-    settings_path.write_text(json.dumps(settings))
+    if not seed.get("first_run"):
+        settings = {"app": {"hasCompletedOnboarding": True}}
+        (Path(treeline_dir) / "settings.json").write_text(json.dumps(settings))
+
+    for name in seed.get("imports", []):
+        imports = Path(treeline_dir) / "imports"
+        imports.mkdir(exist_ok=True)
+        shutil.copy(SEEDS_DIR / name, imports / name)
 
     # 1. Import CSV accounts
     for acct in seed.get("accounts", []):
@@ -174,97 +181,94 @@ def seed_from_config(treeline_dir: str, seed: dict):
         print(f"  Installed {plugin_name} from {plugin_dir.name}")
 
 
-def get_seed_config(session):
-    """Collect SEED config from test modules in this session."""
-    for item in session.items:
-        module = item.module
-        if hasattr(module, "SEED"):
-            return module.SEED
-    return {}
+class App:
+    """The running app and the Treeline folder it uses."""
 
+    def __init__(self, treeline_dir: str):
+        self.dir = Path(treeline_dir)
+        self.proc = None
+        self.driver: WebDriver | None = None
 
-@pytest.fixture(scope="session")
-def treeline_dir(request):
-    """Create and seed a temporary treeline directory."""
-    seed = get_seed_config(request.session)
-    tmpdir = tempfile.mkdtemp(prefix="treeline-e2e-")
-    if seed:
-        seed_from_config(tmpdir, seed)
-    else:
-        # Minimal init even without seed
-        run_tl(tmpdir, "status")
-        settings_path = Path(tmpdir) / "settings.json"
-        settings = {"app": {"hasCompletedOnboarding": True, "lastSeenVersion": "0.0.0-dev"}}
-        settings_path.write_text(json.dumps(settings))
-    yield tmpdir
-    shutil.rmtree(tmpdir, ignore_errors=True)
+    def start(self):
+        env = {
+            **os.environ,
+            "TREELINE_DIR": str(self.dir),
+            "TREELINE_DISABLE_UPDATE_CHECKS": "1",
+        }
+        binary = os.environ.get("TAURI_E2E_BINARY")
+        if binary:
+            self.proc = subprocess.Popen([binary], env=env, start_new_session=True)
+        elif os.environ.get("TAURI_E2E_DEV") == "1":
+            self.proc = subprocess.Popen(
+                [NPX, "tauri", "dev", "--features", "e2e-testing"],
+                cwd=DESKTOP_DIR,
+                env=env,
+                start_new_session=True,
+            )
+        else:
+            pytest.exit("Set TAURI_E2E_BINARY or TAURI_E2E_DEV=1.", returncode=1)
 
-
-@pytest.fixture(scope="session")
-def app_process(treeline_dir):
-    """Launch the Tauri app with the seeded test data."""
-    binary = os.environ.get("TAURI_E2E_BINARY")
-    use_dev = os.environ.get("TAURI_E2E_DEV") == "1"
-
-    env = {
-        **os.environ,
-        "TREELINE_DIR": treeline_dir,
-        "TREELINE_DISABLE_UPDATE_CHECKS": "1",
-    }
-
-    if not binary and not use_dev:
-        # Check if WebDriver is already running (app launched externally)
-        try:
-            wait_for_webdriver(timeout=3)
-            yield None  # Already running
-            return
-        except TimeoutError:
-            pass
-        pytest.exit(
-            "No app running. Set TAURI_E2E_BINARY or TAURI_E2E_DEV=1, "
-            "or launch the app with e2e-testing feature first.",
-            returncode=1,
+        wait_for_webdriver(timeout=120)
+        self.driver = webdriver.Remote(
+            command_executor=WEBDRIVER_URL, options=webdriver.ChromeOptions()
         )
 
-    if binary:
-        proc = subprocess.Popen([binary], env=env, start_new_session=True)
-    else:
-        proc = subprocess.Popen(
-            [NPX, "tauri", "dev", "--features", "e2e-testing"],
-            cwd=DESKTOP_DIR,
-            env=env,
-            start_new_session=True,
-        )
+    def stop(self):
+        if self.driver:
+            try:
+                self.driver.quit()
+            except Exception:
+                pass  # The app may already be gone
+            self.driver = None
+        if self.proc:
+            stop_app(self.proc.pid)
+            try:
+                self.proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                stop_app(self.proc.pid, force=True)
+                self.proc.wait(timeout=10)
+            self.proc = None
 
-    wait_for_webdriver()
-    yield proc
-    # Give the app a moment to finish gracefully
-    time.sleep(5)
-    stop_app(proc.pid)
+    def restart(self):
+        self.stop()
+        self.start()
+
+    def query(self, sql: str, password: str | None = None) -> list:
+        """What's really in the database, read by the CLI rather than the app."""
+        env = {"TL_DB_PASSWORD": password} if password else {}
+        return json.loads(run_tl(str(self.dir), "query", sql, "--json", env=env))["rows"]
+
+
+@pytest.fixture(scope="module")
+def app(request):
+    """The app, running on fresh data seeded from the test module's SEED."""
+    # Named like the real folder: some app code looks for ".treeline" in paths.
+    root = tempfile.mkdtemp(prefix="treeline-e2e-")
+    treeline_dir = os.path.join(root, ".treeline")
+    os.mkdir(treeline_dir)
+    seed_from_config(treeline_dir, getattr(request.module, "SEED", {}))
+    app = App(treeline_dir)
     try:
-        proc.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        stop_app(proc.pid, force=True)
+        app.start()
+        yield app
+    finally:
+        app.stop()
+        shutil.rmtree(root, ignore_errors=True)
 
 
-@pytest.fixture(scope="session")
-def driver(app_process) -> WebDriver:
-    """Create a Selenium WebDriver connected to the Tauri app."""
-    options = webdriver.ChromeOptions()
-    drv = webdriver.Remote(command_executor=WEBDRIVER_URL, options=options)
-    drv.implicitly_wait(5)
-    yield drv
-    drv.quit()
+@pytest.fixture
+def driver(app) -> WebDriver:
+    return app.driver
 
 
 @pytest.fixture(autouse=True)
-def _screenshot_on_failure(request, driver):
+def _screenshot_on_failure(request, app):
     """Automatically save a screenshot when a test fails."""
     yield
     if hasattr(request.node, "rep_call") and request.node.rep_call.failed:
         SCREENSHOT_DIR.mkdir(exist_ok=True)
         name = request.node.name.replace("[", "_").replace("]", "")
-        driver.save_screenshot(str(SCREENSHOT_DIR / f"FAILED_{name}.png"))
+        app.driver.save_screenshot(str(SCREENSHOT_DIR / f"FAILED_{name}.png"))
 
 
 @pytest.hookimpl(tryfirst=True, hookwrapper=True)

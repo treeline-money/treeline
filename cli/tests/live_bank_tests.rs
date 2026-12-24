@@ -52,7 +52,10 @@ impl Treeline {
     }
 
     fn sync(&self) -> Value {
-        let report: Value = serde_json::from_str(&self.tl(&["sync", "--json"])).unwrap();
+        // The same window every time: SimpleFIN's demo makes up its transactions
+        // from the dates asked for, so another window has other transactions.
+        let args = ["sync", "--json", "--lookback-days", "30"];
+        let report: Value = serde_json::from_str(&self.tl(&args)).unwrap();
         let results = report["results"].as_array().unwrap();
         assert_eq!(results.len(), 1, "{report:#}");
         assert!(results[0]["error"].is_null(), "{report:#}");
@@ -80,16 +83,9 @@ impl Treeline {
         assert_eq!(self.number("SELECT count(*) FROM sys_transactions"), new);
 
         let second = self.sync();
-        let stats = &second["transaction_stats"];
-        assert!(stats["skipped"].as_i64().unwrap() > 0, "{second:#}");
-        assert_eq!(
-            self.number(
-                "SELECT count(*) - count(DISTINCT (account_id, coalesce(sf_id, lf_id)))
-                 FROM sys_transactions WHERE coalesce(sf_id, lf_id) IS NOT NULL"
-            ),
-            0,
-            "the second sync duplicated transactions"
-        );
+        assert_eq!(second["transaction_stats"]["new"], 0, "{second:#}");
+        assert_eq!(second["transaction_stats"]["skipped"], new, "{second:#}");
+        assert_eq!(self.number("SELECT count(*) FROM sys_transactions"), new);
     }
 }
 

@@ -10,6 +10,7 @@ on:
     paths:
       - '.github/workflows/live-banks.yml'
       - 'cli/tests/live_bank_tests.rs'
+      - 'desktop/e2e/test_live_bank.py'
       - 'core/src/adapters/simplefin.rs'
       - 'core/src/adapters/lunchflow.rs'
 
@@ -60,3 +61,14 @@ jobs:
         env:
           LUNCHFLOW_SANDBOX_KEY: ${{ secrets.LUNCHFLOW_SANDBOX_KEY }}
         run: cargo test -p treeline-cli --test live_bank_tests -- --ignored --nocapture
+
+  connect:
+    name: Connect in the app
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    uses: ./.github/workflows/desktop-tests.yml
+    with:
+      os: ${{ matrix.os }}
+      live: true

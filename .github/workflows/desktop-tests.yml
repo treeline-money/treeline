@@ -8,6 +8,10 @@ on:
       os:
         required: true
         type: string
+      live:
+        description: Run only the UI tests that connect to real services
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -80,7 +84,8 @@ jobs:
         with:
           workspaces: "desktop/src-tauri -> target"
           prefix-key: "ci-desktop-${{ steps.cache-key.outputs.week }}"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: true # TEMP: main only
+          cache-on-failure: true # TEMP
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -103,6 +108,7 @@ jobs:
         run: npm ci
 
       - name: Type check (frontend)
+        if: ${{ !inputs.live }}
         working-directory: desktop
         run: npm run check
 
@@ -111,6 +117,7 @@ jobs:
         run: npm run build
 
       - name: Run tests
+        if: ${{ !inputs.live }}
         working-directory: desktop/src-tauri
         run: cargo test
 
@@ -133,18 +140,19 @@ jobs:
           TAURI_E2E_PLUGINS_DIR: ${{ github.workspace }}
           TL_KEYCHAIN_SERVICE: treeline-test
           PYTHONUTF8: "1"
+          TESTS: ${{ inputs.live && 'live' || 'not live' }}
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then
-            xvfb-run --auto-servernum --server-args="-screen 0 1280x720x24" uv run pytest -v
+            xvfb-run --auto-servernum --server-args="-screen 0 1280x720x24" uv run pytest -v -m "$TESTS"
           else
-            uv run pytest -v
+            uv run pytest -v -m "$TESTS"
           fi
 
       - name: Upload screenshots on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-screenshots-${{ inputs.os }}
+          name: e2e-screenshots-${{ inputs.live && 'live-' || '' }}${{ inputs.os }}
           path: desktop/e2e/screenshots/
           if-no-files-found: ignore
           retention-days: 7

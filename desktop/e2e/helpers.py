@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from selenium.common.exceptions import StaleElementReferenceException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.remote.webdriver import WebDriver
 from selenium.webdriver.support import expected_conditions as EC
@@ -45,3 +46,58 @@ def navigate_to(driver: WebDriver, view_id: str, timeout=10):
 def testid(driver: WebDriver, test_id: str):
     """Find an element by data-testid."""
     return driver.find_element(By.CSS_SELECTOR, f'[data-testid="{test_id}"]')
+
+
+def wait_for(driver: WebDriver, css: str, timeout=30):
+    """Wait until an element is visible, and return it."""
+    return WebDriverWait(driver, timeout).until(
+        EC.visibility_of_element_located((By.CSS_SELECTOR, css))
+    )
+
+
+def wait_gone(driver: WebDriver, css: str, timeout=30):
+    WebDriverWait(driver, timeout).until(
+        EC.invisibility_of_element_located((By.CSS_SELECTOR, css))
+    )
+
+
+def wait_text(driver: WebDriver, css: str, text: str, timeout=30):
+    """Wait until some element matching css contains text, and return it."""
+
+    def find(d):
+        for el in d.find_elements(By.CSS_SELECTOR, css):
+            try:
+                if text in el.text:
+                    return el
+            except StaleElementReferenceException:
+                pass
+        return False
+
+    return WebDriverWait(driver, timeout).until(find, f"no {css} containing {text!r}")
+
+
+def click_button(driver: WebDriver, text: str, within="body", timeout=30):
+    """Click the button with this text, once it's enabled."""
+
+    def find(d):
+        for el in d.find_elements(By.CSS_SELECTOR, f"{within} button"):
+            try:
+                if text in el.text and el.is_enabled():
+                    return el
+            except StaleElementReferenceException:
+                pass
+        return False
+
+    WebDriverWait(driver, timeout).until(find, f"no enabled button {text!r}").click()
+
+
+def fill(driver: WebDriver, css: str, text: str, timeout=30):
+    field = wait_for(driver, css, timeout)
+    field.clear()
+    field.send_keys(text)
+
+
+def open_settings(driver: WebDriver, section: str):
+    """Open Settings at a section, e.g. "Storage"."""
+    click_button(driver, "Settings", within=".sidebar-footer")
+    click_button(driver, section, within=".settings-nav")

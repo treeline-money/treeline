@@ -101,7 +101,8 @@ jobs:
           prefix-key: "ci-core-${{ steps.cache-key.outputs.week }}"
           shared-key: "test-core-cli"
           # PRs reuse main's cache; saving their own would evict it (10 GB limit).
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: true # TEMP: main only
+          cache-on-failure: true # TEMP
 
       - name: Encryption diagnostic
         run: cargo test --test aaa_encryption_diagnostic -- --nocapture
