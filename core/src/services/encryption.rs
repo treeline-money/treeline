@@ -3,7 +3,7 @@
 //! Uses DuckDB's native AES-256-GCM encryption with Argon2id key derivation.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use base64::Engine;
@@ -208,68 +208,7 @@ impl EncryptionService {
         let key = self.derive_key(password, &salt, &argon2_params)?;
         let key_hex = hex::encode(&key);
 
-        // Create temp directory for export
-        let export_dir =
-            tempfile::tempdir().context("Failed to create temp directory for export")?;
-        let export_path = export_dir.path();
-
-        // Create temp file for new encrypted database
-        let temp_db = tempfile::NamedTempFile::new()
-            .context("Failed to create temp file for encrypted database")?;
-        let temp_db_path = temp_db.path().to_path_buf();
-        // Close and delete the temp file so DuckDB can create fresh
-        drop(temp_db);
-        if temp_db_path.exists() {
-            fs::remove_file(&temp_db_path)?;
-        }
-
-        // Export original database to CSV files (default format, no extensions needed)
-        // IMPORTANT: Disable extension autoloading to avoid macOS code signing issues
-        {
-            let config = duckdb::Config::default()
-                .enable_autoload_extension(false)
-                .context("Failed to configure database")?;
-            let conn = Connection::open_with_flags(&self.db_path, config)
-                .context("Failed to open original database")?;
-            conn.execute_batch(&format!("EXPORT DATABASE '{}'", export_path.display()))
-                .context("Failed to export database")?;
-        }
-
-        // Create new encrypted database and import data
-        {
-            let config = duckdb::Config::default()
-                .enable_autoload_extension(false)
-                .context("Failed to configure database")?;
-            let conn = Connection::open_in_memory_with_flags(config)
-                .context("Failed to open in-memory connection")?;
-
-            // Ensure OpenSSL crypto module is available for write encryption
-            ensure_encryption_support(&conn)?;
-
-            // Attach encrypted database
-            conn.execute_batch(&format!(
-                "ATTACH '{}' AS enc (ENCRYPTION_KEY '{}')",
-                temp_db_path.display(),
-                key_hex
-            ))
-            .context("Failed to attach encrypted database")?;
-
-            // Use the attached database and import
-            conn.execute_batch("USE enc")
-                .context("Failed to use encrypted database")?;
-            conn.execute_batch(&format!("IMPORT DATABASE '{}'", export_path.display()))
-                .context("Failed to import database")?;
-        }
-
-        // Replace original with encrypted version
-        fs::rename(&temp_db_path, &self.db_path)
-            .or_else(|_| {
-                // rename might fail across filesystems, try copy instead
-                fs::copy(&temp_db_path, &self.db_path)?;
-                fs::remove_file(&temp_db_path)?;
-                Ok::<_, std::io::Error>(())
-            })
-            .context("Failed to replace original database with encrypted version")?;
+        self.rewrite(None, Some(&key_hex))?;
 
         // Save encryption metadata
         let metadata = EncryptionMetadata::new_encrypted_with_params(salt_b64, argon2_params);
@@ -280,6 +219,68 @@ impl EncryptionService {
             encrypted: true,
             backup_name: Some(backup.name),
         })
+    }
+
+    /// Replace the database file with a copy that has another key, or none.
+    ///
+    /// The original stays in place until the copy is complete and every table in
+    /// it has been compared. Rows go straight from one database to the other, so
+    /// nothing is written unencrypted on the way. The caller holds the lock.
+    fn rewrite(&self, key: Option<&str>, new_key: Option<&str>) -> Result<()> {
+        // Next to the original, so that swapping them is a single step.
+        let new_path = self.db_path.with_extension("duckdb.new");
+        let remove_new = || {
+            let _ = fs::remove_file(&new_path);
+            let _ = fs::remove_file(self.db_path.with_extension("duckdb.new.wal"));
+        };
+
+        remove_new();
+        let copied = self
+            .copy_to(&new_path, key, new_key, copy_all_at_once)
+            .or_else(|first_error| {
+                remove_new();
+                self.copy_to(&new_path, key, new_key, copy_parents_first)
+                    .map_err(|_| first_error)
+            });
+        copied
+            .and_then(|_| {
+                fs::rename(&new_path, &self.db_path).context("Failed to replace the database file")
+            })
+            .inspect_err(|_| remove_new())
+    }
+
+    fn copy_to(
+        &self,
+        new_path: &Path,
+        key: Option<&str>,
+        new_key: Option<&str>,
+        copy: fn(&Connection) -> Result<()>,
+    ) -> Result<()> {
+        // IMPORTANT: Disable extension autoloading to avoid macOS code signing issues
+        let config = duckdb::Config::default()
+            .enable_autoload_extension(false)
+            .context("Failed to configure database")?;
+        let conn = Connection::open_in_memory_with_flags(config)
+            .context("Failed to open in-memory connection")?;
+        // One side is always encrypted, and DuckDB needs OpenSSL to write it
+        ensure_encryption_support(&conn)?;
+
+        for (path, name, key) in [
+            (self.db_path.as_path(), "old", key),
+            (new_path, "new", new_key),
+        ] {
+            let key = key.map_or(String::new(), |k| format!(" (ENCRYPTION_KEY '{k}')"));
+            let path = path.display().to_string().replace('\'', "''");
+            conn.execute_batch(&format!("ATTACH '{path}' AS {name}{key}"))
+                .with_context(|| format!("Failed to open the {name} database"))?;
+        }
+
+        copy(&conn).context("Failed to copy the database")?;
+        compare(&conn)?;
+
+        // Everything must be in the file itself before it's moved.
+        conn.execute_batch("CHECKPOINT new; DETACH new; DETACH old")
+            .context("Failed to finish the new database")
     }
 
     /// Disable encryption
@@ -345,65 +346,7 @@ impl EncryptionService {
         // Create backup first
         let backup = backup_service.archive(None)?;
 
-        // Create temp directory for export
-        let export_dir =
-            tempfile::tempdir().context("Failed to create temp directory for export")?;
-        let export_path = export_dir.path();
-
-        // Create temp file for new decrypted database
-        let temp_db = tempfile::NamedTempFile::new()
-            .context("Failed to create temp file for decrypted database")?;
-        let temp_db_path = temp_db.path().to_path_buf();
-        // Close and delete the temp file so DuckDB can create fresh
-        drop(temp_db);
-        if temp_db_path.exists() {
-            fs::remove_file(&temp_db_path)?;
-        }
-
-        // Export encrypted database to CSV files
-        {
-            let config = duckdb::Config::default()
-                .enable_autoload_extension(false)
-                .context("Failed to configure database")?;
-            let conn = Connection::open_in_memory_with_flags(config)
-                .context("Failed to open in-memory connection")?;
-            // Ensure OpenSSL crypto module is available
-            ensure_encryption_support(&conn)?;
-            conn.execute_batch(&format!(
-                "ATTACH '{}' AS enc (ENCRYPTION_KEY '{}')",
-                self.db_path.display(),
-                key_hex
-            ))
-            .context("Failed to attach encrypted database")?;
-
-            conn.execute_batch("USE enc")
-                .context("Failed to use encrypted database")?;
-
-            // Export to CSV (default format, no extensions needed)
-            conn.execute_batch(&format!("EXPORT DATABASE '{}'", export_path.display()))
-                .context("Failed to export encrypted database")?;
-        }
-
-        // Create new unencrypted database and import data
-        {
-            let config = duckdb::Config::default()
-                .enable_autoload_extension(false)
-                .context("Failed to configure database")?;
-            let conn = Connection::open_with_flags(&temp_db_path, config)
-                .context("Failed to create new unencrypted database")?;
-            conn.execute_batch(&format!("IMPORT DATABASE '{}'", export_path.display()))
-                .context("Failed to import database")?;
-        }
-
-        // Replace original with decrypted version
-        fs::rename(&temp_db_path, &self.db_path)
-            .or_else(|_| {
-                // rename might fail across filesystems, try copy instead
-                fs::copy(&temp_db_path, &self.db_path)?;
-                fs::remove_file(&temp_db_path)?;
-                Ok::<_, std::io::Error>(())
-            })
-            .context("Failed to replace original database with decrypted version")?;
+        self.rewrite(Some(&key_hex), None)?;
 
         // Remove encryption metadata
         fs::remove_file(&enc_file)?;
@@ -415,9 +358,129 @@ impl EncryptionService {
     }
 }
 
+/// Copy everything from `old` to `new`, letting DuckDB decide the order. Handles
+/// views built on other views, but not every foreign key (DuckDB issue #16785).
+fn copy_all_at_once(conn: &Connection) -> Result<()> {
+    Ok(conn.execute_batch("COPY FROM DATABASE old TO new")?)
+}
+
+/// Copy the structure from `old` to `new`, then the rows, with the tables that
+/// foreign keys point to first.
+fn copy_parents_first(conn: &Connection) -> Result<()> {
+    conn.execute_batch("COPY FROM DATABASE old TO new (SCHEMA)")?;
+    let mut waiting = tables(conn, "old")?;
+    while !waiting.is_empty() {
+        let before = waiting.len();
+        let mut last_error = None;
+        waiting.retain(|table| {
+            conn.execute_batch(&format!(
+                "INSERT INTO new.{table} SELECT * FROM old.{table}"
+            ))
+            .map_err(|e| last_error = Some(e))
+            .is_err()
+        });
+        if waiting.len() == before {
+            return Err(last_error.unwrap().into());
+        }
+    }
+    Ok(())
+}
+
+/// Make sure `new` has everything `old` has, down to the contents of each row.
+fn compare(conn: &Connection) -> Result<()> {
+    for kind in [
+        "schemas",
+        "tables",
+        "views",
+        "indexes",
+        "sequences",
+        "types",
+    ] {
+        let count = |database: &str| -> Result<i64> {
+            Ok(conn.query_row(
+                &format!("SELECT count(*) FROM duckdb_{kind}() WHERE database_name = '{database}'"),
+                [],
+                |row| row.get(0),
+            )?)
+        };
+        let (old, new) = (count("old")?, count("new")?);
+        if old != new {
+            anyhow::bail!("The copy has {new} {kind} instead of {old}. Nothing was changed.");
+        }
+    }
+    for table in tables(conn, "old")? {
+        let contents = |database: &str| -> Result<(i64, Option<String>)> {
+            Ok(conn.query_row(
+                &format!(
+                    "SELECT count(*), sum(hash(t)::HUGEINT)::VARCHAR FROM {database}.{table} t"
+                ),
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        };
+        if contents("old")? != contents("new")? {
+            anyhow::bail!("The copy of {table} doesn't match the original. Nothing was changed.");
+        }
+    }
+    Ok(())
+}
+
+/// Quoted `"schema"."table"` names.
+fn tables(conn: &Connection, database: &str) -> Result<Vec<String>> {
+    let mut query = conn.prepare(
+        r#"SELECT '"' || replace(schema_name, '"', '""') || '"."' || replace(table_name, '"', '""') || '"'
+           FROM duckdb_tables() WHERE database_name = ? AND NOT internal ORDER BY 1"#,
+    )?;
+    let names = query.query_map([database], |row| row.get(0))?;
+    Ok(names.collect::<duckdb::Result<_>>()?)
+}
+
 #[derive(Debug, Serialize)]
 pub struct EncryptResult {
     /// Whether the database is now encrypted (true after encrypt, false after decrypt)
     pub encrypted: bool,
     pub backup_name: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compare_notices_any_difference() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "ATTACH ':memory:' AS old; ATTACH ':memory:' AS new;
+             CREATE TABLE old.t (a DECIMAL(10, 2), b VARCHAR);
+             INSERT INTO old.t VALUES (1.00, 'x'), (2.00, NULL);
+             CREATE VIEW old.v AS SELECT * FROM old.t;",
+        )
+        .unwrap();
+        copy_all_at_once(&conn).unwrap();
+        compare(&conn).unwrap();
+
+        for (change, undo) in [
+            (
+                "UPDATE new.t SET a = 1.01 WHERE a = 1",
+                "UPDATE new.t SET a = 1 WHERE a = 1.01",
+            ),
+            (
+                "UPDATE new.t SET b = '' WHERE b IS NULL",
+                "UPDATE new.t SET b = NULL WHERE b = ''",
+            ),
+            (
+                "INSERT INTO new.t VALUES (3, 'y')",
+                "DELETE FROM new.t WHERE a = 3",
+            ),
+            (
+                "DROP VIEW new.v",
+                "CREATE VIEW new.v AS SELECT * FROM new.t",
+            ),
+        ] {
+            conn.execute_batch(change).unwrap();
+            assert!(compare(&conn).is_err(), "missed: {change}");
+            conn.execute_batch(undo).unwrap();
+            compare(&conn).unwrap();
+        }
+    }
 }

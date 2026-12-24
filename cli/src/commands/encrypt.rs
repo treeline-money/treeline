@@ -207,7 +207,9 @@ pub fn run(command: Option<EncryptCommands>, password: Option<String>, json: boo
             // Create BackupService directly - don't need full context for encryption
             let backup_service =
                 BackupService::new(treeline_dir.clone(), "treeline.duckdb".to_string());
-            let result = encryption_service.encrypt(&pwd, &backup_service)?;
+            let result = encryption_service
+                .encrypt(&pwd, &backup_service)
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?;
 
             // Best-effort: store derived key in keychain for seamless access
             if let Ok(key_hex) = encryption_service.derive_key_for_connection(&pwd) {
@@ -263,7 +265,9 @@ pub fn run_decrypt(password: Option<String>, json: bool) -> Result<()> {
 
     // Create BackupService directly - don't need full context for decryption
     let backup_service = BackupService::new(treeline_dir.clone(), "treeline.duckdb".to_string());
-    let result = encryption_service.decrypt(&pwd, &backup_service)?;
+    let result = encryption_service
+        .decrypt(&pwd, &backup_service)
+        .map_err(|e| anyhow::anyhow!("{e:#}"))?;
 
     // Best-effort: clear this database's key since it's no longer encrypted
     if let (Some(id), Some(key)) = (key_id, key_hex) {

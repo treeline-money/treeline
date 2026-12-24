@@ -354,6 +354,110 @@ fn test_encrypt_creates_backup() {
     assert!(backups_dir.exists(), "Backups directory should exist");
 }
 
+/// People and plugins add their own tables and views, in ways the schema doesn't.
+#[test]
+fn everything_people_add_survives_encrypting_and_decrypting() {
+    let (temp_dir, encryption, backups) = setup_test_env();
+    let db_path = temp_dir.path().join("treeline.duckdb");
+    let repo = DuckDbRepository::new(&db_path, None).unwrap();
+    for sql in [
+        // Views built on views that sort after them, also in another schema
+        "CREATE SCHEMA my_reports",
+        "CREATE VIEW my_reports.zz_spending AS SELECT * FROM transactions WHERE amount > 0",
+        "CREATE VIEW my_reports.aa_total AS SELECT sum(amount) AS total FROM my_reports.zz_spending",
+        "CREATE VIEW aa_total AS SELECT * FROM my_reports.aa_total",
+        // A view left behind by a table that's gone
+        "CREATE TABLE gone (a INTEGER)",
+        "CREATE VIEW leftover AS SELECT * FROM gone",
+        "DROP TABLE gone",
+        // Linked tables, with the one pointed to sorting last
+        "CREATE TABLE z_goals (id INTEGER PRIMARY KEY, name VARCHAR)",
+        "CREATE TABLE m_steps (id INTEGER PRIMARY KEY, goal INTEGER REFERENCES z_goals (id))",
+        "CREATE TABLE a_notes (step INTEGER REFERENCES m_steps (id), note VARCHAR)",
+        "INSERT INTO z_goals VALUES (1, 'New roof')",
+        "INSERT INTO m_steps VALUES (7, 1)",
+        "INSERT INTO a_notes VALUES (7, ''), (7, NULL), (7, 'NULL'), (7, 'a;\nb \"c\", ü🍔')",
+        "CREATE SEQUENCE my_numbers",
+        "SELECT nextval('my_numbers')",
+        "CREATE INDEX my_index ON z_goals (name)",
+    ] {
+        repo.execute_sql(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    drop(repo);
+
+    let check = |key: Option<&str>, step: &str| {
+        verify_data_intact(&db_path, key);
+        let repo = DuckDbRepository::new(&db_path, key).unwrap();
+        let first = |sql: &str| {
+            let result = repo
+                .execute_query(sql)
+                .unwrap_or_else(|e| panic!("{step}, {sql}: {e}"));
+            result.rows[0][0].clone()
+        };
+        assert_eq!(first("SELECT total::DOUBLE FROM aa_total"), 42.5, "{step}");
+        assert_eq!(
+            first("SELECT string_agg(coalesce(note, '<none>'), '|') FROM a_notes"),
+            "|<none>|NULL|a;\nb \"c\", ü🍔",
+            "{step}"
+        );
+        assert_eq!(
+            first("SELECT count(*) FROM duckdb_views() WHERE view_name = 'leftover'"),
+            1,
+            "{step}"
+        );
+        assert_eq!(
+            first("SELECT count(*) FROM duckdb_indexes() WHERE index_name = 'my_index'"),
+            1,
+            "{step}"
+        );
+    };
+
+    encryption.encrypt("a password", &backups).unwrap();
+    let key = encryption.derive_key_for_connection("a password").unwrap();
+    check(Some(&key), "encrypted");
+    encryption.decrypt("a password", &backups).unwrap();
+    check(None, "decrypted");
+
+    let repo = DuckDbRepository::new(&db_path, None).unwrap();
+    let next = repo.execute_sql("SELECT nextval('my_numbers')").unwrap();
+    assert_eq!(next.rows[0][0], 2, "the sequence carries on counting");
+
+    let left_behind: Vec<_> = std::fs::read_dir(temp_dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.contains(".new"))
+        .collect();
+    assert!(left_behind.is_empty(), "{left_behind:?}");
+}
+
+/// DuckDB can't copy a table with rows that point to other rows in it.
+#[test]
+fn a_database_that_cant_be_copied_is_left_alone() {
+    let (temp_dir, encryption, backups) = setup_test_env();
+    let db_path = temp_dir.path().join("treeline.duckdb");
+    let repo = DuckDbRepository::new(&db_path, None).unwrap();
+    for sql in [
+        "CREATE TABLE tree (id INTEGER PRIMARY KEY, parent INTEGER REFERENCES tree (id))",
+        "INSERT INTO tree VALUES (1, NULL)",
+        "INSERT INTO tree VALUES (2, 1)",
+        "CHECKPOINT",
+    ] {
+        repo.execute_sql(sql).unwrap();
+    }
+    drop(repo);
+    let before = std::fs::read(&db_path).unwrap();
+
+    assert!(encryption.encrypt("a password", &backups).is_err());
+
+    assert!(!encryption.is_encrypted().unwrap());
+    assert!(
+        before == std::fs::read(&db_path).unwrap(),
+        "the file changed"
+    );
+    assert!(!db_path.with_extension("duckdb.new").exists());
+    verify_data_intact(&db_path, None);
+}
+
 /// On Windows, DuckDB keeps a file open after failing to open it, so a mistyped
 /// password used to leave the database unusable until Treeline restarted.
 #[test]
