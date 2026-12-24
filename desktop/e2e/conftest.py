@@ -3,6 +3,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -33,11 +34,28 @@ PLUGIN_DIRS = {
     "net-worth": PLUGINS_PARENT_DIR / "plugin-net-worth",
 }
 
+IS_WINDOWS = sys.platform == "win32"
+
 # Find the tl CLI binary
 TL_BINARY = os.environ.get(
     "TL_BINARY",
-    str(DESKTOP_DIR.parent / "target" / "debug" / "tl"),
+    str(DESKTOP_DIR.parent / "target" / "debug" / ("tl.exe" if IS_WINDOWS else "tl")),
 )
+
+# On Windows these are npm.cmd / npx.cmd, which subprocess won't find by bare name.
+NPM = shutil.which("npm") or "npm"
+NPX = shutil.which("npx") or "npx"
+
+
+def stop_app(pid: int, force=False):
+    """Stop the app and everything it started (`tauri dev` spawns children)."""
+    if IS_WINDOWS:
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+        return
+    try:
+        os.killpg(os.getpgid(pid), signal.SIGKILL if force else signal.SIGTERM)
+    except ProcessLookupError:
+        pass  # Already gone
 
 
 def load_named_seed(name: str) -> dict:
@@ -145,12 +163,12 @@ def seed_from_config(treeline_dir: str, seed: dict):
         if not (plugin_dir / "node_modules").exists():
             print(f"  Installing deps for {plugin_name}...")
             subprocess.run(
-                ["npm", "install"], cwd=plugin_dir, check=True, capture_output=True
+                [NPM, "install"], cwd=plugin_dir, check=True, capture_output=True
             )
 
         print(f"  Building {plugin_name}...")
         subprocess.run(
-            ["npm", "run", "build"], cwd=plugin_dir, check=True, capture_output=True
+            [NPM, "run", "build"], cwd=plugin_dir, check=True, capture_output=True
         )
         run_tl(treeline_dir, "plugin", "install", str(plugin_dir))
         print(f"  Installed {plugin_name} from {plugin_dir.name}")
@@ -212,7 +230,7 @@ def app_process(treeline_dir):
         proc = subprocess.Popen([binary], env=env, start_new_session=True)
     else:
         proc = subprocess.Popen(
-            ["npx", "tauri", "dev", "--features", "e2e-testing"],
+            [NPX, "tauri", "dev", "--features", "e2e-testing"],
             cwd=DESKTOP_DIR,
             env=env,
             start_new_session=True,
@@ -222,12 +240,11 @@ def app_process(treeline_dir):
     yield proc
     # Give the app a moment to finish gracefully
     time.sleep(5)
-    # Kill the entire process group (tauri dev spawns child processes)
-    os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+    stop_app(proc.pid)
     try:
         proc.wait(timeout=10)
     except subprocess.TimeoutExpired:
-        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        stop_app(proc.pid, force=True)
 
 
 @pytest.fixture(scope="session")
