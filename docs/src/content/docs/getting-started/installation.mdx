@@ -1,15 +1,15 @@
 ---
 title: Installation
-description: Download and install the Treeline desktop app, CLI, and Claude Desktop extension.
+description: Install the Treeline app, the command line tool, or the Claude Desktop extension.
 ---
 
-Treeline runs entirely on your machine. There are no accounts to create and no data leaves your computer by default. (Linking multiple devices or a networked AI agent is opt-in — see [Remote Access](/remote-access/).)
+Treeline runs on your computer, and there's no account to create. Your data stays there unless you connect a cloud AI or set up a [hub](/remote-access/).
 
 There are three ways to use Treeline. They all share the same local database, so you can use one or all three:
 
 - **Desktop App** — a visual interface for managing your finances
-- **CLI** — terminal commands, SQL queries, and the engine behind all AI agent integrations
-- **Claude Desktop** — ask Claude about your finances in natural language
+- **CLI** — terminal commands, SQL queries, and what most AI apps use to connect
+- **Claude Desktop extension** — ask Claude about your finances, no terminal needed
 
 Not sure? Start with the desktop app — you can add the others anytime.
 
@@ -33,7 +33,7 @@ On first launch, Treeline creates a data directory at `~/.treeline/` for your da
 
 ## CLI
 
-The `tl` command-line tool lets you manage accounts, import data, query transactions, and automate workflows from your terminal. It's also how AI agents like Claude Code, Gemini CLI, and OpenClaw connect to Treeline.
+The `tl` command-line tool lets you manage accounts, import data, query transactions, and automate workflows from your terminal. It's also how AI apps like Claude Code, Codex, and Cursor connect to Treeline.
 
 ### macOS and Linux
 
@@ -61,34 +61,12 @@ tl --version
 
 ## Claude Desktop
 
-Give [Claude Desktop](https://claude.ai/download) direct access to your Treeline database. Great for querying and analysis — ask about spending, check budgets, tag transactions in natural language. You'll still need the desktop app or CLI to connect your bank and import transactions.
+Download the `.mcpb` extension from [treeline.money/download](https://treeline.money/download#claude-extension) and open it. Claude Desktop installs it, and it includes its own copy of the CLI. You'll still need the desktop app or CLI to connect your bank and import transactions.
 
-There are two setup options:
-
-### Option 1: Extension (no terminal needed)
-
-Download the `.mcpb` extension from [treeline.money/download](https://treeline.money/download) and open it. Claude Desktop installs it automatically. The extension bundles its own copy of the CLI.
-
-### Option 2: Use the CLI
-
-If you already installed the CLI above, open **Settings > Developer > Edit Config** in Claude Desktop and add:
-
-```json
-{
-  "mcpServers": {
-    "treeline": {
-      "command": "tl",
-      "args": ["mcp"]
-    }
-  }
-}
-```
-
-Restart Claude Desktop. This way `tl update` keeps Claude Desktop's connection current automatically — no re-download needed.
-
-See the [MCP Server](/ai-agents/mcp-server/) docs for the full list of available tools.
+Using ChatGPT, Gemini, Muse, Claude Code, or something else? See [Connect Your AI](/ai-agents/).
 
 ## What's Next
 
 - [Quick Start](/getting-started/quick-start) — Take a tour of Treeline's features
 - [Importing Data](/getting-started/importing-data) — Bring in your financial data
+- [Connect Your AI](/ai-agents/) — Set up Claude, ChatGPT, and others

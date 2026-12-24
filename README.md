@@ -6,7 +6,7 @@ Your financial data stays on your computer in a DuckDB database. No cloud accoun
 
 [Download](https://treeline.money/download) · [Documentation](https://docs.treeline.money) · [Discord](https://discord.gg/EcNvBnSft5)
 
-> **Beta**: Treeline is in active development. Back up your data and expect breaking changes.
+> Treeline is free, open source, and a side project, worked on in spare time. Keep a backup of your data.
 
 ## Quick Start
 
@@ -43,7 +43,9 @@ See the [Getting Started guide](https://docs.treeline.money/getting-started/inst
 
 ## AI / MCP Extension
 
-Treeline ships as a [Desktop Extension](https://docs.treeline.money/ai-agents/mcp-server/) for Claude Desktop. Install the `.mcpb` file from the [latest release](https://github.com/treeline-money/treeline/releases/latest), or use the CLI directly as an MCP server.
+Treeline works with Claude, ChatGPT, Gemini, Muse, Claude Code, Codex, Cursor, and others. See [Connect Your AI](https://docs.treeline.money/ai-agents/) for setup.
+
+For Claude Desktop, install the `.mcpb` extension from the [latest release](https://github.com/treeline-money/treeline/releases/latest).
 
 ### Usage Examples
 

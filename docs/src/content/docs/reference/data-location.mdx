@@ -17,6 +17,7 @@ All Treeline data lives in `~/.treeline/`:
 ├── imports/              # Watch folder for CSV imports
 ├── backups/              # Database backups
 ├── plugins/              # Installed plugins
+├── themes/               # App themes
 └── encryption.json       # Encryption metadata (when enabled)
 ```
 
@@ -78,16 +79,13 @@ Each installed plugin lives in its own subdirectory:
 plugins/
 ├── budget/
 │   ├── manifest.json
-│   └── dist/
-│       └── index.js
+│   └── index.js
 ├── goals/
 │   ├── manifest.json
-│   └── dist/
-│       └── index.js
+│   └── index.js
 └── subscriptions/
     ├── manifest.json
-    └── dist/
-        └── index.js
+    └── index.js
 ```
 
 Install plugins with `tl plugin install` or via Settings > Plugins in the desktop app.
@@ -99,6 +97,8 @@ Install plugins with `tl plugin install` or via Settings > Plugins in the deskto
 App settings, plugin configurations, and import profiles are stored in `settings.json`. This file is automatically created when you first configure the app.
 
 **Encryption:** When database encryption is enabled, encryption metadata is stored in `~/.treeline/encryption.json`. The main database file is encrypted at rest. Use `tl encrypt` and `tl decrypt` to manage encryption.
+
+The key isn't stored in this directory. It's saved in your operating system's keychain, with a separate entry for each encrypted database. `tl encrypt lock` removes it, and `tl encrypt unlock` saves it again.
 
 ## Hub Files
 
@@ -142,8 +142,8 @@ Shows account count, transaction count, and date range of your data.
 You can query your Treeline data from notebooks, Python scripts, or any DuckDB-compatible tool.
 
 ```python
-import duckdb
-conn = duckdb.connect('~/.treeline/treeline.duckdb', read_only=True)
+import os, duckdb
+conn = duckdb.connect(os.path.expanduser('~/.treeline/treeline.duckdb'), read_only=True)
 df = conn.execute("SELECT * FROM transactions LIMIT 10").df()
 ```
 

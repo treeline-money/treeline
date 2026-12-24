@@ -31,7 +31,9 @@ Lunch Flow provides bank sync for accounts in the US, Canada, Brazil, EU, UK, an
 
 Encrypt your database to protect financial data at rest. Uses AES-256-GCM encryption with Argon2id key derivation.
 
-After enabling encryption, you'll need to enter your password each time you open Treeline.
+Turn it on in **Settings > Storage**. Your key is saved in your operating system's keychain, so the app, CLI, and AI apps on this computer can open the database without asking each time. Use **Lock** to clear the saved key, and Treeline will ask for your password again.
+
+If you use more than one encrypted database, each one's key is saved separately.
 
 **If you forget your password, your data cannot be recovered.** Keep a backup.
 
@@ -47,6 +49,8 @@ Backups are saved to `~/.treeline/backups/`. You can create, restore, or delete 
 
 ## Hub
 
+This section is hidden until you turn on **Hub** under **Settings > Advanced > Experimental features**.
+
 Link this device to a Treeline hub so your database flows between your devices automatically. Enter your hub's URL, authorize the device in the browser, and the app pushes and pulls in the background. The Hub section shows connection status, last push/pull times, and a button to unlink (your local data is kept).
 
 If both sides change the same data between syncs, the app raises a warning and the status bar shows a conflict indicator — click either to review the differing values side by side and pick which side wins. Only the genuinely conflicting values take the chosen side; everything else is kept from both. See [Conflicts](/remote-access/connect/#conflicts).
@@ -55,4 +59,4 @@ Running a hub is opt-in — by default Treeline stays fully local. See [Remote A
 
 ## Plugins
 
-Toggle built-in views on/off or browse the plugin registry for additional features like budgets, savings goals, and cash flow forecasting.
+Toggle built-in views on/off or browse the plugin registry for additional features like budgets, net worth, savings goals, and cash flow forecasting.

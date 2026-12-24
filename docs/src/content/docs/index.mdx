@@ -1,34 +1,22 @@
 ---
 title: Welcome to Treeline
-description: Personal finance should be personal.
+description: Personal finance you can build on.
 ---
 
-**Treeline is a personal finance app that runs entirely on your computer.** Your data lives in a single DuckDB file--a standard format you can query, back up, or move however you like. No cloud accounts, no subscriptions.
+Treeline is a personal finance app that keeps your accounts, transactions, and investments in one file on your computer. You can look at it in the app, ask your AI about it, or build something on it.
 
-We built Treeline for people who want to tinker--who want to ask questions of their data that no product manager anticipated. It is a foundation you can build on as your needs evolve.
+It's free and open source, and there's no account to create. It's also a side project, worked on in spare time, so [keep a backup](/reference/data-location/#backups) and [say something](https://discord.gg/EcNvBnSft5) if it breaks.
 
-:::caution[Beta Software]
-Treeline is in active development. Expect rough edges and breaking changes. 
-:::
+## Get started
 
-## Get Started
+- **[Installation](/getting-started/installation/):** download the app for Mac, Windows, or Linux
+- **[Quick Start](/getting-started/quick-start/):** look around with sample data
+- **[Importing Data](/getting-started/importing-data/):** sync your banks or import a CSV
+- **[Connect Your AI](/ai-agents/):** set up Claude, ChatGPT, Gemini, Muse, Claude Code, and others
 
-<div class="sl-link-card-grid">
+## Go further
 
-- **[Installation](/getting-started/installation/)** - Download Treeline for your platform
-- **[Quick Start](/getting-started/quick-start/)** - Import your first transactions
-- **[AI & Agents](/ai-agents/)** - Connect Claude, OpenClaw, and other AI agents
-- **[CLI Overview](/cli/)** - Power-user workflows from the terminal
-- **[Plugins](/plugins/)** - Extend Treeline with community plugins
-
-</div>
-
-## Core Concepts
-
-**Plugin-based.** Everything beyond the core transaction database is a plugin. Budget tracking, savings goals, subscription management--install what you need, ignore what you do not.
-
-**Agent-native.** Connect AI agents via MCP or CLI. Your local DuckDB database gives agents full SQL access with zero latency and no rate limits.
-
-**Query anything.** Treeline includes a built-in SQL query interface. Ask any question you can express in SQL — or let your AI agent write the queries for you.
-
-**Open source.** The desktop app, core library, CLI, and plugin SDK are all open source. Read the code, contribute, or fork it entirely.
+- **[Plugins](/plugins/):** add a budget, savings goals, or net worth tracking, or [make your own](/plugins/creating-plugins/)
+- **[CLI](/cli/):** use Treeline from the terminal and in scripts
+- **[Query](/desktop-app/query/):** write SQL against your data, with the [database schema](/reference/database-schema/) as a guide
+- **[Hubs](/remote-access/):** use Treeline on more than one computer, or reach it from your phone

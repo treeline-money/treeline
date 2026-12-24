@@ -8,8 +8,10 @@ export default defineConfig({
 	// AI assistants' answers and bookmarks, so keep them resolving.
 	redirects: {
 		'/integrations/mcp': '/ai-agents/mcp-server/',
-		'/integrations/openclaw': '/ai-agents/openclaw/',
+		'/integrations/openclaw': '/ai-agents/#openclaw',
+		'/ai-agents/openclaw': '/ai-agents/#openclaw',
 		'/ai-agents/user-skills': '/ai-agents/query-cookbook/',
+		'/ai-agents/claude-code': '/ai-agents/#claude-code',
 	},
 	integrations: [
 		starlight({
@@ -36,15 +38,13 @@ export default defineConfig({
 					],
 				},
 				{
-					label: 'AI & Agents',
+					label: 'AI',
 					items: [
-						{ label: 'Overview', slug: 'ai-agents' },
-						{ label: 'MCP Server', slug: 'ai-agents/mcp-server' },
-						{ label: 'Query Cookbook', slug: 'ai-agents/query-cookbook' },
-						{ label: 'OpenClaw', slug: 'ai-agents/openclaw' },
-						{ label: 'Claude Code', slug: 'ai-agents/claude-code' },
-						{ label: 'CLI for Agents', slug: 'ai-agents/cli-for-agents' },
+						{ label: 'Connect Your AI', slug: 'ai-agents' },
 						{ label: 'Example Workflows', slug: 'ai-agents/example-workflows' },
+						{ label: 'Query Cookbook', slug: 'ai-agents/query-cookbook' },
+						{ label: 'Tools and MCP Server', slug: 'ai-agents/mcp-server' },
+						{ label: 'CLI for Agents', slug: 'ai-agents/cli-for-agents' },
 					],
 				},
 				{
@@ -76,7 +76,6 @@ export default defineConfig({
 				},
 				{
 					label: 'Remote Access',
-					badge: { text: 'Experimental', variant: 'caution' },
 					items: [
 						{ label: "What's a Hub?", slug: 'remote-access' },
 						{ label: 'Run a Hub on Your Machine', slug: 'remote-access/on-your-machine' },

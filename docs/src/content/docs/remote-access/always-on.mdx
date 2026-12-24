@@ -9,7 +9,7 @@ For a Hub that's reachable even when your laptop is off, run it as a container o
 
 Whatever you run it on — a provider, a VPS, or your homelab — a Hub needs five things:
 
-1. **Run the image** `ghcr.io/treeline-money/treeline-hub` — track `:latest`, or pin a version like `:26.8.1203` for a reproducible deploy.
+1. **Run the image** `ghcr.io/treeline-money/treeline-hub` — track `:latest`, or pin a version like `:26.12.2301` for a reproducible deploy.
 2. **Expose port `4242`** (the port the Hub listens on).
 3. **Mount a persistent volume at `/root/.treeline`** — this holds your DuckDB database, the master token, and OAuth state.
 4. **Set `TL_HUB_TOKEN`** to a value you choose, so the master token is stable across redeploys. (Without it, one is generated into the volume and printed in the logs once, on first boot only.)

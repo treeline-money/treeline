@@ -3,11 +3,11 @@ title: CLI for Agents
 description: How AI agents use the Treeline CLI for structured financial queries and automation.
 ---
 
-The `tl` CLI is designed for programmatic use. Every command supports `--json` for structured output, making it easy for agents to parse results and chain operations.
+Any agent that can run shell commands can use Treeline through `tl`. Most commands support `--json` for structured output.
 
 ## Structured Output
 
-Add `--json` to any command for machine-readable output:
+Add `--json` for machine-readable output:
 
 ```bash
 tl status --json
@@ -20,13 +20,19 @@ tl status --json
   "total_snapshots": 920,
   "total_integrations": 1,
   "integration_names": ["simplefin"],
-  "accounts": [
-    { "id": "a1b2c3d4-...", "name": "Checking (1234)", "institution_name": "First National Bank" },
-    { "id": "e5f6a7b8-...", "name": "Rewards Card (5678)", "institution_name": "Example Credit Union" }
+  "integrations": [
+    { "name": "simplefin", "last_synced_at": "2026-03-10T14:02:11" }
   ],
+  "accounts": [
+    { "id": "a1b2c3d4-...", "name": "Checking (1234)", "institution_name": "First National Bank", "is_manual": false, "balance_as_of": "2026-03-10" },
+    { "id": "e5f6a7b8-...", "name": "Rewards Card (5678)", "institution_name": "Example Credit Union", "is_manual": false, "balance_as_of": "2026-03-10" }
+  ],
+  "stale_manual_balances": [],
   "date_range": { "earliest": "2025-06-20", "latest": "2026-03-10" }
 }
 ```
+
+`last_synced_at` is the last time that connection finished a sync with no errors or warnings. `balance_as_of` is the date of each account's latest balance.
 
 Query results use a columns + rows format:
 
@@ -55,6 +61,7 @@ tl query "SELECT posted_date, amount, description FROM transactions LIMIT 2" --j
 | `tl schema --json` | Database schema (tables, views, columns, types) |
 | `tl query "SQL" --json` | Read-only SQL query (database opened read-only) |
 | `tl doctor --json` | Database health checks |
+| `tl holdings --json` | Which investment accounts collect holdings |
 
 ### Write Operations
 
@@ -64,6 +71,8 @@ tl query "SELECT posted_date, amount, description FROM transactions LIMIT 2" --j
 | `tl sync --json` | Sync from connected bank integrations |
 | `tl tag <tag> --ids "id1,id2"` | Apply tags to transactions |
 | `tl import file.csv --account "Name"` | Import transactions from CSV |
+| `tl holdings enable "Name"` | Collect holdings for an investment account |
+| `tl holdings classify <security>` | Record what a security holds, by asset class |
 
 ### Schema Introspection
 
@@ -112,3 +121,5 @@ Catalog Error: Table with name nonexistent_table does not exist!
 ```
 
 Agents should check the exit code (non-zero on failure) and parse stderr for error details.
+
+`tl sync` is a special case: if one bank connection fails, the others still sync, and the command exits non-zero. With `--json`, the results show which connection failed, and its `issues` say what to do about it.

@@ -12,7 +12,7 @@ Treeline uses a two-layer schema design:
 - **System tables** (`sys_*`) - The raw data with all technical details
 - **User views** - Simplified views that join related data for convenience
 
-When querying, prefer the views (`transactions`, `accounts`, `balance_snapshots`) unless you need low-level access.
+When querying, prefer the views (`transactions`, `accounts`, `balance_snapshots`, `holdings`) unless you need low-level access.
 
 ## Views
 
@@ -90,6 +90,34 @@ Historical balance records captured during each sync.
 - `sync` - Captured during bank sync
 - `manual` - Manually recorded
 - `backfill` - Generated to fill gaps
+
+### holdings
+
+The latest positions in each investment account that [collects holdings](/integrations/bank-sync/#investment-holdings), one row per position. These break down an account's balance, so don't add them to net worth.
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `account_id` | VARCHAR | Foreign key to accounts |
+| `account_name` | VARCHAR | Joined from accounts table |
+| `as_of` | DATE | The day the positions were fetched |
+| `security_key` | VARCHAR | Stable identifier for comparing a position over time |
+| `name` | VARCHAR | Security name |
+| `ticker` | VARCHAR | Ticker symbol, if there is one |
+| `cusip` | VARCHAR | CUSIP, if known |
+| `isin` | VARCHAR | ISIN, if known |
+| `figi` | VARCHAR | FIGI, if known |
+| `quantity` | DECIMAL(24,8) | Number of shares or units |
+| `price` | DECIMAL(24,8) | Price per unit |
+| `value` | DECIMAL(18,2) | Total value of the position |
+| `cost_basis` | DECIMAL(18,2) | Total cost of the position (NULL if unknown) |
+| `gain` | DECIMAL(18,2) | `value` minus `cost_basis` (NULL if the basis is unknown) |
+| `weight` | DOUBLE | Share of the account, from 0 to 1 |
+| `currency` | VARCHAR | Currency code |
+| `source` | VARCHAR | Where the positions came from |
+
+### holdings_history
+
+The same columns as `holdings`, for every saved snapshot instead of only the latest.
 
 ## System Tables
 
@@ -205,6 +233,46 @@ Configuration for connected bank integrations (SimpleFIN, Lunch Flow).
 | `integration_settings` | JSON | Integration configuration (tokens, API keys, account mappings) |
 | `created_at` | TIMESTAMP | When the integration was added |
 | `updated_at` | TIMESTAMP | Last modification time |
+| `last_synced_at` | TIMESTAMP | Last time this integration finished a sync with no errors or warnings (UTC) |
+
+### sys_holding_snapshots
+
+One row per investment account per day it synced, with the positions stored as a list. Use the `holdings` and `holdings_history` views to read positions.
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `account_id` | VARCHAR | Foreign key to sys_accounts |
+| `as_of` | DATE | Day of the sync (UTC) |
+| `total_value` | DECIMAL(18,2) | Total value reported by the provider |
+| `position_count` | INTEGER | Number of positions (0 means the account holds nothing) |
+| `currency` | VARCHAR | Currency code |
+| `source` | VARCHAR | Where the positions came from |
+| `positions` | STRUCT[] | The positions themselves |
+| `created_at` | TIMESTAMP | When the record was created |
+
+### sys_allocation_snapshots
+
+What each security holds, by asset class. One row per security per breakdown date.
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `security_key` | VARCHAR | Matches `security_key` in `holdings` |
+| `as_of` | DATE | The date the breakdown describes |
+| `name` | VARCHAR | Security name |
+| `breakdown` | STRUCT[] | List of `asset_class`, `region`, and `weight`, with weights adding up to 1 |
+| `source` | VARCHAR | Where the numbers came from |
+| `created_at` | TIMESTAMP | When the record was created |
+
+### sys_write_receipts
+
+Remembers changes made with an `idempotency_key`, so a retried write doesn't [run twice](/ai-agents/mcp-server/#retrying-writes).
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `idempotency_key` | VARCHAR | The key sent with the write |
+| `sql_hash` | VARCHAR | Hash of the SQL that ran |
+| `result` | VARCHAR | The result to return on a retry |
+| `created_at` | TIMESTAMP | When the write ran |
 
 ### sys_transactions_rules
 
