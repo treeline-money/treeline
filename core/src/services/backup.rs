@@ -14,7 +14,7 @@ use serde::Serialize;
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
-use crate::adapters::duckdb::DuckDbRepository;
+use crate::adapters::duckdb::{lock_database, DuckDbRepository};
 use crate::domain::BackupMetadata;
 
 /// Config files to include in backup (relative to treeline dir)
@@ -70,19 +70,28 @@ impl BackupService {
     /// to flush any pending WAL data to the main database file, ensuring
     /// backup consistency.
     pub fn create(&self, max_backups: Option<usize>) -> Result<BackupMetadata> {
+        self.checkpoint()?;
+        self.archive(max_backups)
+    }
+
+    /// Flush the WAL to the main database file, so that a backup contains all
+    /// committed data. Skipped without a repository. Takes the database lock.
+    pub(crate) fn checkpoint(&self) -> Result<()> {
+        match &self.repository {
+            Some(repo) => repo.checkpoint(),
+            None => Ok(()),
+        }
+    }
+
+    /// Write the backup itself, without touching the database lock, so callers
+    /// that already hold it can use this.
+    pub(crate) fn archive(&self, max_backups: Option<usize>) -> Result<BackupMetadata> {
         let backups_dir = self.backups_dir();
         fs::create_dir_all(&backups_dir)?;
 
         let db_path = self.treeline_dir.join(&self.db_filename);
         if !db_path.exists() {
             anyhow::bail!("Database file not found");
-        }
-
-        // Force checkpoint to flush WAL to main database file before backup.
-        // This ensures the backup contains all committed data.
-        // If no repository is available (e.g., during encryption), skip checkpointing.
-        if let Some(ref repo) = self.repository {
-            repo.checkpoint()?;
         }
 
         let now = Utc::now();
@@ -207,6 +216,9 @@ impl BackupService {
         }
 
         let db_path = self.treeline_dir.join(&self.db_filename);
+
+        // Nothing else may use the database while its file is replaced.
+        let _lock = lock_database(&db_path)?;
 
         // Create a backup of current state first
         if db_path.exists() {

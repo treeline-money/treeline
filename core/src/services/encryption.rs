@@ -10,7 +10,7 @@ use base64::Engine;
 use duckdb::Connection;
 use serde::Serialize;
 
-use crate::adapters::duckdb::ensure_encryption_support;
+use crate::adapters::duckdb::{ensure_encryption_support, lock_database};
 use crate::domain::{EncryptionMetadata, EncryptionStatus};
 
 /// Default Argon2 parameters matching Python CLI
@@ -166,6 +166,11 @@ impl EncryptionService {
         password: &str,
         backup_service: &super::BackupService,
     ) -> Result<EncryptResult> {
+        // Held until the new file is in place. Without it, anything saved between
+        // the export and the swap would be lost.
+        backup_service.checkpoint()?;
+        let _lock = lock_database(&self.db_path)?;
+
         if self.is_encrypted()? {
             anyhow::bail!("Database is already encrypted");
         }
@@ -176,7 +181,7 @@ impl EncryptionService {
         }
 
         // Create backup first
-        let backup = backup_service.create(None)?;
+        let backup = backup_service.archive(None)?;
 
         // Generate salt (16 bytes like Python)
         use rand::Rng;
@@ -275,6 +280,11 @@ impl EncryptionService {
         password: &str,
         backup_service: &super::BackupService,
     ) -> Result<EncryptResult> {
+        // Held until the new file is in place. Without it, anything saved between
+        // the export and the swap would be lost.
+        backup_service.checkpoint()?;
+        let _lock = lock_database(&self.db_path)?;
+
         if !self.is_encrypted()? {
             anyhow::bail!("Database is not encrypted");
         }
@@ -320,7 +330,7 @@ impl EncryptionService {
         }
 
         // Create backup first
-        let backup = backup_service.create(None)?;
+        let backup = backup_service.archive(None)?;
 
         // Create temp directory for export
         let export_dir =

@@ -54,6 +54,30 @@ fn base_config() -> Result<duckdb::Config> {
     Ok(config)
 }
 
+/// Take a database's filesystem lock, waiting for whoever holds it. Released
+/// when the returned file is dropped.
+///
+/// Everything that reads or writes the database, or replaces its file, holds
+/// this lock, so the app, CLI and hub never collide. It isn't reentrant: taking
+/// it twice, even in one process, waits forever.
+pub(crate) fn lock_database(db_path: &Path) -> Result<File> {
+    let lock_path = db_path.with_extension("duckdb.lock");
+
+    let lock_file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|e| anyhow!("Failed to open lock file {}: {}", lock_path.display(), e))?;
+
+    lock_file
+        .lock_exclusive()
+        .map_err(|e| anyhow!("Failed to acquire database lock: {}", e))?;
+
+    Ok(lock_file)
+}
+
 /// Ensure the DuckDB connection has full encryption support (not just read-only).
 ///
 /// DuckDB 1.4.2+ disabled mbedtls for write encryption (CVE-2025-64429) and requires
@@ -195,27 +219,9 @@ impl DuckDbRepository {
         self.encryption_key.as_deref()
     }
 
-    /// Acquire the filesystem lock for database access.
-    ///
-    /// This prevents concurrent access from multiple processes (app, CLI, etc.).
-    /// Uses a blocking lock - if another process holds the lock, this will wait
-    /// until it's released.
+    /// Acquire the filesystem lock for database access. See [`lock_database`].
     fn acquire_lock(&self) -> Result<File> {
-        let lock_path = self.db_path.with_extension("duckdb.lock");
-
-        let lock_file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&lock_path)
-            .map_err(|e| anyhow!("Failed to open lock file {}: {}", lock_path.display(), e))?;
-
-        lock_file
-            .lock_exclusive()
-            .map_err(|e| anyhow!("Failed to acquire database lock: {}", e))?;
-
-        Ok(lock_file)
+        lock_database(&self.db_path)
     }
 
     /// Execute a read-only operation with the database connection.

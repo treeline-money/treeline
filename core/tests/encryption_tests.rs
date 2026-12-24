@@ -353,3 +353,82 @@ fn test_encrypt_creates_backup() {
     let backups_dir = _temp_dir.path().join("backups");
     assert!(backups_dir.exists(), "Backups directory should exist");
 }
+
+// ============================================================================
+// Other parts of Treeline using the database meanwhile
+// ============================================================================
+
+/// Save transactions as fast as possible while `during` runs, the way a sync
+/// or an AI app might. Returns how many were reported as saved.
+fn save_transactions_during(
+    db_path: &std::path::Path,
+    encryption_key: Option<String>,
+    during: impl FnOnce(),
+) -> i64 {
+    use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+    let (stop, saved) = (AtomicBool::new(false), AtomicI64::new(0));
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let repo = DuckDbRepository::new(db_path, encryption_key.as_deref()).unwrap();
+            while !stop.load(Ordering::Relaxed) {
+                let insert = repo.execute_sql(
+                    "INSERT INTO sys_transactions (transaction_id, account_id, amount, description, \
+                     transaction_date, posted_date, created_at, updated_at) \
+                     VALUES (uuid(), '00000000-0000-0000-0000-000000000001', 1, 'saved meanwhile', \
+                     '2024-06-16', '2024-06-16', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+                );
+                match insert {
+                    Ok(_) => saved.fetch_add(1, Ordering::Relaxed),
+                    // Refused, because the database changed under it. Nothing was lost.
+                    Err(_) => break,
+                };
+            }
+        });
+        while saved.load(Ordering::Relaxed) < 3 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        during();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        stop.store(true, Ordering::Relaxed);
+    });
+    saved.load(Ordering::Relaxed)
+}
+
+fn count_saved_meanwhile(db_path: &std::path::Path, encryption_key: Option<&str>) -> i64 {
+    let repo = DuckDbRepository::new(db_path, encryption_key).unwrap();
+    let result = repo
+        .execute_query(
+            "SELECT count(*) FROM sys_transactions WHERE description = 'saved meanwhile'",
+        )
+        .unwrap();
+    result.rows[0][0].as_i64().unwrap()
+}
+
+#[test]
+fn nothing_saved_while_encrypting_is_lost() {
+    let (temp_dir, encryption, backups) = setup_test_env();
+    let db_path = temp_dir.path().join("treeline.duckdb");
+
+    let saved = save_transactions_during(&db_path, None, || {
+        encryption.encrypt("a password", &backups).unwrap();
+    });
+
+    let key = encryption.derive_key_for_connection("a password").unwrap();
+    assert_eq!(count_saved_meanwhile(&db_path, Some(&key)), saved);
+    verify_data_intact(&db_path, Some(&key));
+}
+
+#[test]
+fn nothing_saved_while_decrypting_is_lost() {
+    let (temp_dir, encryption, backups) = setup_test_env();
+    let db_path = temp_dir.path().join("treeline.duckdb");
+    encryption.encrypt("a password", &backups).unwrap();
+    let key = encryption.derive_key_for_connection("a password").unwrap();
+
+    let saved = save_transactions_during(&db_path, Some(key), || {
+        encryption.decrypt("a password", &backups).unwrap();
+    });
+
+    assert_eq!(count_saved_meanwhile(&db_path, None), saved);
+    verify_data_intact(&db_path, None);
+}
