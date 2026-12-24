@@ -1,6 +1,6 @@
 ---
 title: Connect Your AI
-description: Set up Claude, ChatGPT, Gemini, Muse, Claude Code, Codex, Cursor, and other AI apps to work with your Treeline data.
+description: Set up Claude, ChatGPT, Gemini, Muse, Grok Bot, Hermes, Claude Code, Codex, Cursor, and other AI apps to work with your Treeline data.
 ---
 
 Treeline doesn't come with a chatbot. You connect the AI you already use, and it can answer questions about your finances, tag transactions, and sync your accounts.
@@ -60,13 +60,25 @@ In Cursor's settings, add an MCP server named `treeline` with the command `tl mc
 
 Open the Command Palette and run **MCP: Add Server**. Choose **Command (stdio)** and enter `tl mcp`.
 
+### Hermes
+
+Run this on the computer Hermes runs on:
+
+```bash
+hermes mcp add treeline --command tl --args mcp
+```
+
+If Hermes runs somewhere else, connect it to a [hub](#on-your-phone-or-the-web) instead:
+
+```bash
+hermes mcp add treeline --url https://your-hub-name.fly.dev/mcp --auth oauth
+```
+
 ### OpenClaw
 
 ```bash
 openclaw skills install @zack-schrag/treeline-money
 ```
-
-See [OpenClaw](/ai-agents/openclaw/) for trying it with sample data and what gets shared.
 
 ### Something else
 
@@ -112,6 +124,14 @@ Ask it:
 
 > Connect to my Treeline hub at https://your-hub-name.fly.dev/mcp
 
+### Grok Bot
+
+1. In the desktop app, open **Connect apps** and choose **Add a custom connector**.
+2. Name it Treeline and pick **Remote HTTPS**.
+3. Paste your hub's address as the server URL and choose **Add plugin**.
+
+Grok Bot is [included on Premium, Super, and Ultra plans](https://docs.grok.com/x-subscription/grok-bot).
+
 ### Something else
 
 Look for a setting called custom connectors, custom apps, or MCP servers, and paste your hub's address. If there isn't one, try asking the way you would with Muse.
@@ -132,5 +152,7 @@ If an answer looks off, point your AI at the [Query Cookbook](/ai-agents/query-c
 ## What your AI can see and do
 
 Your AI sees whatever it looks up to answer you, not the whole file. With a cloud service like Claude or ChatGPT, those results go to the company that runs it. With a model running on your own computer, nothing leaves.
+
+If you talk to an agent through WhatsApp, Telegram, or another chat app, your questions and its answers pass through that app too.
 
 It can also make changes, like adding tags. Reading and changing data are separate tools, so most apps ask you before each change. See [Tools and MCP Server](/ai-agents/mcp-server/) for the full list.

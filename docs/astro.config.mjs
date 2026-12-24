@@ -8,7 +8,8 @@ export default defineConfig({
 	// AI assistants' answers and bookmarks, so keep them resolving.
 	redirects: {
 		'/integrations/mcp': '/ai-agents/mcp-server/',
-		'/integrations/openclaw': '/ai-agents/openclaw/',
+		'/integrations/openclaw': '/ai-agents/#openclaw',
+		'/ai-agents/openclaw': '/ai-agents/#openclaw',
 		'/ai-agents/user-skills': '/ai-agents/query-cookbook/',
 		'/ai-agents/claude-code': '/ai-agents/#claude-code',
 	},
@@ -42,7 +43,6 @@ export default defineConfig({
 						{ label: 'Connect Your AI', slug: 'ai-agents' },
 						{ label: 'Example Workflows', slug: 'ai-agents/example-workflows' },
 						{ label: 'Query Cookbook', slug: 'ai-agents/query-cookbook' },
-						{ label: 'OpenClaw', slug: 'ai-agents/openclaw' },
 						{ label: 'Tools and MCP Server', slug: 'ai-agents/mcp-server' },
 						{ label: 'CLI for Agents', slug: 'ai-agents/cli-for-agents' },
 					],
