@@ -354,6 +354,33 @@ fn test_encrypt_creates_backup() {
     assert!(backups_dir.exists(), "Backups directory should exist");
 }
 
+/// On Windows, DuckDB keeps a file open after failing to open it, so a mistyped
+/// password used to leave the database unusable until Treeline restarted.
+#[test]
+fn failed_attempts_to_open_the_database_do_no_harm() {
+    let (temp_dir, encryption, backups) = setup_test_env();
+    let db_path = temp_dir.path().join("treeline.duckdb");
+    encryption.encrypt("a password", &backups).unwrap();
+    let key = encryption.derive_key_for_connection("a password").unwrap();
+    let wrong = encryption.derive_key_for_connection("another").unwrap();
+
+    assert!(encryption.validate_key(&wrong).is_err());
+    assert!(DuckDbRepository::new(&db_path, Some(&wrong)).is_err());
+    assert!(DuckDbRepository::new(&db_path, None).is_err());
+    assert!(encryption.decrypt("another", &backups).is_err());
+
+    encryption.validate_key(&key).unwrap();
+    let repo = DuckDbRepository::new(&db_path, Some(&key)).unwrap();
+    repo.execute_sql("UPDATE sys_accounts SET name = 'Test Checking'")
+        .unwrap();
+    verify_data_intact(&db_path, Some(&key));
+
+    // Replacing the file needs it closed too.
+    encryption.decrypt("a password", &backups).unwrap();
+    assert!(DuckDbRepository::new(&db_path, Some(&key)).is_err());
+    verify_data_intact(&db_path, None);
+}
+
 // ============================================================================
 // Other parts of Treeline using the database meanwhile
 // ============================================================================

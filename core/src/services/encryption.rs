@@ -10,7 +10,7 @@ use base64::Engine;
 use duckdb::Connection;
 use serde::Serialize;
 
-use crate::adapters::duckdb::{ensure_encryption_support, lock_database};
+use crate::adapters::duckdb::{check_key, ensure_encryption_support, lock_database};
 use crate::domain::{EncryptionMetadata, EncryptionStatus};
 
 /// Default Argon2 parameters matching Python CLI
@@ -131,6 +131,14 @@ impl EncryptionService {
     pub fn validate_key(&self, key_hex: &str) -> Result<()> {
         if !self.is_encrypted()? {
             anyhow::bail!("Database is not encrypted");
+        }
+
+        // On Windows a database in use can't be opened, which would make a good
+        // key look wrong, and get it removed from the keychain.
+        let _lock = lock_database(&self.db_path)?;
+        if cfg!(windows) {
+            check_key(&self.db_path, Some(key_hex))
+                .map_err(|_| anyhow::anyhow!("Invalid encryption key"))?;
         }
 
         let config = duckdb::Config::default()
@@ -300,6 +308,11 @@ impl EncryptionService {
             .context("Invalid salt in encryption metadata")?;
         let key = self.derive_key(password, &salt, &metadata.argon2_params)?;
         let key_hex = hex::encode(&key);
+
+        if cfg!(windows) {
+            check_key(&self.db_path, Some(&key_hex))
+                .map_err(|_| anyhow::anyhow!("Invalid password"))?;
+        }
 
         // Verify password by attempting to read the encrypted database
         // IMPORTANT: Disable extension autoloading to avoid macOS code signing issues

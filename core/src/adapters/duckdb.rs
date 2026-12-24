@@ -109,6 +109,71 @@ pub fn ensure_encryption_support(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Check that a database can be opened with this key (or without one), without
+/// DuckDB ever touching the file unless it can.
+///
+/// Needed on Windows, where DuckDB keeps a file open after failing to open it:
+/// one mistyped password, and nothing in the process could use the database
+/// until a restart. Wrong keys are tried on a copy of the file's main header,
+/// which is all DuckDB needs to recognize them.
+///
+/// Anything unexpected passes, and is left for DuckDB to report.
+pub(crate) fn check_key(db_path: &Path, encryption_key: Option<&str>) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::collections::HashSet;
+    use std::io::Read;
+    use std::sync::Mutex;
+
+    const HEADER_SIZE: usize = 4096;
+    static KNOWN_GOOD: Mutex<Option<HashSet<[u8; 32]>>> = Mutex::new(None);
+
+    let mut header = [0u8; HEADER_SIZE];
+    let read = File::open(db_path).and_then(|mut file| file.read_exact(&mut header));
+    if read.is_err() || &header[8..12] != b"DUCK" {
+        return Ok(()); // Not created yet, or not a database
+    }
+    let encrypted = header[20] & 1 == 1;
+    let key = match (encrypted, encryption_key) {
+        (false, None) => return Ok(()),
+        (false, Some(_)) => anyhow::bail!("The database is not encrypted, but a key was given"),
+        (true, None) => anyhow::bail!("The database is encrypted, but no key was given"),
+        (true, Some(key)) => key,
+    };
+
+    // The main header never changes, so each key needs checking only once.
+    let id: [u8; 32] = Sha256::new()
+        .chain_update(header)
+        .chain_update(key)
+        .finalize()
+        .into();
+    let known_good =
+        |ids: &Option<HashSet<[u8; 32]>>| ids.as_ref().is_some_and(|s| s.contains(&id));
+    if known_good(&KNOWN_GOOD.lock().unwrap()) {
+        return Ok(());
+    }
+
+    let copy = tempfile::NamedTempFile::new()?.into_temp_path();
+    std::fs::write(&copy, header)?;
+    let conn = Connection::open_in_memory_with_flags(base_config()?)?;
+    ensure_encryption_support(&conn)?;
+    let attached = conn.execute_batch(&format!(
+        "ATTACH '{}' AS header_check (ENCRYPTION_KEY '{}', READ_ONLY)",
+        copy.display(),
+        key
+    ));
+    match attached {
+        Err(e) if e.to_string().contains("Wrong encryption key") => {
+            anyhow::bail!("Wrong encryption key")
+        }
+        // With the right key it fails too, for want of the rest of the file.
+        _ => {
+            let mut ids = KNOWN_GOOD.lock().unwrap();
+            ids.get_or_insert_with(HashSet::new).insert(id);
+            Ok(())
+        }
+    }
+}
+
 /// Parse SQL with the DuckDB dialect, catching malformed queries early.
 ///
 /// Returns `None` for a bare DuckDB-specific command sqlparser can't parse
@@ -301,6 +366,9 @@ impl DuckDbRepository {
         read_only: bool,
     ) -> Result<Connection> {
         CONNECTIONS_OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if cfg!(windows) {
+            check_key(db_path, encryption_key)?;
+        }
         // IMPORTANT: Disable extension autoloading to avoid macOS code signing issues
         // (cached extensions in ~/.duckdb/extensions may have different Team IDs)
         let conn = if let Some(key) = encryption_key {
@@ -2489,6 +2557,9 @@ impl DuckDbRepository {
 
         // Acquire lock for the entire compaction operation
         let _lock = self.acquire_lock()?;
+        if cfg!(windows) {
+            check_key(&self.db_path, self.encryption_key.as_deref())?;
+        }
 
         // Proper DuckDB compaction: COPY FROM DATABASE to a new file
         // Note: VACUUM does not reclaim space in DuckDB - only COPY FROM DATABASE does
@@ -3003,6 +3074,34 @@ fn parse_duckdb_array(s: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn check_key_accepts_only_what_can_open_the_database() {
+        use crate::services::{BackupService, EncryptionService};
+        const WRONG: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("treeline.duckdb");
+
+        assert!(check_key(&path, None).is_ok(), "not created yet");
+        std::fs::write(&path, "").unwrap();
+        assert!(check_key(&path, Some(WRONG)).is_ok(), "still empty");
+        std::fs::remove_file(&path).unwrap();
+
+        let repo = DuckDbRepository::new(&path, None).unwrap();
+        repo.ensure_schema().unwrap();
+        assert!(check_key(&path, None).is_ok());
+        assert!(check_key(&path, Some(WRONG)).is_err());
+
+        let encryption = EncryptionService::new(dir.path().into(), path.clone());
+        let backups = BackupService::new(dir.path().into(), "treeline.duckdb".into());
+        encryption.encrypt("a password", &backups).unwrap();
+        let key = encryption.derive_key_for_connection("a password").unwrap();
+        assert!(check_key(&path, None).is_err());
+        for _ in 0..2 {
+            assert!(check_key(&path, Some(WRONG)).is_err());
+            assert!(check_key(&path, Some(&key)).is_ok());
+        }
+    }
 
     // ==================== Read/write classification ====================
 

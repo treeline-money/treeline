@@ -1775,33 +1775,10 @@ fn unlock_database(
     let key_bytes = derive_key(&password, &salt, &metadata.argon2_params)?;
     let key_hex = hex::encode(&key_bytes);
 
-    // Validate key by trying to open database
-    // IMPORTANT: Disable extension autoloading to avoid macOS code signing issues
-    let db_path = get_db_path()?;
-    let config = duckdb::Config::default()
-        .enable_autoload_extension(false)
-        .map_err(|e| format!("Failed to configure database: {}", e))?;
-    let conn = Connection::open_in_memory_with_flags(config)
-        .map_err(|e| format!("Failed to open in-memory database: {}", e))?;
-
-    conn.execute(
-        &format!(
-            "ATTACH '{}' AS test_db (ENCRYPTION_KEY '{}', READ_ONLY)",
-            db_path.display(),
-            key_hex
-        ),
-        [],
-    )
-    .map_err(|_| "Invalid password")?;
-
-    // Verify we can actually read from the database
-    conn.execute("USE test_db", [])
+    let encryption_service = current_encryption_service()?;
+    encryption_service
+        .validate_key(&key_hex)
         .map_err(|_| "Invalid password")?;
-    conn.execute(
-        "SELECT table_name FROM information_schema.tables LIMIT 1",
-        [],
-    )
-    .map_err(|_| "Invalid password")?;
 
     // Store key in memory for this session
     let mut key_guard = encryption_state
@@ -1812,9 +1789,7 @@ fn unlock_database(
     drop(key_guard);
 
     // Best-effort: also store in OS keychain for cross-app access
-    if let Ok(encryption_service) = current_encryption_service() {
-        let _ = KeychainService::store_key_for(&encryption_service, &key_hex);
-    }
+    let _ = KeychainService::store_key_for(&encryption_service, &key_hex);
 
     Ok(())
 }

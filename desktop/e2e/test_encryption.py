@@ -1,7 +1,5 @@
 """Encrypting from Settings, locking, and unlocking with the password."""
 
-import sys
-
 import pytest
 from selenium.webdriver.common.by import By
 
@@ -30,11 +28,6 @@ def test_enable_encryption(app):
         app.query("SELECT count(*) FROM sys_transactions")
 
 
-@pytest.mark.xfail(
-    sys.platform == "win32",
-    reason="a wrong password leaves the database file open until the app restarts",
-    strict=True,
-)
 def test_locked_database_needs_the_password(app):
     click_button(app.driver, "Lock", within=".encryption-actions")
     wait_text(app.driver, ".encryption-actions", "Locked")
@@ -54,11 +47,6 @@ def test_locked_database_needs_the_password(app):
     screenshot(app.driver, "encryption-02-unlocked", delay_seconds=0.3)
 
 
-@pytest.mark.xfail(
-    sys.platform == "win32",
-    reason="a wrong password leaves the database file open until the app restarts",
-    strict=True,
-)
 def test_disable_encryption(app):
     open_settings(app.driver, "Storage")
     click_button(app.driver, "Disable Encryption", within=".encryption-actions")
