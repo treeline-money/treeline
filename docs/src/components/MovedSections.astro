@@ -1,0 +1,43 @@
+---
+/**
+ * Keeps links to sections that moved or were renamed working. Browsers don't send
+ * the part after "#" to the server, so redirects in astro.config.mjs can't cover these.
+ */
+---
+
+<script>
+  const moved: Record<string, string> = {
+    '/#core-concepts': '/#go-further',
+
+    '/ai-agents/#why-local-first-matters-for-agents': '/ai-agents/#what-your-ai-can-see-and-do',
+    '/ai-agents/#how-agents-connect': '/ai-agents/mcp-server/#two-ways-to-connect',
+    '/ai-agents/#on-your-machine': '/ai-agents/#on-your-computer',
+    '/ai-agents/#mcp-server': '/ai-agents/mcp-server/',
+    '/ai-agents/#cli': '/ai-agents/cli-for-agents/',
+    '/ai-agents/#over-the-network-via-a-hub': '/ai-agents/#on-your-phone-or-the-web',
+    '/ai-agents/#query-cookbook': '/ai-agents/query-cookbook/',
+
+    '/ai-agents/mcp-server/#setup': '/ai-agents/',
+    '/ai-agents/mcp-server/#on-your-machine-stdio': '/ai-agents/#on-your-computer',
+    '/ai-agents/mcp-server/#claude-desktop': '/ai-agents/#claude-desktop',
+    '/ai-agents/mcp-server/#claude-code': '/ai-agents/#claude-code',
+    '/ai-agents/mcp-server/#gemini-cli-cursor-and-others': '/ai-agents/#cursor',
+    '/ai-agents/mcp-server/#over-the-network-a-hub': '/ai-agents/#on-your-phone-or-the-web',
+    '/ai-agents/mcp-server/#available-tools': '/ai-agents/mcp-server/#tools',
+    '/ai-agents/mcp-server/#usage': '/ai-agents/#try-it',
+
+    '/getting-started/installation/#option-1-extension-no-terminal-needed': '/getting-started/installation/#claude-desktop',
+    '/getting-started/installation/#option-2-use-the-cli': '/ai-agents/#claude-desktop',
+
+    '/remote-access/connect/#connect-ai-agents-remote-mcp': '/remote-access/connect/#connect-ai-apps',
+  };
+
+  function follow() {
+    const page = location.pathname.replace(/\/?$/, '/');
+    const target = moved[page + location.hash];
+    if (target) location.replace(target);
+  }
+
+  follow();
+  addEventListener('hashchange', follow);
+</script>

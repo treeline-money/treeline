@@ -267,4 +267,4 @@ icon: "target"
 
 ## Full Documentation
 
-See https://treeline.money/docs/plugins/creating-plugins/
+See https://docs.treeline.money/plugins/creating-plugins/

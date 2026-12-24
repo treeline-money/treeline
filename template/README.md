@@ -92,6 +92,6 @@ This tags the release and pushes to GitHub. The included GitHub Action automatic
 
 ## Documentation
 
-- **[Creating Plugins](https://treeline.money/docs/plugins/creating-plugins/)** - Full development guide
-- **[SDK Reference](https://treeline.money/docs/plugins/sdk-reference/)** - Complete API documentation
+- **[Creating Plugins](https://docs.treeline.money/plugins/creating-plugins/)** - Full development guide
+- **[SDK Reference](https://docs.treeline.money/plugins/sdk-reference/)** - Complete API documentation
 - **[AGENTS.md](./AGENTS.md)** - Quick reference for AI-assisted development
