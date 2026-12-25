@@ -17,6 +17,10 @@ use zip::{ZipArchive, ZipWriter};
 use crate::adapters::duckdb::{lock_database, DuckDbRepository};
 use crate::domain::BackupMetadata;
 
+/// Files that are still being made start with this. They only outlive that when
+/// the computer or Treeline stops halfway.
+pub(crate) const UNFINISHED: &str = ".unfinished-";
+
 /// Config files to include in backup (relative to treeline dir)
 const CONFIG_FILES: &[&str] = &["settings.json", "encryption.json"];
 
@@ -64,6 +68,14 @@ impl BackupService {
         self.treeline_dir.join("backups")
     }
 
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
+        self.backups_dir().join(name)
+    }
+
+    pub(crate) fn delete(&self, name: &str) -> Result<()> {
+        fs::remove_file(self.path(name)).with_context(|| format!("Failed to delete {name}"))
+    }
+
     /// Create a backup of the database and config files as a ZIP archive
     ///
     /// If a repository is available, this method first forces a checkpoint
@@ -95,6 +107,12 @@ impl BackupService {
     pub(crate) fn archive(&self, max_backups: Option<usize>) -> Result<BackupMetadata> {
         let backups_dir = self.backups_dir();
         fs::create_dir_all(&backups_dir)?;
+        // The lock is held, so nobody is working on these any more.
+        for entry in fs::read_dir(&backups_dir)?.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(UNFINISHED) {
+                let _ = fs::remove_file(entry.path()).or_else(|_| fs::remove_dir_all(entry.path()));
+            }
+        }
 
         if !self.treeline_dir.join(&self.db_filename).exists() {
             anyhow::bail!("Database file not found");
@@ -128,8 +146,22 @@ impl BackupService {
 
     /// Everything a backup needs to be opened again: the database, and the
     /// config files, one of which an encrypted database can't be read without.
-    fn write_zip(&self, path: &Path) -> Result<()> {
-        let file = File::create(path).context("Failed to create backup file")?;
+    /// It only gets its name when it's complete, so that half a backup is never
+    /// taken for a whole one.
+    pub(crate) fn write_zip(&self, path: &Path) -> Result<()> {
+        let mut unfinished = tempfile::Builder::new()
+            .prefix(UNFINISHED)
+            .tempfile_in(path.parent().unwrap_or(Path::new(".")))
+            .context("Failed to create backup file")?;
+        self.write_zip_to(unfinished.as_file_mut())?;
+        unfinished.as_file().sync_all()?;
+        unfinished
+            .persist(path)
+            .context("Failed to save the backup file")?;
+        Ok(())
+    }
+
+    fn write_zip_to(&self, file: &mut File) -> Result<()> {
         let mut zip = ZipWriter::new(file);
         let options =
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -204,9 +236,11 @@ impl BackupService {
 
     /// Parse creation time from backup filename
     fn parse_backup_time(&self, backup_name: &str) -> chrono::DateTime<Utc> {
-        // Extract timestamp part: "treeline-TIMESTAMP.zip" or "treeline-TIMESTAMP.duckdb"
+        // Extract timestamp part: "treeline-TIMESTAMP.zip" or "treeline-TIMESTAMP.duckdb".
+        // Those made before a restore are "treeline-pre-restore-TIMESTAMP.zip".
         let ts = backup_name
-            .strip_prefix("treeline-")
+            .strip_prefix("treeline-pre-restore-")
+            .or_else(|| backup_name.strip_prefix("treeline-"))
             .and_then(|s| s.strip_suffix(".zip").or_else(|| s.strip_suffix(".duckdb")));
 
         if let Some(ts) = ts {

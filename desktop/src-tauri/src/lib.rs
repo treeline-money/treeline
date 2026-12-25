@@ -1749,12 +1749,13 @@ fn unlock_database(
 }
 
 /// Enable encryption using treeline-core EncryptionService
+/// Returns the backups that couldn't be encrypted.
 #[tauri::command]
 async fn enable_encryption(
     password: String,
     encryption_state: State<'_, EncryptionState>,
     context_state: State<'_, TreelineContextState>,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     // Invalidate the shared context first to release the database connection
     // This allows the EncryptionService to get exclusive access
     context_state.invalidate();
@@ -1763,7 +1764,7 @@ async fn enable_encryption(
     let password_clone = password.clone();
 
     // Run encryption in blocking task
-    tauri::async_runtime::spawn_blocking(move || {
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let treeline_dir = get_treeline_dir()?;
         let demo_mode = get_demo_mode();
 
@@ -1809,7 +1810,7 @@ async fn enable_encryption(
         let _ = KeychainService::store_key_for(&encryption_service, &key_hex);
     }
 
-    Ok(())
+    Ok(result.unencrypted_backups)
 }
 
 /// Disable encryption using treeline-core EncryptionService

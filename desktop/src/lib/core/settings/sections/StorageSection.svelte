@@ -103,10 +103,17 @@
     isEncrypting = true;
     encryptError = "";
     try {
-      await enableEncryption(encryptPassword);
-      toast.success("Encryption enabled", "Your database is now encrypted");
+      const unencrypted = await enableEncryption(encryptPassword);
+      if (unencrypted.length > 0) {
+        toast.warning(
+          "Some backups aren't encrypted",
+          `Anyone can still read them, so you may want to delete them: ${unencrypted.join(", ")}`
+        );
+      } else {
+        toast.success("Encryption enabled", "Your data and backups are now encrypted");
+      }
       closeEncryptModal();
-      await loadEncryptionStatus();
+      await Promise.all([loadEncryptionStatus(), loadBackups()]);
     } catch (e) {
       encryptError = e instanceof Error ? e.message : String(e);
     } finally {
@@ -432,7 +439,8 @@
       </div>
       <div class="sub-modal-body">
         <p class="encrypt-warning">
-          Choose a strong password. If you forget it, your data cannot be recovered.
+          Choose a strong password. Your backups are encrypted with it too, so if you forget it,
+          nothing can be recovered.
         </p>
 
         {#if encryptError}

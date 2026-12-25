@@ -118,7 +118,7 @@ pub(crate) fn is_encrypted_file(db_path: &Path) -> bool {
 }
 
 /// The start of a database file says whether the rest is encrypted.
-fn has_encrypted_flag(header: &[u8]) -> bool {
+pub(crate) fn has_encrypted_flag(header: &[u8]) -> bool {
     &header[8..12] == b"DUCK" && header[20] & 1 == 1
 }
 

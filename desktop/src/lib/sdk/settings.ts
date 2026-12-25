@@ -969,8 +969,8 @@ export async function unlockDatabase(password: string): Promise<void> {
  * Enable encryption on the database
  * @param password - The new encryption password
  */
-export async function enableEncryption(password: string): Promise<void> {
-  return invoke<void>("enable_encryption", { password });
+export async function enableEncryption(password: string): Promise<string[]> {
+  return invoke<string[]>("enable_encryption", { password });
 }
 
 /**

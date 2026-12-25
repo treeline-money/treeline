@@ -81,7 +81,10 @@ fn test_encrypt_database() {
     assert!(result.is_ok(), "Encrypt should succeed: {:?}", result.err());
     let result = result.unwrap();
     assert!(result.encrypted, "Result should show encrypted=true");
-    assert!(result.backup_name.is_some(), "Should create a backup");
+    assert!(
+        result.backup_name.is_none(),
+        "It would be readable by anyone"
+    );
 
     // After encryption
     assert!(
@@ -337,21 +340,118 @@ fn test_key_derivation_deterministic() {
     assert_eq!(key1, key2, "Same password should derive same key");
 }
 
+/// Whether a database file, or the one in a backup, is encrypted
+fn is_encrypted_file(path: &std::path::Path) -> bool {
+    use std::io::Read;
+    let mut header = [0u8; 21];
+    let file = std::fs::File::open(path).unwrap();
+    if path.extension().unwrap() == "zip" {
+        let mut zip = zip::ZipArchive::new(file).unwrap();
+        let mut db = zip.by_name("treeline.duckdb").unwrap();
+        db.read_exact(&mut header).unwrap();
+    } else {
+        std::io::BufReader::new(file)
+            .read_exact(&mut header)
+            .unwrap();
+    }
+    assert_eq!(&header[8..12], b"DUCK");
+    header[20] & 1 == 1
+}
+
 #[test]
-fn test_encrypt_creates_backup() {
-    let (_temp_dir, encryption_service, backup_service) = setup_test_env();
+fn encrypting_leaves_nothing_readable_and_nothing_lost() {
+    let (dir, encryption, backups) = setup_test_env();
+    let dir = dir.path();
+    let db = dir.join("treeline.duckdb");
+    let hub_copy = dir.join(".treeline.base.duckdb");
+    std::fs::write(dir.join("settings.json"), r#"{"plugins": {"kept": 1}}"#).unwrap();
 
-    let result = encryption_service
-        .encrypt("backup-test", &backup_service)
-        .unwrap();
+    let zip = backups.create(None).unwrap().name;
+    backups.restore(&zip).unwrap(); // Makes one of its own first
+    std::fs::copy(&db, dir.join("backups/treeline-2025-01-02T03-04-05.duckdb")).unwrap();
+    std::fs::copy(&db, &hub_copy).unwrap();
+    let before = backups.list().unwrap();
+    assert_eq!(before.len(), 3);
 
-    assert!(result.backup_name.is_some());
-    let backup_name = result.backup_name.unwrap();
-    assert!(backup_name.ends_with(".zip"), "Backup should be a zip file");
+    let result = encryption.encrypt("a password", &backups).unwrap();
+    assert!(result.unencrypted_backups.is_empty());
 
-    // Verify backup file exists
-    let backups_dir = _temp_dir.path().join("backups");
-    assert!(backups_dir.exists(), "Backups directory should exist");
+    let key = encryption.derive_key_for_connection("a password").unwrap();
+    assert!(is_encrypted_file(&hub_copy));
+    verify_data_intact(&hub_copy, Some(&key));
+    let after = backups.list().unwrap();
+    assert_eq!(after.len(), 3, "only the readable new one is gone");
+    for (backup, older) in after.iter().zip(&before) {
+        assert_eq!(backup.created_at, older.created_at);
+        let path = dir.join("backups").join(&backup.name);
+        assert!(is_encrypted_file(&path), "{}", backup.name);
+    }
+    for entry in std::fs::read_dir(dir.join("backups")).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        assert!(after.iter().any(|b| b.name == name), "left behind: {name}");
+    }
+
+    // And they can still be restored, with the same password.
+    for backup in &after {
+        std::fs::remove_file(&db).unwrap();
+        std::fs::remove_file(dir.join("encryption.json")).unwrap();
+        backups.restore(&backup.name).unwrap();
+        let key = encryption.derive_key_for_connection("a password").unwrap();
+        encryption.validate_key(&key).unwrap();
+        verify_data_intact(&db, Some(&key));
+    }
+
+    encryption.decrypt("a password", &backups).unwrap();
+    assert!(!is_encrypted_file(&hub_copy));
+    verify_data_intact(&hub_copy, None);
+}
+
+#[test]
+fn a_backup_that_cant_be_encrypted_is_reported() {
+    let (dir, encryption, backups) = setup_test_env();
+    let damaged = "treeline-2025-01-02T03-04-05-000000.zip";
+    backups.create(None).unwrap();
+    std::fs::write(dir.path().join("backups").join(damaged), "not a zip").unwrap();
+
+    let result = encryption.encrypt("a password", &backups).unwrap();
+    assert_eq!(result.unencrypted_backups, [damaged]);
+    assert_eq!(backups.list().unwrap().len(), 2);
+}
+
+#[test]
+fn whats_left_of_an_unfinished_backup_is_cleaned_up() {
+    let (dir, _, backups) = setup_test_env();
+    let folder = dir.path().join("backups");
+    std::fs::create_dir_all(folder.join(".unfinished-1")).unwrap();
+    std::fs::write(folder.join(".unfinished-1/treeline.duckdb"), "x").unwrap();
+    std::fs::write(folder.join(".unfinished-2"), "x").unwrap();
+    assert!(backups.list().unwrap().is_empty());
+
+    backups.create(None).unwrap();
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+}
+
+/// They were taken for new each time, so they were never cleaned up and pushed
+/// out newer backups.
+#[test]
+fn backups_made_before_a_restore_get_old_too() {
+    let (dir, _, backups) = setup_test_env();
+    let first = backups.create(None).unwrap().name;
+    backups.restore(&first).unwrap();
+    let old = "treeline-pre-restore-2025-01-02T03-04-05-000000.zip";
+    std::fs::copy(
+        dir.path().join("backups").join(&first),
+        dir.path().join("backups").join(old),
+    )
+    .unwrap();
+    let names = || -> Vec<String> {
+        let list = backups.list().unwrap();
+        list.into_iter().map(|b| b.name).collect()
+    };
+    assert_eq!(names().last().unwrap(), old);
+    backups.create(Some(3)).unwrap();
+    assert!(!names().contains(&old.to_string()));
+    assert_eq!(names().len(), 3);
 }
 
 /// People and plugins add their own tables and views, in ways the schema doesn't.
@@ -580,8 +680,13 @@ fn nothing_saved_while_decrypting_is_lost() {
 fn going_back_to_an_unencrypted_backup_can_be_undone() {
     let (temp_dir, encryption, backups) = setup_test_env();
     let db_path = temp_dir.path().join("treeline.duckdb");
+    // Encrypting takes care of the backups that are there, so this one has to
+    // come from somewhere else.
     let before_encryption = backups.create(None).unwrap().name;
+    let path = temp_dir.path().join("backups").join(&before_encryption);
+    let copy = std::fs::read(&path).unwrap();
     encryption.encrypt("a password", &backups).unwrap();
+    std::fs::write(&path, copy).unwrap();
 
     backups.restore(&before_encryption).unwrap();
     assert!(!encryption.is_encrypted().unwrap());

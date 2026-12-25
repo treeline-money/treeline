@@ -10,7 +10,9 @@ use base64::Engine;
 use duckdb::Connection;
 use serde::Serialize;
 
-use crate::adapters::duckdb::{check_key, ensure_encryption_support, lock_database};
+use crate::adapters::duckdb::{
+    check_key, ensure_encryption_support, is_encrypted_file, lock_database,
+};
 use crate::domain::{EncryptionMetadata, EncryptionStatus};
 
 /// Default Argon2 parameters matching Python CLI
@@ -140,7 +142,10 @@ impl EncryptionService {
             check_key(&self.db_path, Some(key_hex))
                 .map_err(|_| anyhow::anyhow!("Invalid encryption key"))?;
         }
+        self.open_with(key_hex)
+    }
 
+    fn open_with(&self, key_hex: &str) -> Result<()> {
         let config = duckdb::Config::default()
             .enable_autoload_extension(false)
             .context("Failed to configure database")?;
@@ -168,7 +173,8 @@ impl EncryptionService {
         Ok(())
     }
 
-    /// Enable encryption
+    /// Enable encryption, for everything on this computer: also older backups, and
+    /// the copy that's kept for syncing with a hub.
     pub fn encrypt(
         &self,
         password: &str,
@@ -208,17 +214,85 @@ impl EncryptionService {
         let key = self.derive_key(password, &salt, &argon2_params)?;
         let key_hex = hex::encode(&key);
 
-        self.rewrite(None, Some(&key_hex))?;
+        self.rewrite(&self.db_path, None, Some(&key_hex))?;
 
         // Save encryption metadata
         let metadata = EncryptionMetadata::new_encrypted_with_params(salt_b64, argon2_params);
         let content = serde_json::to_string_pretty(&metadata)?;
         fs::write(self.encryption_file(), content)?;
 
+        // The way it's going to be opened from now on, with what was saved.
+        self.derive_key_for_connection(password)
+            .and_then(|key| self.open_with(&key))
+            .with_context(|| {
+                format!(
+                    "The encrypted database can't be opened. Restore the backup {}",
+                    backup.name
+                )
+            })?;
+
+        // From here on nothing should be readable without the password.
+        self.rewrite_hub_copy(None, Some(&key_hex));
+        backup_service.delete(&backup.name)?;
+        let mut unencrypted_backups = Vec::new();
+        for older in backup_service.list()? {
+            if let Err(e) = self.encrypt_backup(backup_service, &older.name, &key_hex) {
+                eprintln!("Couldn't encrypt the backup {}: {e:#}", older.name);
+                unencrypted_backups.push(older.name);
+            }
+        }
+
         Ok(EncryptResult {
             encrypted: true,
-            backup_name: Some(backup.name),
+            backup_name: None,
+            unencrypted_backups,
         })
+    }
+
+    /// Keep the copy of the last sync in step with the database: merging opens
+    /// both with the same key. Without it, the next conflict is one big choice.
+    fn rewrite_hub_copy(&self, key: Option<&str>, new_key: Option<&str>) {
+        let copy = self.treeline_dir.join(".treeline.base.duckdb");
+        if copy.exists()
+            && is_encrypted_file(&copy) != new_key.is_some()
+            && self.rewrite(&copy, key, new_key).is_err()
+        {
+            let _ = fs::remove_file(&copy);
+        }
+    }
+
+    /// Replace a backup by an encrypted one with the same contents. Backups that
+    /// are encrypted already, or that hold demo data, stay as they are.
+    fn encrypt_backup(
+        &self,
+        backup_service: &super::BackupService,
+        name: &str,
+        key: &str,
+    ) -> Result<()> {
+        let path = backup_service.path(name);
+        // In the same folder, so that swapping them is a single step.
+        let work = tempfile::Builder::new()
+            .prefix(super::backup::UNFINISHED)
+            .tempdir_in(path.parent().unwrap())?;
+        if path.extension().is_some_and(|e| e == "duckdb") {
+            fs::copy(&path, work.path().join("treeline.duckdb"))?;
+        } else {
+            zip::ZipArchive::new(fs::File::open(&path)?)?.extract(work.path())?;
+        }
+        let db = work.path().join("treeline.duckdb");
+        if !db.exists() || is_encrypted_file(&db) {
+            return Ok(());
+        }
+
+        self.rewrite(&db, None, Some(key))?;
+        fs::copy(self.encryption_file(), work.path().join("encryption.json"))?;
+        let new = work.path().join("new.zip");
+        super::BackupService::new(work.path().into(), "treeline.duckdb".into()).write_zip(&new)?;
+        fs::rename(&new, path.with_extension("zip"))?;
+        if path.extension().is_some_and(|e| e == "duckdb") {
+            fs::remove_file(&path)?;
+        }
+        Ok(())
     }
 
     /// Replace the database file with a copy that has another key, or none.
@@ -226,31 +300,32 @@ impl EncryptionService {
     /// The original stays in place until the copy is complete and every table in
     /// it has been compared. Rows go straight from one database to the other, so
     /// nothing is written unencrypted on the way. The caller holds the lock.
-    fn rewrite(&self, key: Option<&str>, new_key: Option<&str>) -> Result<()> {
+    fn rewrite(&self, path: &Path, key: Option<&str>, new_key: Option<&str>) -> Result<()> {
         // Next to the original, so that swapping them is a single step.
-        let new_path = self.db_path.with_extension("duckdb.new");
+        let new_path = path.with_extension("duckdb.new");
         let remove_new = || {
             let _ = fs::remove_file(&new_path);
-            let _ = fs::remove_file(self.db_path.with_extension("duckdb.new.wal"));
+            let _ = fs::remove_file(path.with_extension("duckdb.new.wal"));
         };
 
         remove_new();
         let copied = self
-            .copy_to(&new_path, key, new_key, copy_all_at_once)
+            .copy_to(path, &new_path, key, new_key, copy_all_at_once)
             .or_else(|first_error| {
                 remove_new();
-                self.copy_to(&new_path, key, new_key, copy_parents_first)
+                self.copy_to(path, &new_path, key, new_key, copy_parents_first)
                     .map_err(|_| first_error)
             });
         copied
             .and_then(|_| {
-                fs::rename(&new_path, &self.db_path).context("Failed to replace the database file")
+                fs::rename(&new_path, path).context("Failed to replace the database file")
             })
             .inspect_err(|_| remove_new())
     }
 
     fn copy_to(
         &self,
+        old_path: &Path,
         new_path: &Path,
         key: Option<&str>,
         new_key: Option<&str>,
@@ -265,10 +340,7 @@ impl EncryptionService {
         // One side is always encrypted, and DuckDB needs OpenSSL to write it
         ensure_encryption_support(&conn)?;
 
-        for (path, name, key) in [
-            (self.db_path.as_path(), "old", key),
-            (new_path, "new", new_key),
-        ] {
+        for (path, name, key) in [(old_path, "old", key), (new_path, "new", new_key)] {
             let key = key.map_or(String::new(), |k| format!(" (ENCRYPTION_KEY '{k}')"));
             let path = path.display().to_string().replace('\'', "''");
             conn.execute_batch(&format!("ATTACH '{path}' AS {name}{key}"))
@@ -346,14 +418,16 @@ impl EncryptionService {
         // Create backup first
         let backup = backup_service.archive(None)?;
 
-        self.rewrite(Some(&key_hex), None)?;
+        self.rewrite(&self.db_path, Some(&key_hex), None)?;
 
         // Remove encryption metadata
         fs::remove_file(&enc_file)?;
+        self.rewrite_hub_copy(Some(&key_hex), None);
 
         Ok(EncryptResult {
             encrypted: false,
             backup_name: Some(backup.name),
+            unencrypted_backups: Vec::new(),
         })
     }
 }
@@ -439,7 +513,11 @@ fn tables(conn: &Connection, database: &str) -> Result<Vec<String>> {
 pub struct EncryptResult {
     /// Whether the database is now encrypted (true after encrypt, false after decrypt)
     pub encrypted: bool,
+    /// The backup made before decrypting
     pub backup_name: Option<String>,
+    /// Older backups that couldn't be encrypted, and are still readable
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unencrypted_backups: Vec<String>,
 }
 
 #[cfg(test)]

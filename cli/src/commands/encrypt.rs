@@ -195,9 +195,7 @@ pub fn run(command: Option<EncryptCommands>, password: Option<String>, json: boo
             let skip_confirm = env::var("TREELINE_PASSWORD").is_ok();
             if !skip_confirm
                 && !Confirm::new()
-                    .with_prompt(
-                        "Are you sure you want to encrypt the database? A backup will be created.",
-                    )
+                    .with_prompt("Encrypt the database and its backups? If you forget the password, nothing can be recovered.")
                     .interact()?
             {
                 println!("Cancelled.");
@@ -220,8 +218,15 @@ pub fn run(command: Option<EncryptCommands>, password: Option<String>, json: boo
                 println!("{}", serde_json::to_string_pretty(&result)?);
             } else {
                 println!("{}", "Database encrypted successfully".green());
-                if let Some(backup_name) = result.backup_name {
-                    println!("  Backup created: {}", backup_name);
+                if !result.unencrypted_backups.is_empty() {
+                    println!(
+                        "{}",
+                        "  These backups couldn't be encrypted. Anyone can still read them:"
+                            .yellow()
+                    );
+                    for name in &result.unencrypted_backups {
+                        println!("    {}", treeline_dir.join("backups").join(name).display());
+                    }
                 }
                 println!("  {}", "Encryption key stored in OS keychain".dimmed());
             }
