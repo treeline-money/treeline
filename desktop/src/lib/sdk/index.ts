@@ -117,6 +117,7 @@ export type {
   ImportColumnMapping,
   ImportPreviewResult,
   ImportExecuteResult,
+  UnreadableRow,
   ImportProfile,
   ImportProfileColumnMappings,
   ImportProfileOptions,

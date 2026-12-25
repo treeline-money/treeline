@@ -22,10 +22,12 @@
     type ImportColumnMapping,
     type ImportPreviewResult,
     type ImportExecuteResult,
+    type UnreadableRow,
     type ImportProfile,
     type NumberFormat,
   } from "../sdk";
   import { getUserCurrencySymbol } from "../shared";
+  import { dayToDate } from "../shared/dates";
   import { applyRulesToBatch } from "../plugins/transactions/rules";
   import { loadAccountsWithClassification, type AccountBasicInfo } from "../plugins/accounts/types";
 
@@ -137,19 +139,24 @@
   // Date range of imported transactions (fetched after import)
   let importedDateRange = $state<string | null>(null);
 
+  let duplicates = $derived(result ? result.skipped - result.unreadable : 0);
+  const rows = (n: number) => (n === 1 ? "1 row" : `${n} rows`);
+  const where = (row: UnreadableRow) => `Line ${row.line}: ${row.problem}.`;
+
   // Whether balance column should show in preview (from CSV column OR calculated from anchor)
   let showBalanceInPreview = $derived(
     !!columnMapping.balanceColumn ||
     (preview?.preview?.some(txn => txn.balance != null) ?? false)
   );
 
+  // Errors from the Rust side are plain strings.
+  function errorText(e: unknown, fallback: string): string {
+    if (typeof e === "string") return e;
+    return e instanceof Error ? e.message : fallback;
+  }
+
   function formatDate(dateStr: string): string {
-    try {
-      const date = new Date(dateStr);
-      return date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
-    } catch {
-      return dateStr;
-    }
+    return dayToDate(dateStr).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
   }
 
   async function fetchImportedDateRange(batchId: string) {
@@ -312,7 +319,7 @@
       saveProfileName = "";
       saveAccountMapping = false;
     } catch (e) {
-      error = e instanceof Error ? e.message : "Failed to save profile";
+      error = errorText(e, "Failed to save profile");
     } finally {
       isSavingProfile = false;
     }
@@ -332,7 +339,7 @@
         await loadAndApplyAccountProfile();
       }
     } catch (e) {
-      error = e instanceof Error ? e.message : "Failed to read CSV headers";
+      error = errorText(e, "Failed to read CSV headers");
     }
   }
 
@@ -391,7 +398,7 @@
         await proceedToFile();
       }
     } catch (e) {
-      error = e instanceof Error ? e.message : "Failed to load accounts";
+      error = errorText(e, "Failed to load accounts");
     } finally {
       isLoadingAccounts = false;
     }
@@ -434,7 +441,7 @@
       selectedAccountId = accountId;
       showCreateAccount = false;
     } catch (e) {
-      error = e instanceof Error ? e.message : "Failed to create account";
+      error = errorText(e, "Failed to create account");
     } finally {
       isCreatingAccount = false;
     }
@@ -481,6 +488,9 @@
   }
 
   function getErrorGuidance(errorMsg: string): string | null {
+    if (errorMsg.includes("number format")) {
+      return "Try another one under Format.";
+    }
     if (errorMsg.includes("column") && errorMsg.includes("not found")) {
       return "The selected column doesn't exist in your CSV. Please select the correct columns from the dropdowns above.";
     }
@@ -522,9 +532,13 @@
         !isNaN(anchorBalanceNum ?? NaN) ? anchorBalanceNum : undefined,
         anchorDateStr
       );
-      error = null;
+      // At the top, because there's no preview to put it next to.
+      error =
+        preview.preview.length === 0 && preview.first_unreadable
+          ? `None of the rows can be read. ${where(preview.first_unreadable)}`
+          : null;
     } catch (e) {
-      const msg = e instanceof Error ? e.message : "Failed to preview CSV";
+      const msg = errorText(e, "Failed to preview CSV");
       error = msg;
       preview = null;
     } finally {
@@ -540,7 +554,7 @@
       columnMapping = autoDetectColumns(headers);
       useSplitAmounts = !!(columnMapping.debitColumn || columnMapping.creditColumn);
     } catch (e) {
-      error = e instanceof Error ? e.message : "Failed to read CSV headers";
+      error = errorText(e, "Failed to read CSV headers");
     }
   }
 
@@ -558,7 +572,7 @@
       currentStep = "mapping";
       await loadAndApplyAccountProfile();
     } catch (e) {
-      error = e instanceof Error ? e.message : "Failed to read CSV headers";
+      error = errorText(e, "Failed to read CSV headers");
     }
   }
 
@@ -680,7 +694,7 @@
         }
       }
     } catch (e) {
-      error = e instanceof Error ? e.message : "Import failed";
+      error = errorText(e, "Import failed");
     } finally {
       isImporting = false;
     }
@@ -702,7 +716,7 @@
       // Reset and close
       onclose();
     } catch (e) {
-      error = e instanceof Error ? e.message : "Failed to undo import";
+      error = errorText(e, "Failed to undo import");
     } finally {
       isUndoing = false;
     }
@@ -731,6 +745,13 @@
     preview = null;
   }
 </script>
+
+{#snippet unreadableRows(summary: string, first?: UnreadableRow)}
+  <p class="unreadable">
+    {summary}
+    {#if first}{where(first)}{/if}
+  </p>
+{/snippet}
 
 <Modal
   {open}
@@ -1033,6 +1054,12 @@
             </div>
 
             {#if preview && preview.preview.length > 0}
+              {#if preview.unreadable > 0}
+                {@render unreadableRows(
+                  `${rows(preview.unreadable)} can't be read and won't be imported.`,
+                  preview.first_unreadable
+                )}
+              {/if}
               <div class="preview-table" class:with-balance={showBalanceInPreview}>
                 <div class="preview-row header">
                   <span class="preview-date">Date</span>
@@ -1067,7 +1094,9 @@
                 {/if}
               </div>
             {:else if !isLoadingPreview}
-              <div class="preview-empty">Select columns to see preview</div>
+              <div class="preview-empty">
+                {preview?.unreadable ? "Nothing to preview" : "Select columns to see preview"}
+              </div>
             {/if}
           </div>
         {/if}
@@ -1079,9 +1108,12 @@
         <div class="done-header">
           <div class="done-icon"><Icon name="check" size={24} /></div>
           <div class="done-text">
-            <p class="done-message">Imported {result?.imported} transactions</p>
-            {#if result?.skipped && result.skipped > 0}
-              <p class="done-skipped">{result.skipped} duplicates skipped</p>
+            <p class="done-message">Imported {result?.imported} {result?.imported === 1 ? "transaction" : "transactions"}</p>
+            {#if duplicates > 0}
+              <p class="done-skipped">{duplicates} {duplicates === 1 ? "duplicate" : "duplicates"} skipped</p>
+            {/if}
+            {#if result && result.unreadable > 0}
+              {@render unreadableRows(`${rows(result.unreadable)} couldn't be read.`, result.first_unreadable)}
             {/if}
             {#if (result?.balance_snapshots_created && result.balance_snapshots_created > 0) || backfillSnapshotsCreated > 0}
               {@const totalSnapshots = (result?.balance_snapshots_created || 0) + backfillSnapshotsCreated}
@@ -1924,6 +1956,17 @@
     font-size: 13px;
     color: var(--text-muted);
     margin: 2px 0 0 0;
+  }
+
+  .unreadable {
+    font-size: 13px;
+    /* The warning color alone is too faint on a light background. */
+    color: color-mix(in srgb, var(--accent-warning, #f59e0b) 60%, var(--text-primary));
+    margin: 2px 0 0 0;
+  }
+
+  .preview-section .unreadable {
+    margin-bottom: var(--spacing-sm);
   }
 
   .done-snapshots {

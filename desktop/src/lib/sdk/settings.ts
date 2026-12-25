@@ -9,6 +9,7 @@
  * - Plugin files (read/write_plugin_config): Domain data like budget months
  */
 
+import { today } from "../shared/dates";
 import { invoke } from "@tauri-apps/api/core";
 import { withActivity } from "./activity.svelte";
 
@@ -305,8 +306,7 @@ export async function runSync(options: RunSyncOptions = {}): Promise<SyncResult>
 
   // Update lastSyncDate on success (but not for dry runs)
   if (!dryRun) {
-    const today = new Date().toISOString().split("T")[0];
-    await setAppSetting("lastSyncDate", today);
+    await setAppSetting("lastSyncDate", today());
   }
 
   return result;
@@ -327,8 +327,7 @@ export async function isSyncNeeded(): Promise<boolean> {
     return true;
   }
 
-  const today = new Date().toISOString().split("T")[0];
-  return lastSyncDate < today;
+  return lastSyncDate < today();
 }
 
 // ============================================================================
@@ -477,12 +476,21 @@ export interface ImportColumnMapping {
 
 export type NumberFormat = "us" | "eu" | "eu_space";
 
+/** Where to look in the file, and why */
+export interface UnreadableRow {
+  line: number;
+  problem: string;
+}
+
 export interface ImportPreviewResult {
   file: string;
   flip_signs: boolean;
   debit_negative: boolean;
   skip_rows: number;
   number_format: NumberFormat;
+  /** Rows that can't be read, and won't be imported */
+  unreadable: number;
+  first_unreadable?: UnreadableRow;
   preview: Array<{
     date: string;
     description: string | null;
@@ -495,7 +503,10 @@ export interface ImportExecuteResult {
   batch_id: string;
   discovered: number;
   imported: number;
+  /** Duplicates and unreadable rows together */
   skipped: number;
+  unreadable: number;
+  first_unreadable?: UnreadableRow;
   fingerprints_checked: number;
   /** Number of balance snapshots created from running balance column */
   balance_snapshots_created: number;

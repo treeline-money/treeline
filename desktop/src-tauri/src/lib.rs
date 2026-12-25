@@ -1243,6 +1243,8 @@ async fn import_csv_preview(
             "debit_negative": debit_negative,
             "skip_rows": skip_rows_val,
             "number_format": number_format_val,
+            "unreadable": result.unreadable,
+            "first_unreadable": result.first_unreadable,
             "preview": preview_transactions
         });
 
