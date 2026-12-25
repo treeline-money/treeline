@@ -497,9 +497,19 @@ fn save_transactions_during(
     during: impl FnOnce(),
 ) -> i64 {
     use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+
+    /// Stops the saving even if `during` panics. Otherwise the scope waits forever.
+    struct StopOnDrop<'a>(&'a AtomicBool);
+    impl Drop for StopOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
     let (stop, saved) = (AtomicBool::new(false), AtomicI64::new(0));
     std::thread::scope(|scope| {
-        scope.spawn(|| {
+        let _stop = StopOnDrop(&stop);
+        let saving = scope.spawn(|| {
             let repo = DuckDbRepository::new(db_path, encryption_key.as_deref()).unwrap();
             while !stop.load(Ordering::Relaxed) {
                 let insert = repo.execute_sql(
@@ -516,11 +526,11 @@ fn save_transactions_during(
             }
         });
         while saved.load(Ordering::Relaxed) < 3 {
+            assert!(!saving.is_finished(), "couldn't save any transactions");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         during();
         std::thread::sleep(std::time::Duration::from_millis(200));
-        stop.store(true, Ordering::Relaxed);
     });
     saved.load(Ordering::Relaxed)
 }
