@@ -63,6 +63,15 @@ def wait_gone(driver: WebDriver, css: str, timeout=30):
     )
 
 
+def wait_until(what: str, check, timeout=120):
+    """Wait for something that happens outside the page, such as in a file. The
+    app looks for changes on a hub every 15 seconds."""
+    deadline = time.time() + timeout
+    while not check():
+        assert time.time() < deadline, f"waited too long until {what}"
+        time.sleep(0.5)
+
+
 def _find(driver: WebDriver, css: str, text: str):
     """The first element matching css that contains text. Elements that get
     replaced while we look are skipped: the next poll sees their replacement."""

@@ -7,7 +7,6 @@ import shutil
 import socket
 import subprocess
 import tempfile
-import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -28,6 +27,7 @@ from helpers import (
     wait_for,
     wait_gone,
     wait_text,
+    wait_until,
 )
 
 SEED = {}
@@ -39,14 +39,6 @@ CSV = """Date,Amount,Description
 2026-04-02,-12.99,Netflix Subscription
 2026-04-03,2500.00,Payroll Deposit
 """
-
-
-def wait_until(what: str, check, timeout=120):
-    """Wait for something outside the app, which looks for changes every 15 s."""
-    deadline = time.time() + timeout
-    while not check():
-        assert time.time() < deadline, f"waited too long until {what}"
-        time.sleep(1)
 
 
 class Hub:

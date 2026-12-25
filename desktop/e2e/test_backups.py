@@ -1,7 +1,15 @@
 """Backups, and the questions asked before replacing or deleting anything."""
 
 
-from helpers import click, click_button, open_settings, screenshot, wait_gone, wait_text
+from helpers import (
+    click,
+    click_button,
+    open_settings,
+    screenshot,
+    wait_gone,
+    wait_text,
+    wait_until,
+)
 
 SEED = {
     "accounts": [
@@ -19,9 +27,12 @@ def transactions(app) -> int:
 
 
 def test_restoring_waits_for_an_answer(app):
+    # The app makes one itself, before the sync it does when it starts.
+    wait_until("the app's own backup is made", lambda: len(backups(app)) == 1)
     open_settings(app.driver, "Storage")
+    wait_text(app.driver, ".backup-list-title", "(1)")
     click_button(app.driver, "Create Backup", within=".settings-main")
-    wait_text(app.driver, ".toast", "Backup created")
+    wait_text(app.driver, ".backup-list-title", "(2)")
     everything = transactions(app)
     app.tl("query", "--allow-writes", "DELETE FROM sys_transactions")
 
