@@ -71,6 +71,13 @@ impl BackupService {
     /// backup consistency.
     pub fn create(&self, max_backups: Option<usize>) -> Result<BackupMetadata> {
         self.checkpoint()?;
+        let db_path = self.treeline_dir.join(&self.db_filename);
+        if !db_path.exists() {
+            anyhow::bail!("Database file not found");
+        }
+        // Nothing else may write to the file while it's copied. Windows wouldn't
+        // allow it to be read, and elsewhere the copy could be half old, half new.
+        let _lock = lock_database(&db_path)?;
         self.archive(max_backups)
     }
 

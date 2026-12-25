@@ -596,3 +596,26 @@ fn going_back_to_an_unencrypted_backup_can_be_undone() {
     let key = encryption.derive_key_for_connection("a password").unwrap();
     verify_data_intact(&db_path, Some(&key));
 }
+
+/// The app makes a backup before every sync, and can be asked for one meanwhile.
+#[test]
+fn a_backup_made_while_saving_is_complete() {
+    let (temp_dir, _, backups) = setup_test_env();
+    let db_path = temp_dir.path().join("treeline.duckdb");
+    let mut names = Vec::new();
+    save_transactions_during(&db_path, None, || {
+        for _ in 0..40 {
+            names.push(backups.create(None).unwrap().name);
+        }
+    });
+
+    for name in names {
+        let copy = tempfile::TempDir::new().unwrap();
+        let zip = std::fs::File::open(temp_dir.path().join("backups").join(&name)).unwrap();
+        zip::ZipArchive::new(zip)
+            .unwrap()
+            .extract(copy.path())
+            .unwrap();
+        verify_data_intact(&copy.path().join("treeline.duckdb"), None);
+    }
+}
