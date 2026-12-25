@@ -268,6 +268,14 @@ pub fn build_app(state: Arc<AppState>) -> Router {
 pub fn run(host: &str, port: u16) -> Result<()> {
     init_tracing();
 
+    // First, so that nothing is set up if another program has the port. Port 0
+    // lets the system pick a free one.
+    let addr: SocketAddr = format!("{}:{}", host, port).parse()?;
+    let listener = std::net::TcpListener::bind(addr)
+        .map_err(|e| anyhow::anyhow!("Can't start the hub on {}: {}", addr, e))?;
+    listener.set_nonblocking(true)?;
+    let addr = listener.local_addr()?;
+
     let treeline_dir = get_treeline_dir();
     std::fs::create_dir_all(&treeline_dir)?;
 
@@ -300,8 +308,6 @@ pub fn run(host: &str, port: u16) -> Result<()> {
     let has_db = hub_service.has_database();
     let oauth_store = Arc::new(OAuthStore::new(treeline_dir.clone()));
 
-    let addr: SocketAddr = format!("{}:{}", host, port).parse()?;
-
     let state = Arc::new(AppState::new(treeline_dir, hub_service, oauth_store));
 
     eprintln!("Treeline hub starting on http://{}", addr);
@@ -333,7 +339,7 @@ pub fn run(host: &str, port: u16) -> Result<()> {
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async {
         let app = build_app(state);
-        let listener = tokio::net::TcpListener::bind(addr).await?;
+        let listener = tokio::net::TcpListener::from_std(listener)?;
         axum::serve(listener, app).await?;
         Ok(())
     })

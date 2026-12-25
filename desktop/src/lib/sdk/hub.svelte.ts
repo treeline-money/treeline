@@ -188,6 +188,10 @@ class HubWatchStore {
     this._lastEvent = event;
     switch (event.kind) {
       case "started":
+        // Restarting can end with the old watcher's "stopped", which arrives
+        // after start() but always before this.
+        this._running = true;
+        this.clearConflictNotification();
         this._hubUrl = event.hub_url;
         this._status = "watching";
         this._errorMessage = null;

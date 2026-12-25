@@ -4,7 +4,6 @@
 mod common;
 
 use std::io::{BufRead, BufReader};
-use std::net::TcpListener;
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
@@ -36,22 +35,27 @@ struct Hub {
 impl Hub {
     fn start() -> Self {
         let data = Treeline::new();
-        // Let the OS pick a free port, then hand it to the hub.
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
-            .to_string();
-        let process = data
-            .command(&["serve", "--port", &port])
+        // The hub picks its port itself. One that's free now may be taken by
+        // another test by the time the hub asks for it.
+        let mut process = data
+            .command(&["serve", "--port", "0"])
             .env("TL_HUB_TOKEN", MASTER_TOKEN)
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
+        let mut log = BufReader::new(process.stderr.take().unwrap()).lines();
+        let mut said = Vec::new();
+        let url = log
+            .by_ref()
+            .map(|line| line.unwrap())
+            .inspect(|line| said.push(line.clone()))
+            .find_map(|line| Some(line.split_once("starting on ")?.1.to_string()));
+        let url = url.unwrap_or_else(|| panic!("the hub didn't start: {said:?}"));
+        // Keep reading so the hub never blocks on a full pipe.
+        std::thread::spawn(move || log.for_each(drop));
         let hub = Self {
-            url: format!("http://127.0.0.1:{port}"),
+            url,
             http: reqwest::blocking::Client::builder()
                 .timeout(Duration::from_secs(10))
                 .build()

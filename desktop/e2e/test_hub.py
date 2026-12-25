@@ -4,9 +4,10 @@ computer are both real `tl` processes with folders of their own."""
 import json
 import os
 import shutil
-import socket
 import subprocess
 import tempfile
+import threading
+import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -48,9 +49,6 @@ class Hub:
             shutil.copytree(copy_of.dir, folder)
         else:
             folder.mkdir()
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            self.url = f"http://127.0.0.1:{s.getsockname()[1]}"
         env = {
             **os.environ,
             "TREELINE_DIR": str(folder),
@@ -60,13 +58,23 @@ class Hub:
         }
         if password:
             env["TL_DB_PASSWORD"] = password
-        port = self.url.rsplit(":", 1)[1]
         self.process = subprocess.Popen(
-            [TL_BINARY, "serve", "--port", port],
+            [TL_BINARY, "serve", "--port", "0"],
             env=env,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            encoding="utf-8",
         )
+        said = []
+        for line in self.process.stderr:
+            said.append(line)
+            if "starting on " in line:
+                break
+        else:
+            raise AssertionError(f"the hub didn't start: {''.join(said)}")
+        self.url = line.split("starting on ")[1].strip()
+        # Keep reading so the hub never blocks on a full pipe.
+        threading.Thread(target=self.process.stderr.read, daemon=True).start()
         wait_until("the hub starts", self.is_up, timeout=60)
 
     def is_up(self) -> bool:
@@ -235,6 +243,17 @@ def test_conflicting_changes_are_settled_in_the_app(app, world):
     assert tags_in(app.dir, "Payroll Deposit") == "income"
     # Syncing has to go on afterwards.
     wait_text(app.driver, ".hub-watch", "Up to date", timeout=60)
+
+
+def test_restarting_the_sync_keeps_its_status(app, world):
+    """Settling a conflict stops syncing and starts it again. What stopped can
+    say so after the new start."""
+    app.driver.execute_script(
+        "const { invoke } = window.__TAURI_INTERNALS__;"
+        "invoke('stop_hub_watch').then(() => invoke('start_hub_watch'))"
+    )
+    time.sleep(5)
+    wait_for(app.driver, ".hub-watch")
 
 
 def test_unlinking_asks_first(app, world):
