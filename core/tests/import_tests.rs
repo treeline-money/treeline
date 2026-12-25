@@ -170,6 +170,20 @@ fn rows_with_shifted_columns_are_reported_and_not_imported() {
 }
 
 #[test]
+fn the_line_that_cant_be_read_is_the_one_an_editor_shows() {
+    let csv = "Bank of Somewhere\nDate,Amount,Description\n2026-04-01,-1.00,\"two\nlines\"\n\n2026-04-02,?,B\n";
+    for csv in [csv.to_string(), csv.replace('\n', "\r\n")] {
+        let bank = Bank::new("USD");
+        let options = ImportOptions {
+            skip_rows: 1,
+            ..Default::default()
+        };
+        let result = bank.try_import(&csv, options, false).unwrap();
+        assert_eq!(result.first_unreadable.unwrap().line, 6, "{csv:?}");
+    }
+}
+
+#[test]
 fn a_quote_that_never_closes_is_reported() {
     let bank = Bank::new("USD");
     let result = bank.import(

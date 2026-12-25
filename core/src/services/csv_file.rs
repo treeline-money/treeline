@@ -54,8 +54,18 @@ impl CsvFile {
         let open_quote = rest.matches('"').count() % 2 == 1;
 
         let mut rows = Vec::new();
+        let (mut line, mut counted) = (1 + skip_rows as u64, 0);
         for record in reader.records() {
             let record = record.context("Failed to read CSV file")?;
+            // The reader's own count is off after Windows line endings and
+            // empty lines: to it, a row starts right where the last one ended.
+            let mut start = record.position().map_or(0, |p| p.byte() as usize);
+            while matches!(rest.as_bytes().get(start), Some(b'\r' | b'\n')) {
+                start += 1;
+            }
+            let passed = &rest.as_bytes()[counted..start];
+            line += passed.iter().filter(|&&b| b == b'\n').count() as u64;
+            counted = start;
             // Many banks end every row with a separator. Anything else beyond
             // the last header means that the columns have shifted.
             let lined_up = record
@@ -64,7 +74,7 @@ impl CsvFile {
                 .all(|f| f.trim().is_empty())
                 && !(open_quote && record.iter().any(|f| f.contains('\n')));
             rows.push(Row {
-                line: record.position().map_or(0, |p| p.line()) + skip_rows as u64,
+                line,
                 fields: lined_up.then_some(record),
             });
         }
