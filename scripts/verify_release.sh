@@ -10,8 +10,9 @@
 #     works and its updater signature verifies against the app's public key.
 #  2. The Apple silicon app is VERSION, code-signed, and notarized.
 #  3. The released macOS CLI is VERSION and passes the hub end-to-end check.
-#  4. CLI upgrade path: the previous release's CLI runs `tl update --yes`
-#     and comes back as VERSION.
+#  4. Before it's promoted: everyone is still offered the previous release.
+#     After: the previous release's CLI runs `tl update --yes` and comes back
+#     as VERSION.
 set -euo pipefail
 
 VERSION="${1:?usage: verify_release.sh VERSION}"
@@ -66,7 +67,17 @@ python3 -I "$ROOT/scripts/e2e_hub.py" ./tl --expect-version "$VERSION" | sed 's/
 
 echo "== 4. CLI upgrade path"
 LATEST="$(gh release view --repo "$REPO" --json tagName -q .tagName)"
-[ "$LATEST" = "$VERSION" ] && pass "GitHub latest release is $VERSION" || fail "GitHub latest is $LATEST"
+if [ "$LATEST" != "$VERSION" ]; then
+  # Held back until it's promoted, so there's nothing to upgrade to yet.
+  OFFERED="$(curl -fsSL "https://github.com/$REPO/releases/latest/download/cli.json" \
+    | python3 -I -c "import json,sys;print(json.load(sys.stdin)['version'])")"
+  [ "$OFFERED" = "$LATEST" ] && pass "held back: everyone still gets $LATEST" || fail "tl update offers $OFFERED"
+  echo "  Run this again after promoting, to check the upgrade."
+  echo
+  if [ "$FAILED" = 0 ]; then echo "RELEASE $VERSION READY TO PROMOTE"; else echo "RELEASE $VERSION FAILED VERIFICATION"; exit 1; fi
+  exit 0
+fi
+pass "promoted: GitHub's latest release"
 PREV="$(gh release list --repo "$REPO" -L 10 --json tagName -q '.[].tagName' | grep -vx "$VERSION" | head -1)"
 mkdir -p upgrade/home upgrade/treeline
 curl -fsSL -o upgrade/tl "$DL/$PREV/tl-macos-arm64" && chmod +x upgrade/tl
