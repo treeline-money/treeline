@@ -11,10 +11,11 @@ After testing a release candidate, use this skill to make it available to all us
 ## What This Does
 
 1. Triggers the promote workflow which:
-   - Uploads `latest-staging.json` as `latest.json` to both repos
+   - Uploads `latest-staging.json` as `latest.json`, plus `cli.json` and `hub.json`
+   - Marks the release as "latest" on GitHub, which the app, `tl update` and the installers go by
    - Posts to Discord #releases
 2. Updates the download page at `treeline.money`
-3. Users' auto-updaters will now see the new version
+3. Users' apps, `tl update` and the installers now offer the new version
 
 ## Prerequisites
 
@@ -50,12 +51,11 @@ When the user invokes `/promote`:
    gh release view "$VERSION" --repo treeline-money/treeline --json assets --jq '.assets[].name' | grep latest-staging.json
    ```
 
-2. **Check current latest.json version** (if it exists):
+2. **Check which version users get now**:
    ```bash
-   gh release download "$VERSION" --repo treeline-money/treeline --pattern "latest.json" --dir /tmp --clobber 2>/dev/null || echo "No latest.json yet"
-   cat /tmp/latest.json 2>/dev/null | jq -r '.version' || echo "N/A"
+   gh release view --repo treeline-money/treeline --json tagName --jq '.tagName'
    ```
-   If latest.json already shows the current version, it was already promoted.
+   If that's already this version, it was already promoted.
 
 3. **Confirm with user**:
    - Show the version being promoted
@@ -124,11 +124,12 @@ Users will receive the update via auto-updater.
 
 If something goes wrong after promoting:
 
-1. Delete `latest.json` from the release:
+1. Make the previous release the latest one again:
    ```bash
-   gh release delete-asset <version> latest.json --repo treeline-money/treeline
+   gh release edit <previous version> --latest --repo treeline-money/treeline
    ```
+   Put the previous version back on the download page too.
 
-2. Users will stay on their current version until next release
+2. Anyone who already updated stays on the bad version until the next release
 
 3. Fix the issue and create a new release

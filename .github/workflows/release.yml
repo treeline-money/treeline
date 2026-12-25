@@ -146,8 +146,10 @@ jobs:
             RELEASE_NOTES="Release $VERSION"
           fi
 
-          # Create release
+          # Not GitHub's "latest" until it's promoted: that's the one the
+          # installers, `tl update` and the app's updater go by.
           gh release create "$VERSION" \
+            --latest=false \
             --title "Treeline $VERSION" \
             --notes "$RELEASE_NOTES"
 
@@ -321,6 +323,10 @@ jobs:
         run: |
           VERSION="${{ steps.version.outputs.version }}"
           gh release upload "$VERSION" latest-staging.json --clobber
+
+          # Apps with staging updates turned on look for it on the latest release.
+          LATEST=$(gh release view --json tagName --jq '.tagName')
+          gh release upload "$LATEST" latest-staging.json --clobber
 
       - name: Pack and upload MCPB extensions
         env:

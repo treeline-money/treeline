@@ -54,15 +54,10 @@ jobs:
         run: |
           VERSION="${{ steps.version.outputs.version }}"
 
-          # Check if latest.json exists and matches this version
-          gh release download "$VERSION" --repo treeline-money/treeline --pattern "latest.json" --dir /tmp --clobber 2>/dev/null || true
-
-          if [ -f /tmp/latest.json ]; then
-            CURRENT=$(cat /tmp/latest.json | jq -r '.version')
-            if [ "$CURRENT" = "$VERSION" ]; then
-              echo "Version $VERSION is already promoted"
-              exit 1
-            fi
+          LATEST=$(gh release view --repo treeline-money/treeline --json tagName --jq '.tagName')
+          if [ "$LATEST" = "$VERSION" ]; then
+            echo "Version $VERSION is already promoted"
+            exit 1
           fi
 
           echo "Ready to promote $VERSION"
@@ -95,6 +90,12 @@ jobs:
             jq -n --arg version "$VERSION" '{version: $version}' > "/tmp/$name.json"
           done
           gh release upload "$VERSION" /tmp/latest.json /tmp/cli.json /tmp/hub.json --repo treeline-money/treeline --clobber
+
+      # Last, so nobody is sent to a release that's missing the files above.
+      - name: Make it the latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "${{ steps.version.outputs.version }}" --repo treeline-money/treeline --latest
 
       - name: Post to Discord #releases
         env:
@@ -131,6 +132,6 @@ jobs:
         run: |
           VERSION="${{ steps.version.outputs.version }}"
           echo "✓ Promoted $VERSION to production"
-          echo "✓ Users will now receive the update via auto-updater"
+          echo "✓ The app, tl update and the installers now offer it"
           echo ""
-          echo "Next: Update the download page at treeline.money (optional)"
+          echo "Next: Update the download page at treeline.money (last step of /promote)"

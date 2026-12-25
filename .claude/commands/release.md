@@ -135,7 +135,7 @@ Keep notes:
 3. Creates GitHub release in `treeline`
 4. Publishes SDK to npm (with provenance)
 5. Publishes OpenClaw skill to ClawHub
-6. Uploads `latest-staging.json` (RC - not visible to users until promoted)
+6. Uploads `latest-staging.json` (RC - not visible to users until promoted). The release isn't marked "latest" on GitHub, so the installers and `tl update` keep offering the previous version
 7. Posts to Discord #staging-releases
 
 ## Release Flow
