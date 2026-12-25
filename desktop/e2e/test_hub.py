@@ -22,6 +22,7 @@ from helpers import (
     fill,
     navigate_to,
     open_settings,
+    page_restarts,
     press,
     screenshot,
     wait_for,
@@ -174,10 +175,10 @@ def transactions(app) -> int:
 def test_linking_an_empty_computer_gets_the_hubs_data(app, world):
     hub, laptop = world
     assert transactions(app) == 0
-    link_in_app(app.driver, hub)
+    with page_restarts(app.driver):
+        link_in_app(app.driver, hub)
+        wait_until("the data arrives", lambda: transactions(app) == 3)
 
-    # The app starts over with the hub's data.
-    wait_until("the data arrives", lambda: transactions(app) == 3)
     wait_for(app.driver, ".sidebar-footer", timeout=60)
     open_settings(app.driver, "Hub")
     wait_text(app.driver, ".hub-name", "Connected to hub")

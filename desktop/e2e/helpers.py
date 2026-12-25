@@ -1,5 +1,6 @@
 """Reusable helpers for Treeline e2e tests."""
 
+from contextlib import contextmanager
 from pathlib import Path
 
 from selenium.common.exceptions import WebDriverException
@@ -70,6 +71,24 @@ def wait_until(what: str, check, timeout=120):
     while not check():
         assert time.time() < deadline, f"waited too long until {what}"
         time.sleep(0.5)
+
+
+@contextmanager
+def page_restarts(driver: WebDriver):
+    """The app starts over during this block. What's opened before it has done so
+    gets closed again."""
+    driver.execute_script("window.beforeRestart = true")
+    yield
+
+    def restarted(d):
+        try:
+            return d.execute_script(
+                "return !window.beforeRestart && document.readyState === 'complete'"
+            )
+        except WebDriverException:
+            return False
+
+    WebDriverWait(driver, 60).until(restarted, "the app didn't start over")
 
 
 def _find(driver: WebDriver, css: str, text: str):
