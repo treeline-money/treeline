@@ -81,8 +81,9 @@ enum Commands {
         #[arg(long, default_value = "0")]
         skip_rows: u32,
         /// Number format: us (1,234.56), eu (1.234,56), eu_space (1 234,56)
-        #[arg(long, default_value = "us")]
-        number_format: String,
+        /// [default: us, or the profile's]
+        #[arg(long, value_parser = ["us", "eu", "eu_space"])]
+        number_format: Option<String>,
         /// Known balance for historical balance calculation (preview only)
         #[arg(long)]
         anchor_balance: Option<f64>,
@@ -333,7 +334,7 @@ fn run(cli: Cli) -> Result<()> {
             flip_signs,
             debit_negative,
             skip_rows,
-            &number_format,
+            number_format.as_deref(),
             anchor_balance,
             anchor_date.as_deref(),
             create_if_not_exists,

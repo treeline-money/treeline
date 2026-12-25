@@ -1,14 +1,15 @@
 //! Import command - import transactions from CSV files
 
-use std::io::{self, Read as IoRead};
+use std::io::{self, Read as IoRead, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use colored::Colorize;
 use comfy_table::{ContentArrangement, Table};
 use rust_decimal::Decimal;
+use tempfile::NamedTempFile;
 use treeline_core::config::ColumnMappings;
-use treeline_core::services::import::{ImportOptions, NumberFormat};
+use treeline_core::services::import::{ImportOptions, ImportResult, NumberFormat};
 
 use super::get_context;
 
@@ -24,7 +25,7 @@ pub fn run(
     flip_signs: bool,
     debit_negative: bool,
     skip_rows: u32,
-    number_format: &str,
+    number_format: Option<&str>,
     anchor_balance: Option<f64>,
     anchor_date: Option<&str>,
     create_if_not_exists: bool,
@@ -38,22 +39,8 @@ pub fn run(
     let ctx = get_context()?;
 
     // Resolve file path — support stdin via "-"
-    let file_path = resolve_file(file)?;
-
-    // Resolve account by UUID or name, creating if --create-if-not-exists
-    let account_id = match ctx.import_service.resolve_account(account) {
-        Ok(id) => id,
-        Err(_) if create_if_not_exists => {
-            let id = ctx
-                .import_service
-                .create_account(account, account_type, currency)?;
-            if !json {
-                println!("{} account '{}'", "Created".green(), account);
-            }
-            id
-        }
-        Err(e) => return Err(e),
-    };
+    let source = resolve_file(file)?;
+    let file_path = source.path();
 
     // Load profile if specified
     let loaded_profile = if let Some(profile_name) = profile {
@@ -70,9 +57,24 @@ pub fn run(
     // 1. Explicit flags (highest priority)
     // 2. Profile settings
     // 3. Auto-detection (fallback)
-    let detected = ctx.import_service.detect_columns(&file_path)?;
+    let effective_skip_rows = match &loaded_profile {
+        Some(p) if skip_rows == 0 => p.skip_rows as u32,
+        _ => skip_rows,
+    };
+    let mut detected = ctx
+        .import_service
+        .detect_columns(file_path, effective_skip_rows)?;
 
     let profile_mappings = loaded_profile.as_ref().map(|p| &p.column_mappings);
+    // Debit and credit columns win over an amount column, so they mustn't be
+    // guessed when someone has already said where the amounts are.
+    if amount_column.is_some() || profile_mappings.is_some() {
+        detected.debit = None;
+        detected.credit = None;
+    }
+    let names_amount_only =
+        amount_column.is_some() && debit_column.is_none() && credit_column.is_none();
+    let profile_split = profile_mappings.filter(|_| !names_amount_only);
 
     let mappings = ColumnMappings {
         date: date_column
@@ -92,12 +94,12 @@ pub fn run(
         ),
         debit: resolve_optional_column(
             debit_column,
-            profile_mappings.and_then(|m| m.debit.as_deref()),
+            profile_split.and_then(|m| m.debit.as_deref()),
             detected.debit.as_deref(),
         ),
         credit: resolve_optional_column(
             credit_column,
-            profile_mappings.and_then(|m| m.credit.as_deref()),
+            profile_split.and_then(|m| m.credit.as_deref()),
             detected.credit.as_deref(),
         ),
         balance: balance_column
@@ -107,14 +109,6 @@ pub fn run(
 
     // Build import options with same resolution order
     let profile_opts = loaded_profile.as_ref().map(|p| &p.options);
-    let effective_skip_rows = if skip_rows > 0 {
-        skip_rows
-    } else if let Some(p) = &loaded_profile {
-        p.skip_rows as u32
-    } else {
-        0
-    };
-
     let effective_flip_signs = flip_signs || profile_opts.map(|o| o.flip_signs).unwrap_or(false);
     let effective_debit_negative =
         debit_negative || profile_opts.map(|o| o.debit_negative).unwrap_or(false);
@@ -133,15 +127,39 @@ pub fn run(
         flip_signs: effective_flip_signs,
         debit_negative: effective_debit_negative,
         skip_rows: effective_skip_rows,
-        number_format: NumberFormat::from_str(number_format),
+        number_format: NumberFormat::from_str(
+            number_format
+                .or(profile_opts.and_then(|o| o.number_format.as_deref()))
+                .unwrap_or("us"),
+        ),
         anchor_balance: parsed_anchor_balance,
         anchor_date: parsed_anchor_date,
     };
 
+    // Resolve account by UUID or name, creating if --create-if-not-exists
+    let (account_id, created) = match ctx.import_service.resolve_account(account) {
+        Ok(id) => (id, false),
+        Err(_) if create_if_not_exists => {
+            let id = ctx
+                .import_service
+                .create_account(account, account_type, currency)?;
+            (id, true)
+        }
+        Err(e) => return Err(e),
+    };
+
     // Run import (preview or execute)
-    let result =
-        ctx.import_service
-            .import(&file_path, &account_id, &mappings, &options, dry_run)?;
+    let result = ctx
+        .import_service
+        .import(file_path, &account_id, &mappings, &options, dry_run);
+    // Resolve account name for display (via service layer)
+    let account_display = ctx.import_service.get_account_display_name(&account_id);
+    if created && (dry_run || result.is_err()) {
+        ctx.repository.delete_account(&account_id)?;
+    } else if created && !json {
+        println!("{} account '{}'", "Created".green(), account);
+    }
+    let result = result?;
 
     // Save profile if requested (only on successful non-preview import)
     if let Some(profile_name) = save_profile {
@@ -162,9 +180,6 @@ pub fn run(
         println!("{}", serde_json::to_string_pretty(&result)?);
         return Ok(());
     }
-
-    // Resolve account name for display (via service layer)
-    let account_display = ctx.import_service.get_account_display_name(&account_id);
 
     if dry_run {
         println!(
@@ -210,9 +225,10 @@ pub fn run(
 
         println!();
         println!(
-            "  Discovered: {} transactions | Skipped: {} (invalid rows)",
-            result.discovered, result.skipped
+            "  Discovered: {} transactions | Couldn't read: {} rows",
+            result.discovered, result.unreadable
         );
+        print_first_unreadable(&result);
         println!();
         println!("{}", "  Dry run — no changes applied.".yellow());
     } else {
@@ -224,8 +240,15 @@ pub fn run(
         );
         println!();
         println!("  Discovered:  {} transactions", result.discovered);
-        println!("  Skipped:     {} (duplicates/invalid)", result.skipped);
+        println!(
+            "  Skipped:     {} already imported",
+            result.skipped - result.unreadable
+        );
         println!("  Imported:    {} transactions", result.imported);
+        if result.unreadable > 0 {
+            println!("  Couldn't read: {} rows", result.unreadable);
+            print_first_unreadable(&result);
+        }
         if result.balance_snapshots_created > 0 {
             println!(
                 "  Snapshots:   {} balance snapshots",
@@ -239,29 +262,51 @@ pub fn run(
     Ok(())
 }
 
+fn print_first_unreadable(result: &ImportResult) {
+    if let Some(first) = &result.first_unreadable {
+        println!("  {}", first.to_string().yellow());
+    }
+}
+
+enum Source {
+    File(PathBuf),
+    /// Deleted again when the import is done
+    Stdin(NamedTempFile),
+}
+
+impl Source {
+    fn path(&self) -> &Path {
+        match self {
+            Source::File(path) => path,
+            Source::Stdin(file) => file.path(),
+        }
+    }
+}
+
 /// Resolve file path, handling stdin ("-") by writing to a temp file.
-fn resolve_file(file: &str) -> Result<PathBuf> {
+fn resolve_file(file: &str) -> Result<Source> {
     if file == "-" {
         // Read from stdin to temp file (ImportService needs a file path)
-        let mut buffer = String::new();
+        let mut buffer = Vec::new();
         io::stdin()
-            .read_to_string(&mut buffer)
+            .read_to_end(&mut buffer)
             .context("Failed to read CSV from stdin")?;
 
-        if buffer.trim().is_empty() {
+        if buffer.trim_ascii().is_empty() {
             anyhow::bail!("No CSV data received from stdin");
         }
 
-        let tmp_dir = std::env::temp_dir();
-        let tmp_path = tmp_dir.join("treeline_import_stdin.csv");
-        std::fs::write(&tmp_path, &buffer).context("Failed to write stdin to temp file")?;
-        Ok(tmp_path)
+        // Only this user can read it: it's a bank statement.
+        let mut temp = NamedTempFile::new().context("Failed to write stdin to temp file")?;
+        temp.write_all(&buffer)
+            .context("Failed to write stdin to temp file")?;
+        Ok(Source::Stdin(temp))
     } else {
         let path = Path::new(file);
         if !path.exists() {
             anyhow::bail!("File not found: {}", file);
         }
-        Ok(path.to_path_buf())
+        Ok(Source::File(path.to_path_buf()))
     }
 }
 

@@ -1,0 +1,90 @@
+//! `tl import`: which columns and settings it picks, and what it leaves behind.
+
+mod common;
+
+use std::io::Write;
+use std::process::{Output, Stdio};
+
+use common::Treeline;
+
+/// Import from stdin into an account called Checking.
+fn import(tl: &Treeline, csv: &str, args: &[&str]) -> Output {
+    let base = [
+        "import",
+        "-",
+        "--account",
+        "Checking",
+        "--create-if-not-exists",
+    ];
+    let temp = tl.path().join("temp");
+    std::fs::create_dir_all(&temp).unwrap();
+    let mut child = tl
+        .command(&[&base[..], args].concat())
+        .env("TMPDIR", &temp) // Mac and Linux
+        .env("TMP", &temp) // Windows
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(csv.as_bytes()).unwrap();
+    drop(stdin);
+    child.wait_with_output().unwrap()
+}
+
+const AMOUNTS: &str =
+    "SELECT string_agg(amount::DECIMAL(18,2)::VARCHAR, ' ' ORDER BY transaction_date) FROM sys_transactions";
+
+#[test]
+fn a_profile_remembers_its_number_format() {
+    let tl = Treeline::new();
+    let rent = |day| format!("Date,Amount,Description\n2026-04-{day},\"-1.234,56\",Rent\n");
+    let first = import(
+        &tl,
+        &rent("01"),
+        &["--number-format", "eu", "--save-profile", "bank"],
+    );
+    assert!(first.status.success(), "{first:?}");
+    let second = import(&tl, &rent("02"), &["--profile", "bank"]);
+    assert!(second.status.success(), "{second:?}");
+    assert_eq!(tl.value(AMOUNTS), "-1234.56 -1234.56");
+}
+
+#[test]
+fn the_amount_column_you_name_is_the_one_used() {
+    let tl = Treeline::new();
+    let csv = "Date,Value,Debit Card,Description\n2026-04-01,-9.00,1234,SHOP\n";
+    let out = import(&tl, csv, &["--amount-column", "Value"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(tl.value(AMOUNTS), "-9.00");
+}
+
+#[test]
+fn a_dry_run_or_a_failed_import_leaves_no_account_behind() {
+    let tl = Treeline::new();
+    let accounts = "SELECT count(*) FROM sys_accounts";
+    let csv = "Date,Amount\n2026-04-01,-9.00\n";
+    assert!(import(&tl, csv, &["--dry-run"]).status.success());
+    assert_eq!(tl.number(accounts), 0);
+
+    let failed = import(&tl, "Date,Amount\n2026-04-01,\"-9,00\"\n", &[]);
+    assert!(!failed.status.success(), "{failed:?}");
+    assert_eq!(tl.number(accounts), 0);
+
+    assert!(import(&tl, csv, &[]).status.success());
+    assert_eq!(tl.number(accounts), 1);
+}
+
+#[test]
+fn a_statement_from_stdin_isnt_left_on_the_computer() {
+    let tl = Treeline::new();
+    let csv = "Date,Amount\n2026-04-01,-9.00\n";
+    assert!(import(&tl, csv, &[]).status.success());
+    let left: Vec<_> = std::fs::read_dir(tl.path().join("temp"))
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .filter(|f| std::fs::read_to_string(f).is_ok_and(|t| t.contains("-9.00")))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}

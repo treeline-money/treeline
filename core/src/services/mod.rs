@@ -6,6 +6,7 @@
 mod backup;
 mod balance;
 mod compact;
+mod csv_file;
 mod demo;
 mod doctor;
 pub mod encryption;

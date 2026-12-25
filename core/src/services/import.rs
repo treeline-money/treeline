@@ -15,6 +15,7 @@ use uuid::Uuid;
 use crate::adapters::duckdb::DuckDbRepository;
 use crate::config::{ColumnMappings, Config, ImportOptions as ConfigImportOptions, ImportProfile};
 use crate::domain::{Account, BalanceSnapshot, Transaction};
+use crate::services::csv_file::{find_header, parse_amount, Amount, CsvFile, DateFormat};
 use crate::services::{CompactService, TagService};
 
 /// Number format for parsing amounts
@@ -66,6 +67,11 @@ pub struct ImportOptions {
     pub anchor_date: Option<NaiveDate>,
 }
 
+/// The column names in a CSV file
+pub fn read_headers(file_path: &Path, skip_rows: u32) -> Result<Vec<String>> {
+    Ok(CsvFile::read(file_path, skip_rows)?.headers)
+}
+
 /// Import service for CSV imports
 pub struct ImportService {
     repository: Arc<DuckDbRepository>,
@@ -98,223 +104,106 @@ impl ImportService {
         options: &ImportOptions,
         preview_only: bool,
     ) -> Result<ImportResult> {
-        // Verify account exists
-        if self.repository.get_account_by_id(account_id)?.is_none() {
-            anyhow::bail!("Account not found: {}", account_id);
-        }
+        let account = self
+            .repository
+            .get_account_by_id(account_id)?
+            .with_context(|| format!("Account not found: {}", account_id))?;
 
         let account_uuid = Uuid::parse_str(account_id).context("Invalid account ID")?;
 
-        // Read CSV with optional row skipping
-        let (headers, records) = if options.skip_rows > 0 {
-            // Use raw reader to skip rows before header
-            use std::fs::File;
-            use std::io::{BufRead, BufReader};
+        let file = CsvFile::read(file_path, options.skip_rows)?;
 
-            let file = File::open(file_path).context("Failed to open CSV file")?;
-            let buf_reader = BufReader::new(file);
-            let mut lines = buf_reader.lines();
-
-            // Skip leading rows
-            for _ in 0..options.skip_rows {
-                lines.next();
-            }
-
-            // Read header line
-            let header_line = lines
-                .next()
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "No header row found after skipping {} rows",
-                        options.skip_rows
-                    )
-                })?
-                .context("Failed to read header line")?;
-
-            // Detect delimiter (semicolon common in EU, comma in US)
-            let semicolons = header_line.matches(';').count();
-            let commas = header_line.matches(',').count();
-            let tabs = header_line.matches('\t').count();
-            let delimiter = if semicolons > commas && semicolons > tabs {
-                b';'
-            } else if tabs > commas && tabs > semicolons {
-                b'\t'
-            } else {
-                b','
-            };
-
-            // Parse headers using csv crate with detected delimiter
-            let mut header_reader = csv::ReaderBuilder::new()
-                .has_headers(false)
-                .delimiter(delimiter)
-                .from_reader(header_line.as_bytes());
-
-            let header_record = header_reader
-                .records()
-                .next()
-                .ok_or_else(|| anyhow::anyhow!("Empty header line"))?
-                .context("Failed to parse header line")?;
-
-            // Clean headers: trim and strip # prefix
-            let headers: Vec<String> = header_record
+        // A column that was asked for but isn't there is an error. Going on
+        // without it would lose half of the amounts, or every description.
+        let column = |kind: &str, name: &str| {
+            file.headers
                 .iter()
-                .map(|h| h.trim().trim_start_matches('#').to_string())
-                .collect();
-
-            // Collect remaining lines as data
-            let remaining_content: String =
-                lines.filter_map(|l| l.ok()).collect::<Vec<_>>().join("\n");
-
-            // Parse remaining content as CSV records with same delimiter
-            let mut data_reader = csv::ReaderBuilder::new()
-                .has_headers(false)
-                .delimiter(delimiter)
-                .from_reader(remaining_content.as_bytes());
-
-            let records: Vec<csv::StringRecord> =
-                data_reader.records().filter_map(|r| r.ok()).collect();
-
-            (headers, records)
-        } else {
-            // Standard path: first row is header
-            let mut reader =
-                csv::Reader::from_path(file_path).context("Failed to read CSV file")?;
-
-            // Clean headers: trim and strip # prefix
-            let headers: Vec<String> = reader
-                .headers()?
-                .iter()
-                .map(|h| h.trim().trim_start_matches('#').to_string())
-                .collect();
-
-            let records: Vec<csv::StringRecord> = reader.records().filter_map(|r| r.ok()).collect();
-
-            (headers, records)
+                .position(|h| h == name)
+                .with_context(|| format!("{} column '{}' not found", kind, name))
         };
-
-        // Find column indices
-        let date_idx = headers
-            .iter()
-            .position(|h| h == mappings.date.as_str())
-            .context(format!("Date column '{}' not found", mappings.date))?;
-
-        // Check for debit/credit columns first, fall back to amount
-        let debit_idx = mappings
-            .debit
-            .as_ref()
-            .and_then(|d| headers.iter().position(|h| h == d.as_str()));
-        let credit_idx = mappings
-            .credit
-            .as_ref()
-            .and_then(|c| headers.iter().position(|h| h == c.as_str()));
-
-        let amount_idx = if debit_idx.is_some() || credit_idx.is_some() {
-            None
-        } else {
-            Some(
-                headers
-                    .iter()
-                    .position(|h| h == mappings.amount.as_str())
-                    .context(format!("Amount column '{}' not found", mappings.amount))?,
-            )
+        let optional = |kind: &str, name: &Option<String>| {
+            name.as_deref()
+                .filter(|n| !n.is_empty())
+                .map(|n| column(kind, n))
+                .transpose()
         };
-
-        let desc_idx = mappings
-            .description
-            .as_ref()
-            .and_then(|d| headers.iter().position(|h| h == d.as_str()));
-
+        let date_idx = column("Date", &mappings.date)?;
+        let debit_idx = optional("Debit", &mappings.debit)?;
+        let credit_idx = optional("Credit", &mappings.credit)?;
+        // Debit/credit columns take the place of an amount column.
+        let amount_idx = match (debit_idx, credit_idx) {
+            (None, None) => Some(column("Amount", &mappings.amount)?),
+            _ => None,
+        };
+        let desc_idx = optional("Description", &mappings.description)?;
         // Optional balance column for running balance snapshots
-        let balance_idx = mappings
-            .balance
-            .as_ref()
-            .and_then(|b| headers.iter().position(|h| h == b.as_str()));
+        let balance_idx = optional("Balance", &mappings.balance)?;
 
-        let mut transactions = Vec::new();
-        let mut skipped = 0;
-        // Track end-of-day balances: for each date, store the last balance seen
-        let mut end_of_day_balances: HashMap<NaiveDate, Decimal> = HashMap::new();
-        // Track per-row balance for preview display
-        let mut preview_balances: Vec<Option<String>> = Vec::new();
+        let date_format = DateFormat::detect(
+            file.rows
+                .iter()
+                .filter_map(|r| r.fields.as_ref()?.get(date_idx)),
+            writes_day_first(&account, options.number_format, file.delimiter),
+        );
 
-        for record in &records {
-            // Parse date
-            let date_str = record.get(date_idx).unwrap_or("");
-            let date = parse_date(date_str);
-            if date.is_none() {
-                skipped += 1;
-                continue;
-            }
-            let date = date.unwrap();
+        // What's in the file, oldest first
+        let mut parsed: Vec<(Transaction, Option<Decimal>)> = Vec::new();
+        let mut unreadable = 0i64;
+        let mut first_unreadable = None;
 
-            // Parse amount from either amount column or debit/credit columns
-            let amount = if let Some(amt_idx) = amount_idx {
-                let amount_str = record.get(amt_idx).unwrap_or("");
-                parse_amount_with_format(amount_str, options.number_format)
-            } else {
-                // Handle debit/credit columns
-                // Preserve sign from CSV, only negate if debit_negative option is set
-                let debit = debit_idx.and_then(|i| record.get(i)).and_then(|s| {
-                    if s.is_empty() {
-                        None
-                    } else {
-                        parse_amount_with_format(s, options.number_format)
-                    }
-                });
-                let credit = credit_idx.and_then(|i| record.get(i)).and_then(|s| {
-                    if s.is_empty() {
-                        None
-                    } else {
-                        parse_amount_with_format(s, options.number_format)
-                    }
-                });
-
-                match (debit, credit) {
-                    (Some(d), None) => {
-                        // Debit: preserve sign from CSV by default
-                        // If debit_negative is true, negate positive values (for unsigned CSVs)
-                        let d = if options.debit_negative && d > Decimal::ZERO {
-                            -d
-                        } else {
-                            d
-                        };
-                        Some(d)
-                    }
-                    (None, Some(c)) => {
-                        // Credit: incoming money (preserve sign)
-                        Some(c)
-                    }
-                    (Some(d), Some(c)) => {
-                        // Both present: use the one with larger absolute value
-                        if d.abs() >= c.abs() {
-                            let d = if options.debit_negative && d > Decimal::ZERO {
-                                -d
-                            } else {
-                                d
-                            };
-                            Some(d)
-                        } else {
-                            Some(c)
-                        }
-                    }
-                    (None, None) => None,
-                }
+        for row in &file.rows {
+            let amount_at = |i: usize| {
+                let text = row.fields.as_ref()?.get(i)?;
+                parse_amount(text, options.number_format)
+            };
+            // Unlike an empty cell, or the "-" that some banks put there
+            let garbled = |i: usize| {
+                let text = row.fields.as_ref().and_then(|f| f.get(i));
+                text.is_some_and(|t| t.contains(|c: char| c.is_ascii_digit()))
+            };
+            let date = row
+                .fields
+                .as_ref()
+                .and_then(|f| date_format.parse(f.get(date_idx)?));
+            // Preserve sign from CSV, only negate if debit_negative option is set
+            let debit = debit_idx.and_then(amount_at).map(|d| match d {
+                Amount::Plain(v) if options.debit_negative => Amount::Plain(-v.abs()),
+                d => d,
+            });
+            let credit = credit_idx.and_then(amount_at);
+            let amount = match (amount_idx, debit, credit) {
+                (Some(i), _, _) => amount_at(i),
+                // An amount next to a 0 mustn't be lost because it can't be read
+                (None, None, _) if debit_idx.is_some_and(garbled) => None,
+                (None, _, None) if credit_idx.is_some_and(garbled) => None,
+                // Both present: one of them is normally 0
+                (None, Some(d), Some(c)) if d.value().abs() < c.value().abs() => Some(c),
+                (None, d, c) => d.or(c),
             };
 
-            if amount.is_none() {
-                skipped += 1;
+            let (Some(date), Some(amount)) = (date, amount) else {
+                unreadable += 1;
+                first_unreadable.get_or_insert(Unreadable {
+                    line: row.line,
+                    problem: match (&row.fields, date) {
+                        (None, _) => "the columns don't line up with the headers",
+                        (_, None) => "the date isn't in a format Treeline knows",
+                        _ => "the amount can't be read in this number format",
+                    },
+                });
                 continue;
-            }
-
-            let mut amount = amount.unwrap();
+            };
 
             // Apply flip_signs if requested (for credit card statements)
-            if options.flip_signs {
-                amount = -amount;
-            }
+            let amount = match amount {
+                Amount::Plain(v) if options.flip_signs => -v,
+                a => a.value(),
+            };
 
             // Get description
-            let description = desc_idx.and_then(|i| record.get(i)).map(|s| s.to_string());
+            let description = desc_idx
+                .and_then(|i| row.fields.as_ref()?.get(i))
+                .map(|s| s.to_string());
 
             // Generate fingerprint for deduplication
             let fingerprint =
@@ -325,30 +214,26 @@ impl ImportService {
             // Use dedicated csv_fingerprint column for deduplication
             tx.csv_fingerprint = Some(fingerprint.clone());
 
-            transactions.push(tx);
-
-            // Collect balance for end-of-day snapshot (if balance column is mapped)
-            // We store the last balance seen for each date as we iterate through rows
-            // Also capture raw balance for preview display
-            let row_balance = if let Some(bal_idx) = balance_idx {
-                if let Some(balance_str) = record.get(bal_idx) {
-                    if let Some(balance) =
-                        parse_amount_with_format(balance_str, options.number_format)
-                    {
-                        // Overwrite - we want the last balance for each date in CSV order
-                        end_of_day_balances.insert(date, balance);
-                        Some(balance.to_string())
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            preview_balances.push(row_balance);
+            parsed.push((tx, balance_idx.and_then(amount_at).map(Amount::value)));
         }
+
+        if newest_first(&parsed) {
+            parsed.reverse();
+        }
+
+        // Track end-of-day balances: for each date, store the last balance seen
+        let mut end_of_day_balances: HashMap<NaiveDate, Decimal> = HashMap::new();
+        for (tx, balance) in &parsed {
+            if let Some(balance) = balance {
+                end_of_day_balances.insert(tx.transaction_date, *balance);
+            }
+        }
+        // Per-row balance for preview display
+        let preview_balances: Vec<Option<String>> = parsed
+            .iter()
+            .map(|(_, balance)| balance.map(|b| b.to_string()))
+            .collect();
+        let transactions: Vec<Transaction> = parsed.into_iter().map(|(tx, _)| tx).collect();
 
         // Track discovered count (valid transactions before deduplication)
         let discovered = transactions.len() as i64;
@@ -437,7 +322,9 @@ impl ImportService {
                 batch_id,
                 discovered,
                 imported: 0, // Not importing in preview
-                skipped: skipped as i64,
+                skipped: unreadable,
+                unreadable,
+                first_unreadable,
                 fingerprints_checked: 0,      // Not checking in preview
                 balance_snapshots_created: 0, // Not creating in preview
                 preview: true,
@@ -456,6 +343,10 @@ impl ImportService {
                         .collect(),
                 ),
             });
+        }
+
+        if let (true, Some(first)) = (transactions.is_empty(), &first_unreadable) {
+            anyhow::bail!("None of the rows could be read. {}", first);
         }
 
         // Deduplicate using count-based logic:
@@ -580,7 +471,9 @@ impl ImportService {
             batch_id,
             discovered,
             imported,
-            skipped: skipped + duplicate_count,
+            skipped: unreadable + duplicate_count,
+            unreadable,
+            first_unreadable,
             fingerprints_checked,
             balance_snapshots_created,
             preview: false,
@@ -744,184 +637,100 @@ impl ImportService {
     /// Auto-detect column mapping from CSV headers
     ///
     /// Returns best-guess mapping for date, amount, description, and optionally debit/credit columns.
-    /// Matches Python CLI behavior with same pattern matching.
-    pub fn detect_columns(&self, file_path: &Path) -> Result<DetectedColumns> {
-        let mut reader = csv::Reader::from_path(file_path).context("Failed to read CSV file")?;
-
-        let headers: Vec<String> = reader.headers()?.iter().map(|h| h.to_string()).collect();
-
-        let date_patterns = [
-            "date",
-            "transaction date",
-            "trans date",
-            "txn date",
-            "txndate",
-            "posted",
-            "post date",
-            "dt",
-        ];
-        let desc_patterns = [
-            "description",
-            "desc",
-            "memo",
-            "payee",
-            "merchant",
-            "details",
-            "narration",
-        ];
-        let amount_patterns = ["amount", "amt", "total", "transaction amount"];
-        let debit_patterns = ["debit", "dr", "withdrawal", "debit amount"];
-        let credit_patterns = ["credit", "cr", "deposit", "credit amount"];
-
+    pub fn detect_columns(&self, file_path: &Path, skip_rows: u32) -> Result<DetectedColumns> {
+        let headers = CsvFile::read(file_path, skip_rows)?.headers;
         let mut detected = DetectedColumns::default();
 
-        // Find date column
-        for header in &headers {
-            let header_lower = header.to_lowercase();
-            if date_patterns.iter().any(|p| header_lower.contains(p)) {
-                detected.date = Some(header.clone());
-                break;
-            }
-        }
+        detected.date = find_header(
+            &headers,
+            &[
+                "date",
+                "transaction date",
+                "trans date",
+                "txn date",
+                "posted",
+                "post date",
+                "dt",
+            ],
+            |_| true,
+        )
+        .cloned();
+        let free = |h: &str| detected.date.as_deref() != Some(h);
 
-        // Find amount column (prefer single amount column)
-        for header in &headers {
-            let header_lower = header.to_lowercase();
-            if amount_patterns.iter().any(|p| header_lower.contains(p)) {
-                detected.amount = Some(header.clone());
-                break;
-            }
-        }
+        const DEBIT: &[&str] = &["debit", "dr", "withdrawal", "withdrawals"];
+        const CREDIT: &[&str] = &["credit", "cr", "deposit", "deposits"];
+        let is = |h: &str, kind: &[&str]| find_header(&[h.to_string()], kind, |_| true).is_some();
 
-        // If no 'amount' found, check for debit/credit
+        // Prefer a single amount column. "Debit Amount" holds only half of them.
+        detected.amount = find_header(
+            &headers,
+            &["amount", "amt", "total", "transaction amount"],
+            |h| free(h) && is(h, DEBIT) == is(h, CREDIT),
+        )
+        .cloned();
         if detected.amount.is_none() {
-            for header in &headers {
-                let header_lower = header.to_lowercase();
-                if debit_patterns.iter().any(|p| header_lower.contains(p)) {
-                    detected.debit = Some(header.clone());
-                }
-                if credit_patterns.iter().any(|p| header_lower.contains(p)) {
-                    detected.credit = Some(header.clone());
-                }
-            }
+            detected.debit = find_header(&headers, DEBIT, free).cloned();
+            detected.credit = find_header(&headers, CREDIT, |h| {
+                free(h) && detected.debit.as_deref() != Some(h)
+            })
+            .cloned();
         }
 
-        // Find description column
-        for header in &headers {
-            let header_lower = header.to_lowercase();
-            // Skip if this is the date column
-            if detected.date.as_ref() == Some(header) {
-                continue;
-            }
-            if desc_patterns.iter().any(|p| header_lower.contains(p)) {
-                detected.description = Some(header.clone());
-                break;
-            }
-        }
-
-        // Fallback for description
-        if detected.description.is_none() {
-            let fallback_patterns = ["name", "type", "ref", "reference", "category"];
-            for header in &headers {
-                let header_lower = header.to_lowercase();
-                if detected.date.as_ref() == Some(header) {
-                    continue;
-                }
-                if fallback_patterns.iter().any(|p| header_lower.contains(p)) {
-                    detected.description = Some(header.clone());
-                    break;
-                }
-            }
-        }
+        let taken = [
+            &detected.date,
+            &detected.amount,
+            &detected.debit,
+            &detected.credit,
+        ];
+        let free = |h: &str| !taken.iter().any(|t| t.as_deref() == Some(h));
+        let description = find_header(
+            &headers,
+            &[
+                "description",
+                "desc",
+                "memo",
+                "payee",
+                "merchant",
+                "details",
+                "narration",
+            ],
+            free,
+        )
+        .or_else(|| {
+            find_header(
+                &headers,
+                &["name", "type", "ref", "reference", "category"],
+                free,
+            )
+        })
+        .cloned();
+        detected.description = description;
 
         Ok(detected)
     }
 }
 
-fn parse_date(s: &str) -> Option<NaiveDate> {
-    // Try common formats
-    let formats = [
-        "%Y-%m-%d", "%m/%d/%Y", "%d/%m/%Y", "%m-%d-%Y", "%d-%m-%Y", "%Y/%m/%d",
-    ];
-
-    for fmt in &formats {
-        if let Ok(date) = NaiveDate::parse_from_str(s, fmt) {
-            return Some(date);
-        }
-    }
-    None
+/// Whether 05/04 most likely means 5 April, if the file itself doesn't tell.
+fn writes_day_first(account: &Account, numbers: NumberFormat, delimiter: u8) -> bool {
+    numbers != NumberFormat::Us
+        || delimiter == b';'
+        || !matches!(account.currency.as_str(), "USD" | "CAD" | "")
 }
 
-/// Strip currency suffix from amount string (e.g., "100.50 PLN" -> "100.50")
-fn strip_currency_suffix(s: &str) -> &str {
-    const CURRENCIES: &[&str] = &[
-        "PLN", "EUR", "USD", "GBP", "CHF", "CZK", "SEK", "NOK", "DKK", "CAD", "AUD", "JPY", "CNY",
-        "INR", "BRL", "MXN", "KRW", "RUB",
-    ];
-    let s = s.trim();
-    for currency in CURRENCIES {
-        if s.ends_with(currency) {
-            return s[..s.len() - currency.len()].trim();
+/// Whether a file starts with the newest transaction, as most banks' do. The
+/// running balance shows it best, because some only turn the days around.
+fn newest_first(rows: &[(Transaction, Option<Decimal>)]) -> bool {
+    let mut votes = 0;
+    for pair in rows.windows(2) {
+        if let [(a, Some(before)), (b, Some(after))] = pair {
+            let change = (after - before).abs();
+            votes += (change == a.amount.abs()) as i32 - (change == b.amount.abs()) as i32;
         }
     }
-    s
-}
-
-#[allow(dead_code)]
-fn parse_amount(s: &str) -> Option<Decimal> {
-    parse_amount_with_format(s, NumberFormat::Us)
-}
-
-fn parse_amount_with_format(s: &str, format: NumberFormat) -> Option<Decimal> {
-    let s = s.trim();
-    if s.is_empty() {
-        return None;
+    match (votes, rows.first(), rows.last()) {
+        (0, Some((first, _)), Some((last, _))) => first.transaction_date > last.transaction_date,
+        _ => votes > 0,
     }
-
-    // Strip currency suffix first
-    let s = strip_currency_suffix(s);
-
-    // Handle parentheses notation for negative numbers: (100.00) -> -100.00
-    let (is_negative, s) = if s.starts_with('(') && s.ends_with(')') {
-        (true, &s[1..s.len() - 1])
-    } else {
-        (false, s)
-    };
-
-    // Normalize based on format
-    let normalized = match format {
-        NumberFormat::Us => {
-            // US: 1,234.56 - remove commas, keep dots
-            s.replace(',', "")
-        }
-        NumberFormat::Eu => {
-            // EU: 1.234,56 - remove dots (thousands), convert comma to dot (decimal)
-            s.replace('.', "").replace(',', ".")
-        }
-        NumberFormat::EuSpace => {
-            // EU with space: 1 234,56 - remove spaces, convert comma to dot
-            s.replace(' ', "").replace(',', ".")
-        }
-    };
-
-    // Keep only digits, dot, minus
-    let cleaned: String = normalized
-        .chars()
-        .filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
-        .collect();
-
-    if cleaned.is_empty() {
-        return None;
-    }
-
-    let mut amount: Decimal = cleaned.parse().ok()?;
-
-    // Apply parentheses negation
-    if is_negative && amount > Decimal::ZERO {
-        amount = -amount;
-    }
-
-    Some(amount)
 }
 
 /// Generate a fingerprint for transaction deduplication
@@ -1013,6 +822,10 @@ pub struct ImportResult {
     pub imported: i64,
     /// Skipped transactions (invalid or duplicate)
     pub skipped: i64,
+    /// Rows that couldn't be read. They're part of `skipped`.
+    pub unreadable: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_unreadable: Option<Unreadable>,
     /// Number of fingerprints checked for deduplication
     pub fingerprints_checked: i64,
     /// Number of balance snapshots created from running balance column
@@ -1022,6 +835,19 @@ pub struct ImportResult {
     /// Transaction previews (only in preview mode)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transactions: Option<Vec<TransactionPreview>>,
+}
+
+/// Where to look in the file. Never the text itself, which is private.
+#[derive(Debug, Clone, Serialize)]
+pub struct Unreadable {
+    pub line: u64,
+    pub problem: &'static str,
+}
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Line {}: {}", self.line, self.problem)
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -1047,142 +873,4 @@ fn format_account_list(accounts: &[&Account]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // ==========================================================================
-    // parse_amount tests - US format (current behavior)
-    // ==========================================================================
-
-    #[test]
-    fn test_parse_amount_simple_positive() {
-        assert_eq!(parse_amount("100.50"), Some(Decimal::new(10050, 2)));
-    }
-
-    #[test]
-    fn test_parse_amount_simple_negative() {
-        assert_eq!(parse_amount("-50.25"), Some(Decimal::new(-5025, 2)));
-    }
-
-    #[test]
-    fn test_parse_amount_with_comma_thousands() {
-        // US format: 1,234.56
-        assert_eq!(parse_amount("1,234.56"), Some(Decimal::new(123456, 2)));
-    }
-
-    #[test]
-    fn test_parse_amount_with_currency_symbol() {
-        assert_eq!(parse_amount("$100.00"), Some(Decimal::new(10000, 2)));
-        assert_eq!(parse_amount("-$50.00"), Some(Decimal::new(-5000, 2)));
-    }
-
-    #[test]
-    fn test_parse_amount_parentheses_negative() {
-        // Accounting notation: (100.00) means -100.00
-        assert_eq!(parse_amount("(100.00)"), Some(Decimal::new(-10000, 2)));
-        assert_eq!(parse_amount("(1,234.56)"), Some(Decimal::new(-123456, 2)));
-    }
-
-    #[test]
-    fn test_parse_amount_with_whitespace() {
-        assert_eq!(parse_amount("  100.50  "), Some(Decimal::new(10050, 2)));
-    }
-
-    #[test]
-    fn test_parse_amount_empty_string() {
-        assert_eq!(parse_amount(""), None);
-    }
-
-    #[test]
-    fn test_parse_amount_invalid() {
-        assert_eq!(parse_amount("abc"), None);
-    }
-
-    // ==========================================================================
-    // parse_date tests
-    // ==========================================================================
-
-    #[test]
-    fn test_parse_date_iso_format() {
-        // YYYY-MM-DD (ISO)
-        assert_eq!(
-            parse_date("2024-01-15"),
-            Some(NaiveDate::from_ymd_opt(2024, 1, 15).unwrap())
-        );
-    }
-
-    #[test]
-    fn test_parse_date_us_format() {
-        // MM/DD/YYYY (US)
-        assert_eq!(
-            parse_date("12/03/2025"),
-            Some(NaiveDate::from_ymd_opt(2025, 12, 3).unwrap())
-        );
-    }
-
-    #[test]
-    fn test_parse_date_invalid() {
-        assert_eq!(parse_date("not-a-date"), None);
-        assert_eq!(parse_date(""), None);
-    }
-
-    // ==========================================================================
-    // European format tests - with proper format parameter
-    // ==========================================================================
-
-    #[test]
-    fn test_parse_amount_european_format_comma_decimal() {
-        // EU format: 1.234,56 (dot=thousands, comma=decimal)
-        let result = parse_amount_with_format("1.234,56", NumberFormat::Eu);
-        assert_eq!(
-            result,
-            Some(Decimal::new(123456, 2)),
-            "EU format 1.234,56 should parse as 1234.56"
-        );
-    }
-
-    #[test]
-    fn test_parse_amount_european_space_thousands() {
-        // EU format with space thousands: 8 019,40 PLN
-        let result = parse_amount_with_format("8 019,40 PLN", NumberFormat::EuSpace);
-        assert_eq!(
-            result,
-            Some(Decimal::new(801940, 2)),
-            "EU format '8 019,40 PLN' should parse as 8019.40"
-        );
-    }
-
-    #[test]
-    fn test_parse_amount_currency_suffix() {
-        // Amount with currency suffix (common in EU exports)
-        // Now works with any format because currency stripping is format-independent
-        let result = parse_amount_with_format("100,50 EUR", NumberFormat::Eu);
-        assert_eq!(
-            result,
-            Some(Decimal::new(10050, 2)),
-            "Amount with EUR suffix should parse correctly"
-        );
-    }
-
-    #[test]
-    fn test_parse_amount_us_with_currency_suffix() {
-        // US format with currency suffix
-        let result = parse_amount("100.50 USD");
-        assert_eq!(
-            result,
-            Some(Decimal::new(10050, 2)),
-            "US format with USD suffix should parse correctly"
-        );
-    }
-
-    #[test]
-    fn test_number_format_from_str() {
-        assert_eq!(NumberFormat::from_str("us"), NumberFormat::Us);
-        assert_eq!(NumberFormat::from_str("eu"), NumberFormat::Eu);
-        assert_eq!(NumberFormat::from_str("eu_space"), NumberFormat::EuSpace);
-        assert_eq!(NumberFormat::from_str("unknown"), NumberFormat::Us); // default
-    }
 }

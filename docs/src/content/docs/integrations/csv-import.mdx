@@ -43,6 +43,12 @@ Select your region's format if amounts look wrong:
 - **EU**: `1.234,56` (period thousands, comma decimal)
 - **EU**: `1 234,56` (space thousands, comma decimal)
 
+Amounts that don't fit the format you chose are reported, not guessed at.
+
+## Dates
+
+Treeline works out the date format from the whole file. If a file could be read either way (`05/04/2026` with no day after the 12th), it takes the month first for accounts in US or Canadian dollars, and the day first for other currencies and European number formats. Check the dates in the preview.
+
 ## Import Profiles
 
 Save your settings for repeat imports:
@@ -58,6 +64,8 @@ Next time, select the profile to auto-apply column mappings and settings.
 **Wrong sign direction** - Try "Flip signs"
 
 **Amounts look wrong** - Check number format (US vs EU)
+
+**Some rows weren't imported** - `tl import` says how many rows it couldn't read, and where the first one is
 
 **Description is blank** - Map a different column (Memo, Payee, Details)
 

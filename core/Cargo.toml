@@ -42,6 +42,7 @@ sqlparser.workspace = true
 
 # CSV parsing
 csv.workspace = true
+encoding_rs.workspace = true
 
 # Crypto
 rand.workspace = true
@@ -72,3 +73,4 @@ libc = "0.2"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+proptest = { version = "=1.5.0", default-features = false, features = ["std"] }

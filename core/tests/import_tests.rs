@@ -1,0 +1,348 @@
+//! Importing whole files the way banks write them, up to what ends up stored.
+
+use std::sync::Arc;
+
+use tempfile::TempDir;
+use treeline_core::adapters::duckdb::DuckDbRepository;
+use treeline_core::config::ColumnMappings;
+use treeline_core::services::import::ImportResult;
+use treeline_core::services::{ImportOptions, ImportService, NumberFormat};
+
+struct Bank {
+    dir: TempDir,
+    repo: Arc<DuckDbRepository>,
+    service: ImportService,
+    account: String,
+}
+
+impl Bank {
+    fn new(currency: &str) -> Self {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().to_path_buf();
+        let repo = Arc::new(DuckDbRepository::new(&path.join("data.duckdb"), None).unwrap());
+        repo.ensure_schema().unwrap();
+        let service = ImportService::new(repo.clone(), path);
+        let account = service
+            .create_account("Checking", None, Some(currency))
+            .unwrap();
+        Self {
+            dir,
+            repo,
+            service,
+            account,
+        }
+    }
+
+    /// Import with the columns Treeline finds by itself.
+    fn try_import(
+        &self,
+        csv: impl AsRef<[u8]>,
+        options: ImportOptions,
+        preview: bool,
+    ) -> anyhow::Result<ImportResult> {
+        let file = self.dir.path().join("bank.csv");
+        std::fs::write(&file, csv).unwrap();
+        let found = self.service.detect_columns(&file, options.skip_rows)?;
+        let headers = treeline_core::services::import::read_headers(&file, options.skip_rows)?;
+        let mappings = ColumnMappings {
+            date: found.date.unwrap_or_default(),
+            amount: found.amount.unwrap_or_default(),
+            description: found.description,
+            debit: found.debit,
+            credit: found.credit,
+            balance: headers.into_iter().find(|h| h == "Balance"),
+        };
+        self.service
+            .import(&file, &self.account, &mappings, &options, preview)
+    }
+
+    fn import(&self, csv: impl AsRef<[u8]>) -> ImportResult {
+        self.try_import(csv, ImportOptions::default(), false)
+            .unwrap()
+    }
+
+    fn rows(&self, sql: &str) -> Vec<String> {
+        let result = self.repo.execute_query(sql).unwrap();
+        result
+            .rows
+            .iter()
+            .map(|r| {
+                let cells = r
+                    .iter()
+                    .map(|v| v.as_str().map_or(v.to_string(), String::from));
+                cells.collect::<Vec<_>>().join(" ")
+            })
+            .collect()
+    }
+
+    fn transactions(&self) -> Vec<String> {
+        self.rows(
+            "SELECT transaction_date::VARCHAR, amount::DECIMAL(18,2)::VARCHAR, description
+             FROM sys_transactions ORDER BY transaction_date, amount",
+        )
+    }
+
+    fn balances(&self) -> Vec<String> {
+        self.rows(
+            "SELECT snapshot_time::DATE::VARCHAR, balance::DECIMAL(18,2)::VARCHAR
+             FROM sys_balance_snapshots ORDER BY 1, 2",
+        )
+    }
+}
+
+#[test]
+fn day_first_dates_are_read_the_same_way_in_the_whole_file() {
+    let bank = Bank::new("USD");
+    bank.import("Date,Amount,Description\n05/04/2026,-1.00,A\n13/04/2026,-2.00,B\n");
+    assert_eq!(
+        bank.transactions(),
+        ["2026-04-05 -1.00 A", "2026-04-13 -2.00 B"]
+    );
+}
+
+#[test]
+fn the_currency_decides_dates_that_could_be_either() {
+    for (currency, expected) in [("USD", "2026-05-04 -1.00 A"), ("GBP", "2026-04-05 -1.00 A")] {
+        let bank = Bank::new(currency);
+        bank.import("Date,Amount,Description\n05/04/2026,-1.00,A\n");
+        assert_eq!(bank.transactions(), [expected]);
+    }
+}
+
+#[test]
+fn short_years_are_in_this_century() {
+    let bank = Bank::new("USD");
+    bank.import("Date,Amount,Description\n04/05/26,-1.00,A\n");
+    assert_eq!(bank.transactions(), ["2026-04-05 -1.00 A"]);
+}
+
+#[test]
+fn every_way_to_write_a_minus_is_spending() {
+    let bank = Bank::new("USD");
+    bank.import(
+        "Date,Amount,Description\n2026-04-01,\u{2212}5.00,A\n2026-04-02,5.00-,B\n2026-04-03,5.00 DR,C\n",
+    );
+    assert_eq!(
+        bank.transactions(),
+        [
+            "2026-04-01 -5.00 A",
+            "2026-04-02 -5.00 B",
+            "2026-04-03 -5.00 C"
+        ]
+    );
+}
+
+#[test]
+fn flipping_signs_leaves_marked_amounts_alone() {
+    let bank = Bank::new("USD");
+    let options = ImportOptions {
+        flip_signs: true,
+        ..Default::default()
+    };
+    let csv = "Date,Amount,Description\n2026-04-01,20.00,SHOP\n2026-04-02,20.00 CR,PAYMENT\n";
+    bank.try_import(csv, options, false).unwrap();
+    assert_eq!(
+        bank.transactions(),
+        ["2026-04-01 -20.00 SHOP", "2026-04-02 20.00 PAYMENT"]
+    );
+}
+
+#[test]
+fn rows_may_end_with_a_comma() {
+    let bank = Bank::new("USD");
+    bank.import(
+        "Posting Date,Description,Amount,Balance\n04/01/2026,\"SHOP\",-10.00,90.00,\n04/02/2026,PAY,50.00,140.00,\n",
+    );
+    assert_eq!(
+        bank.transactions(),
+        ["2026-04-01 -10.00 SHOP", "2026-04-02 50.00 PAY"]
+    );
+}
+
+#[test]
+fn rows_with_shifted_columns_are_reported_and_not_imported() {
+    let bank = Bank::new("USD");
+    let result =
+        bank.import("Date,Description,Amount\n2026-04-01,SHOP, INC,-10.00\n2026-04-02,PAY,50.00\n");
+    assert_eq!(bank.transactions(), ["2026-04-02 50.00 PAY"]);
+    assert_eq!((result.unreadable, result.skipped), (1, 1));
+    assert_eq!(result.first_unreadable.unwrap().line, 2);
+}
+
+#[test]
+fn a_quote_that_never_closes_is_reported() {
+    let bank = Bank::new("USD");
+    let result = bank.import(
+        "Date,Amount,Description\n2026-04-01,-1.00,A\n2026-04-02,-2.00,\"B\n2026-04-03,-3.00,C\n",
+    );
+    assert_eq!(bank.transactions(), ["2026-04-01 -1.00 A"]);
+    assert_eq!(result.first_unreadable.unwrap().line, 3);
+}
+
+#[test]
+fn older_text_encodings_keep_their_rows() {
+    let bank = Bank::new("USD");
+    bank.import(b"Date,Amount,Description\n2026-04-01,-3.00,Caf\xe9\n2026-04-02,-4.00,Shop\n");
+    assert_eq!(
+        bank.transactions(),
+        ["2026-04-01 -3.00 Café", "2026-04-02 -4.00 Shop"]
+    );
+}
+
+#[test]
+fn a_european_file_needs_only_its_number_format() {
+    let bank = Bank::new("EUR");
+    let csv = "Date;Amount;Description\n05.04.2026;-1.234,50;Rent\n";
+    let options = |number_format| ImportOptions {
+        number_format,
+        ..Default::default()
+    };
+    let error = bank
+        .try_import(csv, options(NumberFormat::Us), false)
+        .unwrap_err();
+    assert!(error.to_string().contains("number format"), "{error}");
+    assert!(!error.to_string().contains("1.234"), "{error}");
+    assert!(bank.transactions().is_empty());
+
+    bank.try_import(csv, options(NumberFormat::Eu), false)
+        .unwrap();
+    assert_eq!(bank.transactions(), ["2026-04-05 -1234.50 Rent"]);
+}
+
+#[test]
+fn a_description_isnt_a_credit_column() {
+    let bank = Bank::new("USD");
+    let options = ImportOptions {
+        debit_negative: true,
+        ..Default::default()
+    };
+    let csv = "Date,Debit,Credit,Description\n2026-04-01,12.00,,SHOP\n2026-04-02,,500.00,PAYROLL 7208987070\n";
+    bank.try_import(csv, options, false).unwrap();
+    assert_eq!(
+        bank.transactions(),
+        [
+            "2026-04-01 -12.00 SHOP",
+            "2026-04-02 500.00 PAYROLL 7208987070"
+        ]
+    );
+}
+
+#[test]
+fn debit_and_credit_amounts_are_both_found() {
+    let bank = Bank::new("USD");
+    bank.import(
+        "Date,Description,Debit Amount,Credit Amount\n2026-04-01,SHOP,-12.00,\n2026-04-02,PAY,,500.00\n",
+    );
+    assert_eq!(
+        bank.transactions(),
+        ["2026-04-01 -12.00 SHOP", "2026-04-02 500.00 PAY"]
+    );
+}
+
+#[test]
+fn an_unreadable_debit_isnt_imported_as_its_zero_credit() {
+    let bank = Bank::new("USD");
+    let result = bank.import(
+        "Date,Debit,Credit\n2026-04-01,\"-12,50\",0\n2026-04-02,0,\"99,50\"\n2026-04-03,-,5.00\n2026-04-04,-6.00,0\n",
+    );
+    assert_eq!(result.unreadable, 2);
+    let amounts = "SELECT amount::DECIMAL(18,2)::VARCHAR FROM sys_transactions ORDER BY amount";
+    assert_eq!(bank.rows(amounts), ["-6.00", "5.00"]);
+}
+
+#[test]
+fn a_missing_column_is_an_error() {
+    let bank = Bank::new("USD");
+    let file = bank.dir.path().join("bank.csv");
+    std::fs::write(&file, "Date,Money In\n2026-04-01,5.00\n").unwrap();
+    let mappings = ColumnMappings {
+        debit: Some("Money Out".into()),
+        credit: Some("Money In".into()),
+        ..Default::default()
+    };
+    let error = bank
+        .service
+        .import(&file, &bank.account, &mappings, &Default::default(), false)
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("'Money Out' not found"),
+        "{error}"
+    );
+}
+
+/// The same days, written oldest first and newest first
+const OLDEST_FIRST: &str = "Date,Amount,Description,Balance
+2026-04-01,100.00,pay,100.00
+2026-04-02,-20.00,morning,80.00
+2026-04-02,-10.00,evening,70.00
+";
+const NEWEST_FIRST: &str = "Date,Amount,Description,Balance
+2026-04-02,-10.00,evening,70.00
+2026-04-02,-20.00,morning,80.00
+2026-04-01,100.00,pay,100.00
+";
+
+#[test]
+fn a_day_ends_with_its_last_balance() {
+    let one_day = "Date,Amount,Description,Balance
+2026-04-02,-10.00,evening,70.00
+2026-04-02,-20.00,morning,80.00
+";
+    for (csv, expected) in [
+        (OLDEST_FIRST, vec!["2026-04-01 100.00", "2026-04-02 70.00"]),
+        (NEWEST_FIRST, vec!["2026-04-01 100.00", "2026-04-02 70.00"]),
+        (one_day, vec!["2026-04-02 70.00"]),
+    ] {
+        let bank = Bank::new("USD");
+        bank.import(csv);
+        assert_eq!(bank.balances(), expected, "{csv}");
+    }
+}
+
+#[test]
+fn a_preview_works_out_the_same_balances_in_either_order() {
+    let without_balance = |csv: &str| -> String {
+        let lines = csv.lines().map(|l| l.rsplit_once(',').unwrap().0);
+        lines.collect::<Vec<_>>().join("\n")
+    };
+    for csv in [OLDEST_FIRST, NEWEST_FIRST] {
+        let bank = Bank::new("USD");
+        let options = ImportOptions {
+            anchor_balance: Some("70".parse().unwrap()),
+            anchor_date: "2026-04-02".parse().ok(),
+            ..Default::default()
+        };
+        let result = bank
+            .try_import(without_balance(csv), options, true)
+            .unwrap();
+        let shown: Vec<_> = result
+            .transactions
+            .unwrap()
+            .into_iter()
+            .map(|t| (t.description.unwrap(), t.balance.unwrap()))
+            .collect();
+        let shown: Vec<_> = shown
+            .iter()
+            .map(|(d, b)| (d.as_str(), b.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("evening", "70.00"),
+                ("morning", "80.00"),
+                ("pay", "100.00")
+            ],
+            "{csv}"
+        );
+    }
+}
+
+#[test]
+fn importing_again_adds_only_whats_new() {
+    let bank = Bank::new("USD");
+    bank.import(OLDEST_FIRST);
+    let again = bank.import(format!("{OLDEST_FIRST}2026-04-03,-5.00,snack,65.00\n"));
+    assert_eq!((again.imported, again.skipped, again.unreadable), (1, 3, 0));
+    assert_eq!(bank.transactions().len(), 4);
+    assert_eq!(bank.balances().len(), 3);
+}
