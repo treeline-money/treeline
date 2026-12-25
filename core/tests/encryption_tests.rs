@@ -573,3 +573,26 @@ fn nothing_saved_while_decrypting_is_lost() {
     assert_eq!(count_saved_meanwhile(&db_path, None), saved);
     verify_data_intact(&db_path, None);
 }
+
+/// Restoring a backup from before encryption can be undone: the safety copy it
+/// makes has to include what's needed to unlock the encrypted database.
+#[test]
+fn going_back_to_an_unencrypted_backup_can_be_undone() {
+    let (temp_dir, encryption, backups) = setup_test_env();
+    let db_path = temp_dir.path().join("treeline.duckdb");
+    let before_encryption = backups.create(None).unwrap().name;
+    encryption.encrypt("a password", &backups).unwrap();
+
+    backups.restore(&before_encryption).unwrap();
+    assert!(!encryption.is_encrypted().unwrap());
+    verify_data_intact(&db_path, None);
+
+    let safety_copy = std::fs::read_dir(temp_dir.path().join("backups"))
+        .unwrap()
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .find(|name| name.contains("pre-restore"))
+        .unwrap();
+    backups.restore(&safety_copy).unwrap();
+    let key = encryption.derive_key_for_connection("a password").unwrap();
+    verify_data_intact(&db_path, Some(&key));
+}

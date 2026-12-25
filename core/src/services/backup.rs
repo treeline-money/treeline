@@ -5,7 +5,7 @@
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -89,8 +89,7 @@ impl BackupService {
         let backups_dir = self.backups_dir();
         fs::create_dir_all(&backups_dir)?;
 
-        let db_path = self.treeline_dir.join(&self.db_filename);
-        if !db_path.exists() {
+        if !self.treeline_dir.join(&self.db_filename).exists() {
             anyhow::bail!("Database file not found");
         }
 
@@ -103,15 +102,34 @@ impl BackupService {
         let backup_name = format!("treeline-{}-{:06}.zip", timestamp, micros);
         let backup_path = backups_dir.join(&backup_name);
 
-        // Create ZIP archive
-        let file = File::create(&backup_path).context("Failed to create backup file")?;
+        self.write_zip(&backup_path)?;
+
+        let metadata = fs::metadata(&backup_path)?;
+        let size_bytes = metadata.len();
+
+        // Apply retention policy
+        if let Some(max) = max_backups {
+            self.apply_retention(max)?;
+        }
+
+        Ok(BackupMetadata {
+            name: backup_name,
+            created_at: Utc::now(),
+            size_bytes,
+        })
+    }
+
+    /// Everything a backup needs to be opened again: the database, and the
+    /// config files, one of which an encrypted database can't be read without.
+    fn write_zip(&self, path: &Path) -> Result<()> {
+        let file = File::create(path).context("Failed to create backup file")?;
         let mut zip = ZipWriter::new(file);
         let options =
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
         // Add database file
         zip.start_file(&self.db_filename, options)?;
-        let mut db_file = File::open(&db_path)?;
+        let mut db_file = File::open(self.treeline_dir.join(&self.db_filename))?;
         let mut buffer = Vec::new();
         db_file.read_to_end(&mut buffer)?;
         zip.write_all(&buffer)?;
@@ -129,20 +147,7 @@ impl BackupService {
         }
 
         zip.finish()?;
-
-        let metadata = fs::metadata(&backup_path)?;
-        let size_bytes = metadata.len();
-
-        // Apply retention policy
-        if let Some(max) = max_backups {
-            self.apply_retention(max)?;
-        }
-
-        Ok(BackupMetadata {
-            name: backup_name,
-            created_at: Utc::now(),
-            size_bytes,
-        })
+        Ok(())
     }
 
     /// List all backups (both .zip and legacy .duckdb formats)
@@ -227,20 +232,7 @@ impl BackupService {
             let micros = now.timestamp_subsec_micros();
             let pre_restore_backup =
                 format!("treeline-pre-restore-{}-{:06}.zip", timestamp, micros);
-            let pre_restore_path = self.backups_dir().join(&pre_restore_backup);
-
-            // Create a quick backup of just the DB
-            let file = File::create(&pre_restore_path)?;
-            let mut zip = ZipWriter::new(file);
-            let options =
-                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-
-            zip.start_file(&self.db_filename, options)?;
-            let mut db_file = File::open(&db_path)?;
-            let mut buffer = Vec::new();
-            db_file.read_to_end(&mut buffer)?;
-            zip.write_all(&buffer)?;
-            zip.finish()?;
+            self.write_zip(&self.backups_dir().join(&pre_restore_backup))?;
         }
 
         // Restore based on backup format
