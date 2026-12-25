@@ -4,6 +4,7 @@
    * Used both standalone (from account menu) and embedded in post-import flow
    */
   import { Modal, formatUserCurrency, getUserCurrencySymbol } from "../../shared";
+  import { today } from "../../shared/dates";
   import { executeQuery } from "../../sdk";
 
   interface Props {
@@ -42,7 +43,7 @@
         balanceInput = "";
       }
       // Default to today
-      dateInput = new Date().toISOString().split("T")[0];
+      dateInput = today();
       error = null;
       isSaving = false;
     }

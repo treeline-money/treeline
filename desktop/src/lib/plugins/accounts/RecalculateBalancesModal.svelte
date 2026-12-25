@@ -9,6 +9,7 @@
    */
   import { Modal, formatUserCurrency, getUserCurrencySymbol } from "../../shared";
   import { backfillPreview, backfillExecute, type BalanceSnapshotPreview } from "../../sdk";
+  import { today } from "../../shared/dates";
   import { showToast } from "../../sdk";
 
   interface Props {
@@ -79,7 +80,7 @@
     if (open) {
       step = "input";
       balanceInput = "";
-      knownDate = new Date().toISOString().split("T")[0];
+      knownDate = today();
       useDateRange = false;
       startDate = "";
       endDate = "";

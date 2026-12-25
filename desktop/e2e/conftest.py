@@ -121,6 +121,7 @@ def seed_from_config(treeline_dir: str, seed: dict):
         plugins: list of plugin short names (e.g. "budget", "goals")
         imports: list of CSV filenames in seeds/ to leave in the imports folder
         first_run: True to start at the welcome screen
+        settings: dict of app settings, such as {"lastSyncDate": "2026-04-05"}
     """
     print(f"Seeding data in {treeline_dir}...")
 
@@ -129,7 +130,7 @@ def seed_from_config(treeline_dir: str, seed: dict):
     print("  Initialized database")
 
     if not seed.get("first_run"):
-        settings = {"app": {"hasCompletedOnboarding": True}}
+        settings = {"app": {"hasCompletedOnboarding": True, **seed.get("settings", {})}}
         (Path(treeline_dir) / "settings.json").write_text(json.dumps(settings))
 
     for name in seed.get("imports", []):

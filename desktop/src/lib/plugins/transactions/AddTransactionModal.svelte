@@ -3,6 +3,7 @@
    * AddTransactionModal - Modal for manually adding a new transaction
    */
   import { Modal } from "../../shared";
+  import { today } from "../../shared/dates";
   import type { AccountInfo } from "./types";
 
   type TransactionType = "out" | "in";
@@ -26,7 +27,7 @@
   let descInput = $state("");
   let amountInput = $state("");
   let transactionType = $state<TransactionType>("out"); // Default to money out (most common)
-  let dateInput = $state(new Date().toISOString().split("T")[0]);
+  let dateInput = $state(today());
   let accountId = $state("");
   let tagsInput = $state("");
   let error = $state<string | null>(null);
@@ -37,7 +38,7 @@
       descInput = "";
       amountInput = "";
       transactionType = "out"; // Always default to money out
-      dateInput = new Date().toISOString().split("T")[0];
+      dateInput = today();
       accountId = "";
       tagsInput = "";
       error = null;

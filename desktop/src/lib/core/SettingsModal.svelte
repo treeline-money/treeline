@@ -36,6 +36,7 @@
   import { getCorePluginManifests } from "../plugins";
   import { startHotReload, stopHotReload } from "../plugins/hotReload";
   import { restartApp } from "../sdk/updater";
+  import { dayToDate } from "../shared/dates";
 
   // Import section components
   import {
@@ -681,8 +682,7 @@
 
   function formatLastSync(dateStr: string | null): string {
     if (!dateStr) return "Never";
-    const date = new Date(dateStr);
-    return date.toLocaleDateString("en-US", {
+    return dayToDate(dateStr).toLocaleDateString("en-US", {
       month: "long",
       day: "numeric",
       year: "numeric",
