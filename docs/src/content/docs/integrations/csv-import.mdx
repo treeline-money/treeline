@@ -49,6 +49,14 @@ Amounts that don't fit the format you chose are reported, not guessed at.
 
 Treeline works out the date format from the whole file. If a file could be read either way (`05/04/2026` with no day after the 12th), it takes the month first for accounts in US or Canadian dollars, and the day first for other currencies and European number formats. Check the dates in the preview.
 
+## Balances
+
+If your file has a running balance, map it to **Balance**. Treeline saves what each day ended on.
+
+If it doesn't, enter the balance the file ends with, and Treeline works out the days before it. Only days without a balance are filled in: balances from your bank, or that you entered yourself, stay as they are.
+
+**Undo Import** removes the transactions and the balances the import added.
+
 ## Import Profiles
 
 Save your settings for repeat imports:

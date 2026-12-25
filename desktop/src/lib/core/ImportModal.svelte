@@ -18,7 +18,6 @@
     setAccountProfileMapping,
     moveImportedFile,
     toast,
-    backfillExecute,
     type ImportColumnMapping,
     type ImportPreviewResult,
     type ImportExecuteResult,
@@ -82,7 +81,6 @@
   // Statement balance state (for auto-backfill)
   let statementBalance = $state("");
   let statementBalanceDate = $state("");
-  let backfillSnapshotsCreated = $state(0);
   let hasUserSetBalanceDate = $state(false);
   let hasCheckedExistingSnapshot = $state(false);
 
@@ -377,7 +375,6 @@
     // Reset statement balance state
     statementBalance = "";
     statementBalanceDate = "";
-    backfillSnapshotsCreated = 0;
     hasUserSetBalanceDate = false;
     hasCheckedExistingSnapshot = false;
   }
@@ -650,6 +647,7 @@
 
     isImporting = true;
     error = null;
+    const endingBalance = parseFloat(statementBalance);
 
     try {
       result = await importCsvExecute(
@@ -659,7 +657,9 @@
         flipSigns,
         debitNegative,
         skipRows,
-        numberFormat
+        numberFormat,
+        isNaN(endingBalance) ? undefined : endingBalance,
+        statementBalanceDate
       );
       currentStep = "done";
       // Fetch the actual date range from imported transactions
@@ -674,22 +674,6 @@
           await moveImportedFile(filePath);
         } catch (e) {
           console.error("Failed to move imported file:", e);
-          // Non-fatal - don't block the success flow
-        }
-      }
-
-      // If user provided a statement balance, run backfill to calculate historical balances
-      const balance = parseFloat(statementBalance);
-      if (!isNaN(balance) && statementBalanceDate) {
-        try {
-          const backfillResult = await backfillExecute(
-            selectedAccountId,
-            balance,
-            statementBalanceDate
-          );
-          backfillSnapshotsCreated = backfillResult.snapshots_created;
-        } catch (backfillErr) {
-          console.error("Backfill failed:", backfillErr);
           // Non-fatal - don't block the success flow
         }
       }
@@ -712,6 +696,12 @@
         `DELETE FROM sys_transactions WHERE csv_batch_id = '${result.batch_id}'`,
         { readonly: false }
       );
+      if (result.balance_snapshot_ids.length > 0) {
+        const ids = result.balance_snapshot_ids.map((id) => `'${id}'`).join(", ");
+        await executeQuery(`DELETE FROM sys_balance_snapshots WHERE snapshot_id IN (${ids})`, {
+          readonly: false,
+        });
+      }
 
       // Reset and close
       onclose();
@@ -1115,8 +1105,8 @@
             {#if result && result.unreadable > 0}
               {@render unreadableRows(`${rows(result.unreadable)} couldn't be read.`, result.first_unreadable)}
             {/if}
-            {#if (result?.balance_snapshots_created && result.balance_snapshots_created > 0) || backfillSnapshotsCreated > 0}
-              {@const totalSnapshots = (result?.balance_snapshots_created || 0) + backfillSnapshotsCreated}
+            {#if result && result.balance_snapshots_created > 0}
+              {@const totalSnapshots = result.balance_snapshots_created}
               <p class="done-snapshots">{totalSnapshots} balance snapshot{totalSnapshots > 1 ? 's' : ''} created</p>
             {/if}
           </div>

@@ -346,3 +346,126 @@ fn importing_again_adds_only_whats_new() {
     assert_eq!(bank.transactions().len(), 4);
     assert_eq!(bank.balances().len(), 3);
 }
+
+fn save_balance(bank: &Bank, day: &str, balance: &str, source: &str) {
+    let snapshot = treeline_core::domain::BalanceSnapshot {
+        id: uuid::Uuid::new_v4(),
+        account_id: bank.account.parse().unwrap(),
+        balance: balance.parse().unwrap(),
+        snapshot_time: format!("{day}T23:59:59.999999").parse().unwrap(),
+        source: Some(source.to_string()),
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+    };
+    bank.repo.add_balance_snapshot(&snapshot).unwrap();
+}
+
+#[test]
+fn importing_again_corrects_a_balance_that_an_import_got_wrong() {
+    let bank = Bank::new("USD");
+    bank.import(NEWEST_FIRST);
+    // What was saved before for files that start with the newest transaction
+    bank.repo
+        .execute_sql("UPDATE sys_balance_snapshots SET balance = 80 WHERE balance = 70")
+        .unwrap();
+    save_balance(&bank, "2026-04-02", "75", "manual");
+
+    let again = bank.import(NEWEST_FIRST);
+    assert_eq!((again.imported, again.balance_snapshots_created), (0, 1));
+    // Undoing this import mustn't take the balance away.
+    assert!(again.balance_snapshot_ids.is_empty());
+    assert_eq!(
+        bank.balances(),
+        ["2026-04-01 100.00", "2026-04-02 70.00", "2026-04-02 75.00"]
+    );
+    bank.import(NEWEST_FIRST);
+    assert_eq!(bank.balances().len(), 3);
+}
+
+#[test]
+fn a_file_with_half_a_day_doesnt_correct_the_whole_day() {
+    let bank = Bank::new("USD");
+    bank.import(OLDEST_FIRST);
+    let until_noon = OLDEST_FIRST.replace("2026-04-02,-10.00,evening,70.00\n", "");
+    bank.import(&until_noon);
+    assert_eq!(bank.balances(), ["2026-04-01 100.00", "2026-04-02 70.00"]);
+
+    // The other way around, the whole day wins.
+    let bank = Bank::new("USD");
+    bank.import(&until_noon);
+    assert_eq!(bank.balances(), ["2026-04-01 100.00", "2026-04-02 80.00"]);
+    bank.import(OLDEST_FIRST);
+    assert_eq!(bank.balances(), ["2026-04-01 100.00", "2026-04-02 70.00"]);
+}
+
+#[test]
+fn an_ending_balance_fills_in_only_days_without_one() {
+    let bank = Bank::new("USD");
+    save_balance(&bank, "2026-01-15", "5000", "manual");
+    save_balance(&bank, "2026-04-02", "40", "sync");
+    let csv =
+        "Date,Amount,Description\n2026-04-01,100.00,A\n2026-04-02,-20.00,B\n2026-04-03,-5.00,C\n";
+    let import = |balance: &str| {
+        let options = ImportOptions {
+            anchor_balance: balance.parse().ok(),
+            anchor_date: "2026-04-05".parse().ok(),
+            ..Default::default()
+        };
+        bank.try_import(csv, options, false).unwrap()
+    };
+    let result = import("500");
+    assert_eq!(result.balance_snapshot_ids.len(), 3);
+    assert_eq!(
+        bank.balances(),
+        [
+            "2026-01-15 5000.00",
+            "2026-04-01 525.00",
+            "2026-04-02 40.00",
+            "2026-04-03 500.00",
+            "2026-04-05 500.00"
+        ]
+    );
+    // A corrected ending balance replaces what was calculated from the first.
+    import("600");
+    assert_eq!(
+        bank.balances(),
+        [
+            "2026-01-15 5000.00",
+            "2026-04-01 625.00",
+            "2026-04-02 40.00",
+            "2026-04-03 600.00",
+            "2026-04-05 600.00"
+        ]
+    );
+}
+
+#[test]
+fn calculated_balances_keep_their_cents() {
+    let bank = Bank::new("USD");
+    let options = ImportOptions {
+        anchor_balance: "1000.10".parse().ok(),
+        anchor_date: "2026-04-03".parse().ok(),
+        ..Default::default()
+    };
+    let csv =
+        "Date,Amount\n2026-04-01,2500.00\n2026-04-02,-12.99\n2026-04-03,-95.25\n2026-04-03,-0.49\n";
+    bank.try_import(csv, options, false).unwrap();
+    let expected = [
+        "2026-04-01 1108.83",
+        "2026-04-02 1095.84",
+        "2026-04-03 1000.10",
+    ];
+    assert_eq!(bank.balances(), expected);
+
+    let balances = treeline_core::services::BalanceService::new(bank.repo.clone());
+    let (known, day) = ("1000.10".parse().unwrap(), "2026-04-03".parse().unwrap());
+    let preview = balances
+        .backfill_preview(&bank.account, known, day, None, None)
+        .unwrap();
+    let shown: Vec<f64> = preview.iter().map(|p| p.balance).collect();
+    assert_eq!(shown, [1000.10, 1095.84, 1108.83]);
+    balances
+        .backfill_execute(&bank.account, known, day, None, None)
+        .unwrap();
+    assert_eq!(bank.balances(), expected);
+}

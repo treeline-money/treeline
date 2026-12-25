@@ -84,7 +84,7 @@ enum Commands {
         /// [default: us, or the profile's]
         #[arg(long, value_parser = ["us", "eu", "eu_space"])]
         number_format: Option<String>,
-        /// Known balance for historical balance calculation (preview only)
+        /// Known balance, to work out the balance of each day in the file
         #[arg(long)]
         anchor_balance: Option<f64>,
         /// Date of anchor balance (YYYY-MM-DD, required with --anchor-balance)
@@ -259,7 +259,7 @@ enum Commands {
         /// Host to bind to
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
-        /// Port to bind to
+        /// Port to bind to (0 picks a free one)
         #[arg(long, default_value = "4242")]
         port: u16,
     },

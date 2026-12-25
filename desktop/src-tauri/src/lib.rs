@@ -1192,7 +1192,7 @@ async fn import_csv_preview(
 
         // Parse anchor balance and date for preview balance calculation
         let parsed_anchor_balance =
-            anchor_balance.map(|b| rust_decimal::Decimal::from_f64_retain(b).unwrap_or_default());
+            anchor_balance.and_then(|b| b.to_string().parse::<rust_decimal::Decimal>().ok());
         let parsed_anchor_date = match anchor_date {
             Some(d) => Some(
                 chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d")
@@ -1272,6 +1272,8 @@ async fn import_csv_execute(
     debit_negative: bool,
     skip_rows: Option<u32>,
     number_format: Option<String>,
+    anchor_balance: Option<f64>,
+    anchor_date: Option<String>,
     encryption_state: State<'_, EncryptionState>,
     context_state: State<'_, TreelineContextState>,
 ) -> Result<String, String> {
@@ -1305,8 +1307,11 @@ async fn import_csv_execute(
             number_format: NumberFormat::from_str(
                 &number_format.unwrap_or_else(|| "us".to_string()),
             ),
-            anchor_balance: None, // Not used for execute
-            anchor_date: None,    // Not used for execute
+            anchor_balance: anchor_balance.and_then(|b| b.to_string().parse().ok()),
+            anchor_date: anchor_date
+                .map(|d| d.parse())
+                .transpose()
+                .map_err(|e| format!("Invalid anchor date: {}", e))?,
         };
 
         let result = import_service

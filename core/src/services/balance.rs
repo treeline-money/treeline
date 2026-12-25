@@ -1,6 +1,6 @@
 //! Balance service - balance snapshot management
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -206,6 +206,63 @@ impl BalanceService {
         Ok(previews)
     }
 
+    /// Work out each day's balance from a known one, for the days since `from`
+    /// that don't have a balance yet. One from the bank, or that someone typed
+    /// in, is worth more than a calculated one, so those stay.
+    ///
+    /// Returns the ids of the new balances.
+    pub fn fill_in(
+        &self,
+        account_id: &str,
+        known_balance: Decimal,
+        known_date: NaiveDate,
+        from: NaiveDate,
+    ) -> Result<Vec<Uuid>> {
+        let calculated = |s: &BalanceSnapshot| s.source.as_deref() == Some("backfill");
+        let existing = self.repository.get_balance_snapshots(Some(account_id))?;
+        let taken: HashSet<NaiveDate> = existing
+            .iter()
+            .filter(|s| !calculated(s))
+            .map(|s| s.snapshot_time.date())
+            .collect();
+
+        let mut changes: BTreeMap<NaiveDate, Decimal> =
+            BTreeMap::from([(known_date, Decimal::ZERO)]);
+        for tx in self.repository.get_transactions_by_account(account_id)? {
+            if (from..=known_date).contains(&tx.transaction_date) {
+                *changes.entry(tx.transaction_date).or_default() += tx.amount;
+            }
+        }
+
+        let account_uuid = Uuid::parse_str(account_id)?;
+        let mut balance = known_balance;
+        let mut new = Vec::new();
+        for (&date, change) in changes.iter().rev() {
+            if !taken.contains(&date) {
+                new.push(BalanceSnapshot {
+                    id: Uuid::new_v4(),
+                    account_id: account_uuid,
+                    balance,
+                    snapshot_time: end_of_day(date),
+                    source: Some("backfill".to_string()),
+                    created_at: Utc::now(),
+                    updated_at: Utc::now(),
+                });
+            }
+            balance -= change;
+        }
+
+        // Calculated from an earlier known balance
+        let outdated: Vec<Uuid> = existing
+            .iter()
+            .filter(|s| calculated(s) && changes.contains_key(&s.snapshot_time.date()))
+            .map(|s| s.id)
+            .collect();
+        self.repository.bulk_insert_balance_snapshots(&new)?;
+        self.repository.delete_balance_snapshots(&outdated)?;
+        Ok(new.iter().map(|s| s.id).collect())
+    }
+
     /// Execute balance backfill from a known balance
     ///
     /// Creates balance snapshots based on transaction history, replacing any
@@ -343,6 +400,10 @@ impl BalanceService {
             snapshots_skipped: 0,
         })
     }
+}
+
+pub(crate) fn end_of_day(date: NaiveDate) -> NaiveDateTime {
+    date.and_time(NaiveTime::from_hms_micro_opt(23, 59, 59, 999999).unwrap())
 }
 
 #[derive(Debug, Serialize)]

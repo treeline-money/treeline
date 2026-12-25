@@ -510,6 +510,8 @@ export interface ImportExecuteResult {
   fingerprints_checked: number;
   /** Number of balance snapshots created from running balance column */
   balance_snapshots_created: number;
+  /** The new ones, for undoing the import */
+  balance_snapshot_ids: string[];
 }
 
 /**
@@ -576,7 +578,10 @@ export async function importCsvExecute(
   flipSigns: boolean = false,
   debitNegative: boolean = false,
   skipRows: number = 0,
-  numberFormat: NumberFormat = "us"
+  numberFormat: NumberFormat = "us",
+  /** A known balance and its day, to work out each day's balance */
+  anchorBalance?: number,
+  anchorDate?: string
 ): Promise<ImportExecuteResult> {
   const jsonString = await invoke<string>("import_csv_execute", {
     filePath,
@@ -591,6 +596,8 @@ export async function importCsvExecute(
     debitNegative,
     skipRows,
     numberFormat,
+    anchorBalance: anchorBalance ?? null,
+    anchorDate: anchorDate || null,
   });
   return JSON.parse(jsonString) as ImportExecuteResult;
 }

@@ -1168,7 +1168,7 @@ impl DuckDbRepository {
         // 24: lf_id, 25: lf_account_id, 26: lf_amount, 27: lf_currency, 28: lf_date, 29: lf_merchant, 30: lf_description, 31: lf_is_pending
         let id_str: String = row.get(0)?;
         let account_id_str: String = row.get(1)?;
-        let amount: f64 = row.get(2).unwrap_or(0.0);
+        let amount = read_decimal(row, 2)?;
         let tx_date_str: String = row.get(5).unwrap_or_default();
         let posted_date_str: String = row.get(6).unwrap_or_default();
 
@@ -1190,11 +1190,6 @@ impl DuckDbRepository {
         })?;
         let account_id = Uuid::parse_str(&account_id_str).map_err(|e| {
             duckdb::Error::FromSqlConversionFailure(1, duckdb::types::Type::Text, Box::new(e))
-        })?;
-
-        // Parse amount - if conversion fails, this is a data integrity issue
-        let amount = Decimal::try_from(amount).map_err(|e| {
-            duckdb::Error::FromSqlConversionFailure(2, duckdb::types::Type::Text, Box::new(e))
         })?;
 
         Ok(Transaction {
@@ -1236,11 +1231,7 @@ impl DuckDbRepository {
             // Lunchflow fields (columns 24-31)
             lf_id: row.get(24).ok(),
             lf_account_id: row.get(25).ok(),
-            lf_amount: row
-                .get::<_, Option<f64>>(26)
-                .ok()
-                .flatten()
-                .map(|f| Decimal::try_from(f).unwrap_or_default()),
+            lf_amount: read_decimal(row, 26).ok(),
             lf_currency: row.get(27).ok(),
             lf_date: lf_date_str.map(|s| parse_date(&s)),
             lf_merchant: row.get(29).ok(),
@@ -1527,6 +1518,27 @@ impl DuckDbRepository {
             }
 
             Ok(existing)
+        })
+    }
+
+    /// How many of an account's transactions came from a file, for each day
+    pub fn count_csv_transactions_by_day(
+        &self,
+        account_id: &str,
+    ) -> Result<std::collections::HashMap<NaiveDate, usize>> {
+        self.with_connection(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT transaction_date::VARCHAR, COUNT(*) FROM sys_transactions
+                 WHERE account_id = ? AND csv_fingerprint IS NOT NULL GROUP BY 1",
+            )?;
+            let rows = stmt.query_map([account_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?;
+            rows.map(|row| {
+                let (day, count) = row?;
+                Ok((day.parse()?, count as usize))
+            })
+            .collect()
         })
     }
 
@@ -1866,6 +1878,21 @@ impl DuckDbRepository {
                 }
             }
             Ok(count)
+        })
+    }
+
+    pub fn delete_balance_snapshots(&self, ids: &[Uuid]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        self.with_connection_write(|conn| {
+            for id in ids {
+                conn.execute(
+                    "DELETE FROM sys_balance_snapshots WHERE snapshot_id = ?",
+                    params![id.to_string()],
+                )?;
+            }
+            Ok(())
         })
     }
 
@@ -2777,7 +2804,7 @@ impl DuckDbRepository {
                     let tx_id: String = row.get(0)?;
                     let date: String = row.get(1)?;
                     let desc: Option<String> = row.get(2)?;
-                    let amount: f64 = row.get(3)?;
+                    let amount = read_decimal(row, 3)?;
                     Ok(format!(
                         "{}|{}|{}|{}",
                         tx_id,
@@ -3055,6 +3082,18 @@ fn format_tags_array(tags: &[String]) -> String {
         .collect();
 
     format!("[{}]", escaped.join(", "))
+}
+
+/// Read an amount of money. `row.get::<f64>()` rounds decimals to whole numbers.
+fn read_decimal(row: &duckdb::Row, index: usize) -> duckdb::Result<Decimal> {
+    match row.get_ref(index)? {
+        duckdb::types::ValueRef::Decimal(value) => Ok(value),
+        other => Err(duckdb::Error::InvalidColumnType(
+            index,
+            "amount".to_string(),
+            other.data_type(),
+        )),
+    }
 }
 
 /// Parse DuckDB array string format: [tag1, tag2] or ['tag1', 'tag2']

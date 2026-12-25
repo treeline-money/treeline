@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use chrono::{NaiveDate, Utc};
 use regex::Regex;
 use rust_decimal::Decimal;
 use serde::Serialize;
@@ -15,8 +15,9 @@ use uuid::Uuid;
 use crate::adapters::duckdb::DuckDbRepository;
 use crate::config::{ColumnMappings, Config, ImportOptions as ConfigImportOptions, ImportProfile};
 use crate::domain::{Account, BalanceSnapshot, Transaction};
+use crate::services::balance::end_of_day;
 use crate::services::csv_file::{find_header, parse_amount, Amount, CsvFile, DateFormat};
-use crate::services::{CompactService, TagService};
+use crate::services::{BalanceService, CompactService, TagService};
 
 /// Number format for parsing amounts
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -61,9 +62,9 @@ pub struct ImportOptions {
     pub skip_rows: u32,
     /// Number format for parsing amounts
     pub number_format: NumberFormat,
-    /// Anchor balance for calculating historical balances (preview only)
+    /// A known balance, to work out each day's balance when the file has none
     pub anchor_balance: Option<Decimal>,
-    /// Anchor date for the anchor balance (preview only)
+    /// The day that balance is from
     pub anchor_date: Option<NaiveDate>,
 }
 
@@ -235,6 +236,12 @@ impl ImportService {
             .collect();
         let transactions: Vec<Transaction> = parsed.into_iter().map(|(tx, _)| tx).collect();
 
+        // How many transactions the file has for each day
+        let mut in_file: HashMap<NaiveDate, usize> = HashMap::new();
+        for tx in &transactions {
+            *in_file.entry(tx.transaction_date).or_default() += 1;
+        }
+
         // Track discovered count (valid transactions before deduplication)
         let discovered = transactions.len() as i64;
         let fingerprints_checked = discovered;
@@ -327,6 +334,7 @@ impl ImportService {
                 first_unreadable,
                 fingerprints_checked: 0,      // Not checking in preview
                 balance_snapshots_created: 0, // Not creating in preview
+                balance_snapshot_ids: Vec::new(),
                 preview: true,
                 transactions: Some(
                     sorted_indices
@@ -419,47 +427,19 @@ impl ImportService {
             let _ = self.tag_service.apply_auto_tag_rules(&new_tx_ids);
         }
 
-        // Create balance snapshots from collected end-of-day balances (single DB operation)
-        let mut balance_snapshots_created = 0i64;
-        if !end_of_day_balances.is_empty() {
-            // Get existing snapshots for deduplication (single query)
-            let existing_snapshots = self.repository.get_balance_snapshots(Some(account_id))?;
-
-            let mut snapshots_to_insert = Vec::new();
-            for (date, balance) in &end_of_day_balances {
-                // Create end-of-day timestamp (23:59:59.999999)
-                let snapshot_time = NaiveDateTime::new(
-                    *date,
-                    NaiveTime::from_hms_micro_opt(23, 59, 59, 999999).unwrap(),
-                );
-
-                // Check for duplicate: same account + date + balance (within 0.01)
-                let is_duplicate = existing_snapshots.iter().any(|s| {
-                    s.snapshot_time.date() == *date
-                        && (s.balance - *balance).abs() < Decimal::new(1, 2)
-                });
-
-                if is_duplicate {
-                    continue;
-                }
-
-                snapshots_to_insert.push(BalanceSnapshot {
-                    id: Uuid::new_v4(),
-                    account_id: account_uuid,
-                    balance: *balance,
-                    snapshot_time,
-                    source: Some("csv_import".to_string()),
-                    created_at: Utc::now(),
-                    updated_at: Utc::now(),
-                });
-            }
-
-            // Bulk insert all snapshots in a single connection+checkpoint
-            let count = self
-                .repository
-                .bulk_insert_balance_snapshots(&snapshots_to_insert)?;
-            balance_snapshots_created = count as i64;
-        }
+        let (balance_snapshots_created, balance_snapshot_ids) =
+            if let (true, Some(balance), Some(date), Some(from)) = (
+                end_of_day_balances.is_empty(),
+                options.anchor_balance,
+                options.anchor_date,
+                in_file.keys().min(),
+            ) {
+                let new = BalanceService::new(self.repository.clone())
+                    .fill_in(account_id, balance, date, *from)?;
+                (new.len() as i64, new)
+            } else {
+                self.save_balances(account_uuid, &end_of_day_balances, &in_file)?
+            };
 
         // Best-effort auto-compact after a real import. Failures here shouldn't
         // bubble up and fail the import itself.
@@ -476,9 +456,64 @@ impl ImportService {
             first_unreadable,
             fingerprints_checked,
             balance_snapshots_created,
+            balance_snapshot_ids,
             preview: false,
             transactions: None,
         })
+    }
+
+    /// Save the balance each day ended on. Returns how many were saved, and the
+    /// ids of those for days that had none from a file.
+    fn save_balances(
+        &self,
+        account_id: Uuid,
+        balances: &HashMap<NaiveDate, Decimal>,
+        in_file: &HashMap<NaiveDate, usize>,
+    ) -> Result<(i64, Vec<Uuid>)> {
+        if balances.is_empty() {
+            return Ok((0, Vec::new()));
+        }
+        let account = account_id.to_string();
+        let existing = self.repository.get_balance_snapshots(Some(&account))?;
+        let in_account = self.repository.count_csv_transactions_by_day(&account)?;
+
+        let (mut save, mut outdated, mut ids) = (Vec::new(), Vec::new(), Vec::new());
+        for (&date, &balance) in balances {
+            let same = |s: &&BalanceSnapshot| (s.balance - balance).abs() < Decimal::new(1, 2);
+            let that_day = || existing.iter().filter(|s| s.snapshot_time.date() == date);
+            let wrong: Vec<Uuid> = that_day()
+                .filter(|s| s.source.as_deref() == Some("csv_import") && !same(s))
+                .map(|s| s.id)
+                .collect();
+            if !wrong.is_empty() {
+                // Two files disagree. The one with the whole day knows best how it
+                // ended: a file can stop halfway through its last day.
+                if in_file.get(&date) < in_account.get(&date) {
+                    continue;
+                }
+                outdated.extend(&wrong);
+            }
+            if that_day().any(|s| same(&s)) {
+                continue;
+            }
+            let id = Uuid::new_v4();
+            if wrong.is_empty() {
+                ids.push(id);
+            }
+            save.push(BalanceSnapshot {
+                id,
+                account_id,
+                balance,
+                snapshot_time: end_of_day(date),
+                source: Some("csv_import".to_string()),
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+            });
+        }
+
+        let saved = self.repository.bulk_insert_balance_snapshots(&save)?;
+        self.repository.delete_balance_snapshots(&outdated)?;
+        Ok((saved as i64, ids))
     }
 
     /// Save an import profile
@@ -830,6 +865,8 @@ pub struct ImportResult {
     pub fingerprints_checked: i64,
     /// Number of balance snapshots created from running balance column
     pub balance_snapshots_created: i64,
+    /// The new balances, for undoing the import. Corrected ones aren't listed.
+    pub balance_snapshot_ids: Vec<Uuid>,
     /// Whether this was a preview (no changes applied)
     pub preview: bool,
     /// Transaction previews (only in preview mode)

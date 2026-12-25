@@ -113,9 +113,8 @@ pub fn run(
     let effective_debit_negative =
         debit_negative || profile_opts.map(|o| o.debit_negative).unwrap_or(false);
 
-    // Parse anchor balance/date for preview balance calculation
-    let parsed_anchor_balance =
-        anchor_balance.map(|b| Decimal::from_f64_retain(b).unwrap_or_default());
+    // Parse anchor balance/date
+    let parsed_anchor_balance = anchor_balance.and_then(|b| b.to_string().parse::<Decimal>().ok());
     let parsed_anchor_date = anchor_date
         .map(|d| {
             chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d")
