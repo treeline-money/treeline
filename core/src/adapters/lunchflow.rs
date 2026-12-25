@@ -260,7 +260,7 @@ impl LunchflowClient {
             anyhow::bail!("Lunchflow API key cannot be empty");
         }
 
-        let client = Client::builder()
+        let client = crate::http::blocking_client_builder()?
             .timeout(Duration::from_secs(120))
             .build()
             .context("Failed to create HTTP client")?;

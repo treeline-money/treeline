@@ -258,7 +258,7 @@ impl SimpleFINClient {
             parsed.path()
         );
 
-        let client = Client::builder()
+        let client = crate::http::blocking_client_builder()?
             .timeout(Duration::from_secs(120))
             .build()?;
 
@@ -944,9 +944,12 @@ impl IntegrationProvider for SimpleFINProvider {
         })?;
 
         // Claim the token to get access URL
-        let client = reqwest::blocking::Client::builder()
-            .timeout(std::time::Duration::from_secs(120))
-            .build()
+        let client = crate::http::blocking_client_builder()
+            .and_then(|builder| {
+                Ok(builder
+                    .timeout(std::time::Duration::from_secs(120))
+                    .build()?)
+            })
             .map_err(|e| {
                 crate::domain::result::Error::Sync(format!("Failed to create HTTP client: {}", e))
             })?;

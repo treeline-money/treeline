@@ -355,7 +355,7 @@ impl PluginService {
             )
         };
 
-        let client = reqwest::blocking::Client::new();
+        let client = crate::http::blocking_client()?;
         let response = client
             .get(&api_url)
             .header("Accept", "application/vnd.github.v3+json")
@@ -607,7 +607,7 @@ impl PluginService {
             )
         };
 
-        let client = reqwest::blocking::Client::new();
+        let client = crate::http::blocking_client()?;
         let response = client
             .get(&api_url)
             .header("Accept", "application/vnd.github.v3+json")

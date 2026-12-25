@@ -3547,6 +3547,9 @@ mod tests {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before any plugin (e.g. the updater) can touch rustls.
+    treeline_core::http::install_default_crypto_provider();
+
     // On Linux, set WEBKIT_DISABLE_COMPOSITING_MODE to avoid EGL initialization failures
     // This fixes "Could not create default EGL display: EGL_BAD_PARAMETER" errors
     // that can occur with certain GPU drivers, in VMs, or when running AppImages.

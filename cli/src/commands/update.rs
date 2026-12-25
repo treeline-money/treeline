@@ -111,7 +111,7 @@ fn fetch_latest_version(releases_url: &str) -> Result<String> {
     struct Latest {
         version: String,
     }
-    let latest: Latest = reqwest::blocking::Client::builder()
+    let latest: Latest = treeline_core::http::blocking_client_builder()?
         .user_agent("treeline-cli")
         .timeout(std::time::Duration::from_secs(10))
         .build()?
@@ -212,7 +212,7 @@ fn parse_version(v: &str) -> Vec<u32> {
 fn install_update(version: &str) -> Result<()> {
     let artifact_name = get_artifact_name()?;
     println!("Downloading {}...", artifact_name);
-    let program = reqwest::blocking::Client::builder()
+    let program = treeline_core::http::blocking_client_builder()?
         .user_agent("treeline-cli")
         .timeout(std::time::Duration::from_secs(600))
         .build()?
