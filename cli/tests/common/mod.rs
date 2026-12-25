@@ -10,6 +10,7 @@ pub struct Treeline {
     dir: TempDir,
 }
 
+#[allow(dead_code)] // Each test file uses only some of these.
 impl Treeline {
     pub fn new() -> Self {
         Self {
@@ -17,13 +18,17 @@ impl Treeline {
         }
     }
 
-    #[allow(dead_code)]
     pub fn path(&self) -> &Path {
         self.dir.path()
     }
 
     pub fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_tl"));
+        self.command_from(Path::new(env!("CARGO_BIN_EXE_tl")), args)
+    }
+
+    /// A command run from some other copy of `tl`.
+    pub fn command_from(&self, program: &Path, args: &[&str]) -> Command {
+        let mut command = Command::new(program);
         command
             .args(args)
             .env("TREELINE_DIR", self.dir.path())

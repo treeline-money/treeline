@@ -5,7 +5,9 @@
 use std::env::consts::{ARCH, OS};
 use std::fs;
 use std::io::Write;
+use std::path::Path;
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::process::Command;
 
 use anyhow::{bail, Context, Result};
@@ -15,7 +17,6 @@ use serde::{Deserialize, Serialize};
 
 use super::get_treeline_dir;
 
-const GITHUB_REPO: &str = "treeline-money/treeline";
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Update state stored in ~/.treeline/update-state.json
@@ -59,18 +60,13 @@ impl UpdateState {
     }
 }
 
-/// GitHub release response (subset of fields we need)
-#[derive(Debug, Clone, Deserialize)]
-struct GitHubRelease {
-    tag_name: String,
-    html_url: String,
-    assets: Vec<GitHubAsset>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct GitHubAsset {
-    name: String,
-    browser_download_url: String,
+/// Where the releases are. Tests point it at a server of their own.
+fn releases_url() -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(url) = std::env::var("TL_RELEASES_URL") {
+        return url;
+    }
+    "https://github.com/treeline-money/treeline/releases".to_string()
 }
 
 /// Get the artifact name for the current platform
@@ -78,46 +74,10 @@ fn get_artifact_name() -> Result<&'static str> {
     match (OS, ARCH) {
         ("linux", "x86_64") => Ok("tl-linux-x64"),
         ("macos", "aarch64") => Ok("tl-macos-arm64"),
-        ("macos", "x86_64") => Ok("tl-macos-arm64"), // Use arm64 with Rosetta
+        ("macos", "x86_64") => Ok("tl-macos-x64"),
         ("windows", "x86_64") => Ok("tl-windows-x64.exe"),
         _ => bail!("Unsupported platform: {} {}", OS, ARCH),
     }
-}
-
-/// Get the install path for the CLI binary
-fn get_install_path() -> Result<PathBuf> {
-    // Use the path of the currently running executable
-    std::env::current_exe().context("Failed to determine current executable path")
-}
-
-/// Fetch the latest release info from GitHub
-fn fetch_latest_release() -> Result<GitHubRelease> {
-    let url = format!(
-        "https://api.github.com/repos/{}/releases/latest",
-        GITHUB_REPO
-    );
-
-    let client = reqwest::blocking::Client::builder()
-        .user_agent("treeline-cli")
-        .timeout(std::time::Duration::from_secs(10))
-        .build()?;
-
-    let response = client
-        .get(&url)
-        .send()
-        .context("Failed to fetch release info from GitHub")?;
-
-    if !response.status().is_success() {
-        bail!(
-            "GitHub API returned error: {} - {}",
-            response.status(),
-            response.text().unwrap_or_default()
-        );
-    }
-
-    response
-        .json::<GitHubRelease>()
-        .context("Failed to parse GitHub release response")
 }
 
 /// How often to look for a new version, and how soon to try again if that failed.
@@ -191,8 +151,7 @@ pub fn latest_known_version() -> Option<String> {
         .map(|last| Utc::now().signed_duration_since(last).num_hours() >= CHECK_EVERY_HOURS)
         .unwrap_or(true);
     if stale && !update_checks_disabled() {
-        let releases = format!("https://github.com/{}/releases", GITHUB_REPO);
-        match fetch_latest_version(&releases) {
+        match fetch_latest_version(&releases_url()) {
             Ok(version) => {
                 state.last_check = Some(Utc::now());
                 state.latest_version = Some(version);
@@ -249,113 +208,109 @@ fn parse_version(v: &str) -> Vec<u32> {
         .collect()
 }
 
-/// Download and install the update
-fn install_update(release: &GitHubRelease) -> Result<()> {
+/// Download a version and put it in place of the running program.
+fn install_update(version: &str) -> Result<()> {
     let artifact_name = get_artifact_name()?;
-
-    // Find the download URL for our platform
-    let asset = release
-        .assets
-        .iter()
-        .find(|a| a.name == artifact_name)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "No release artifact found for {} (expected: {})",
-                format!("{} {}", OS, ARCH),
-                artifact_name
-            )
-        })?;
-
-    let install_path = get_install_path()?;
-    let needs_sudo = !cfg!(windows) && !is_writable(&install_path);
-
     println!("Downloading {}...", artifact_name);
-
-    // Download the binary
-    let client = reqwest::blocking::Client::builder()
+    let program = reqwest::blocking::Client::builder()
         .user_agent("treeline-cli")
-        .build()?;
-
-    let response = client
-        .get(&asset.browser_download_url)
+        .timeout(std::time::Duration::from_secs(600))
+        .build()?
+        .get(format!(
+            "{}/download/{}/{}",
+            releases_url(),
+            version,
+            artifact_name
+        ))
         .send()
-        .context("Failed to download update")?;
+        .and_then(|response| response.error_for_status())
+        .and_then(|response| response.bytes())
+        .context("Failed to download the update")?;
 
-    if !response.status().is_success() {
-        bail!("Download failed: {}", response.status());
-    }
+    let running = std::env::current_exe().context("Failed to find the running program")?;
+    replace_program(&running, &program)?;
 
-    let bytes = response.bytes()?;
-
-    // Create temp file in the same directory to ensure same filesystem
-    let treeline_dir = get_treeline_dir();
-    let temp_dir = install_path.parent().unwrap_or(&treeline_dir);
-    let temp_path = temp_dir.join(".tl-update-tmp");
-
-    // Ensure parent directory exists
-    if let Some(parent) = temp_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-
-    fs::write(&temp_path, &bytes)?;
-
-    // Make executable on Unix
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&temp_path, fs::Permissions::from_mode(0o755))?;
-    }
-
-    // Move to final location
-    if needs_sudo {
-        println!(
-            "{}",
-            "Installing to system directory requires sudo...".yellow()
-        );
-
-        let status = Command::new("sudo")
-            .args(["mv", "-f"])
-            .arg(&temp_path)
-            .arg(&install_path)
-            .status()
-            .context("Failed to run sudo")?;
-
-        if !status.success() {
-            let _ = fs::remove_file(&temp_path);
-            bail!("Installation failed (sudo returned non-zero)");
-        }
-
-        let _ = Command::new("sudo")
-            .args(["chmod", "+x"])
-            .arg(&install_path)
-            .status();
-    } else {
-        if install_path.exists() {
-            fs::remove_file(&install_path)?;
-        }
-        fs::rename(&temp_path, &install_path)?;
-    }
-
-    // Update state
     let mut state = UpdateState::load();
     state.notified_version = state.latest_version.clone();
     let _ = state.save();
-
     Ok(())
 }
 
-/// Check if a path is writable (or its parent directory if it doesn't exist)
-fn is_writable(path: &PathBuf) -> bool {
-    if path.exists() {
-        fs::OpenOptions::new().write(true).open(path).is_ok()
-    } else if let Some(parent) = path.parent() {
-        parent.exists()
-            && fs::metadata(parent)
-                .map(|m| !m.permissions().readonly())
-                .unwrap_or(false)
-    } else {
-        false
+/// Replace a program that is running, so that it's never missing or half
+/// written: the new one is saved next to it, then renamed over it.
+fn replace_program(path: &Path, new: &[u8]) -> Result<()> {
+    let temp = path.with_file_name(".tl-update-tmp");
+    match fs::write(&temp, new) {
+        Ok(()) => {}
+        #[cfg(unix)]
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            return replace_program_with_sudo(path, new);
+        }
+        Err(e) => return Err(e).context("Failed to save the update"),
     }
+
+    let replaced = make_executable(&temp).and_then(|_| rename_over_running(&temp, path));
+    if replaced.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    replaced.context("Failed to replace the current version")
+}
+
+#[cfg(unix)]
+fn make_executable(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+}
+
+#[cfg(not(unix))]
+fn make_executable(_: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn rename_over_running(new: &Path, path: &Path) -> std::io::Result<()> {
+    fs::rename(new, path)
+}
+
+/// Windows won't delete or overwrite a running program, but does let it be
+/// renamed. The old one is left behind, and deleted by the next update.
+#[cfg(windows)]
+fn rename_over_running(new: &Path, path: &Path) -> std::io::Result<()> {
+    const OLD: &str = ".tl-old-";
+    if let Some(files) = path.parent().and_then(|dir| fs::read_dir(dir).ok()) {
+        for file in files.flatten() {
+            if file.file_name().to_string_lossy().starts_with(OLD) {
+                // Fails while it's still running, such as for an AI app.
+                let _ = fs::remove_file(file.path());
+            }
+        }
+    }
+    let old = path.with_file_name(format!("{OLD}{}.exe", std::process::id()));
+    fs::rename(path, &old)?;
+    fs::rename(new, path).inspect_err(|_| {
+        let _ = fs::rename(&old, path);
+    })
+}
+
+/// For a program in a folder that only an administrator can change.
+#[cfg(unix)]
+fn replace_program_with_sudo(path: &Path, new: &[u8]) -> Result<()> {
+    println!(
+        "{}",
+        "Installing to system directory requires sudo...".yellow()
+    );
+    let mut temp = tempfile::NamedTempFile::new()?;
+    temp.write_all(new)?;
+    make_executable(temp.path())?;
+    let status = Command::new("sudo")
+        .args(["install", "-m", "755"])
+        .args([temp.path(), path])
+        .status()
+        .context("Failed to run sudo")?;
+    if !status.success() {
+        bail!("Installation failed (sudo returned non-zero)");
+    }
+    Ok(())
 }
 
 /// Run the update command
@@ -364,28 +319,23 @@ pub fn run(yes: bool, check_only: bool) -> Result<()> {
     println!("Checking for updates...");
     println!();
 
-    let release = fetch_latest_release()?;
-
-    let latest_version = release
-        .tag_name
-        .strip_prefix('v')
-        .unwrap_or(&release.tag_name);
+    let latest_version = fetch_latest_version(&releases_url())?;
 
     // Update state
     let mut state = UpdateState::load();
     state.last_check = Some(Utc::now());
-    state.latest_version = Some(latest_version.to_string());
+    state.latest_version = Some(latest_version.clone());
     let _ = state.save();
 
-    let update_available = is_newer_version(CURRENT_VERSION, latest_version);
+    let update_available = is_newer_version(CURRENT_VERSION, &latest_version);
 
     println!("Current version: {}", CURRENT_VERSION.cyan());
     println!(
         "Latest version:  {}",
         if update_available {
-            latest_version.green().to_string()
+            latest_version.green()
         } else {
-            latest_version.to_string()
+            latest_version.normal()
         }
     );
     println!();
@@ -398,10 +348,8 @@ pub fn run(yes: bool, check_only: bool) -> Result<()> {
     if check_only {
         println!("{}", "Update available!".green().bold());
         println!("Run {} to install.", "tl update".cyan());
-        if let Some(url) = Some(&release.html_url) {
-            println!();
-            println!("Release notes: {}", url);
-        }
+        println!();
+        println!("Release notes: {}/tag/{}", releases_url(), latest_version);
         return Ok(());
     }
 
@@ -421,7 +369,7 @@ pub fn run(yes: bool, check_only: bool) -> Result<()> {
     }
 
     println!();
-    install_update(&release)?;
+    install_update(&latest_version)?;
 
     println!();
     println!(
@@ -589,16 +537,16 @@ mod tests {
     }
 
     #[test]
-    fn test_artifact_name() {
-        // This test will pass on the current platform
-        let result = get_artifact_name();
-        // Just verify it doesn't error on supported platforms
-        if cfg!(target_os = "linux") && cfg!(target_arch = "x86_64") {
-            assert_eq!(result.unwrap(), "tl-linux-x64");
-        } else if cfg!(target_os = "macos") {
-            assert_eq!(result.unwrap(), "tl-macos-arm64");
-        } else if cfg!(target_os = "windows") && cfg!(target_arch = "x86_64") {
-            assert_eq!(result.unwrap(), "tl-windows-x64.exe");
-        }
+    fn each_computer_gets_the_program_built_for_it() {
+        let expected = if cfg!(windows) {
+            "tl-windows-x64.exe"
+        } else if cfg!(target_os = "linux") {
+            "tl-linux-x64"
+        } else if cfg!(target_arch = "x86_64") {
+            "tl-macos-x64"
+        } else {
+            "tl-macos-arm64"
+        };
+        assert_eq!(get_artifact_name().unwrap(), expected);
     }
 }
