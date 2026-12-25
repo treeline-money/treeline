@@ -1,0 +1,313 @@
+"""Using Treeline with a hub, from linking to unlinking. The hub and the other
+computer are both real `tl` processes with folders of their own."""
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+import pytest
+from selenium.webdriver.common.by import By
+from selenium.webdriver.common.keys import Keys
+
+from conftest import TL_BINARY, run_tl
+from helpers import (
+    click,
+    click_button,
+    fill,
+    navigate_to,
+    open_settings,
+    press,
+    screenshot,
+    wait_for,
+    wait_gone,
+    wait_text,
+)
+
+SEED = {}
+
+MASTER_TOKEN = "test-master-token-for-the-hub-ui-tests"
+PASSWORD = "correct horse battery"
+CSV = """Date,Amount,Description
+2026-04-01,-85.50,Whole Foods Market
+2026-04-02,-12.99,Netflix Subscription
+2026-04-03,2500.00,Payroll Deposit
+"""
+
+
+def wait_until(what: str, check, timeout=120):
+    """Wait for something outside the app, which looks for changes every 15 s."""
+    deadline = time.time() + timeout
+    while not check():
+        assert time.time() < deadline, f"waited too long until {what}"
+        time.sleep(1)
+
+
+class Hub:
+    def __init__(self, folder: Path, copy_of: "Laptop | None" = None, password: str = ""):
+        if copy_of:
+            shutil.copytree(copy_of.dir, folder)
+        else:
+            folder.mkdir()
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            self.url = f"http://127.0.0.1:{s.getsockname()[1]}"
+        env = {
+            **os.environ,
+            "TREELINE_DIR": str(folder),
+            "TREELINE_DISABLE_UPDATE_CHECKS": "1",
+            "TL_KEYCHAIN_SERVICE": "treeline-e2e-hub",
+            "TL_HUB_TOKEN": MASTER_TOKEN,
+        }
+        if password:
+            env["TL_DB_PASSWORD"] = password
+        port = self.url.rsplit(":", 1)[1]
+        self.process = subprocess.Popen(
+            [TL_BINARY, "serve", "--port", port],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        wait_until("the hub starts", self.is_up, timeout=60)
+
+    def is_up(self) -> bool:
+        try:
+            return urllib.request.urlopen(f"{self.url}/health", timeout=2).status == 200
+        except OSError:
+            return False
+
+    def approve(self, sign_in_url: str):
+        """What the owner does in the browser that opens."""
+        code = urllib.parse.parse_qs(urllib.parse.urlparse(sign_in_url).query)["user_code"][0]
+        form = {"user_code": code, "hub_token": MASTER_TOKEN, "client_name": "test"}
+        data = urllib.parse.urlencode(form).encode()
+        assert urllib.request.urlopen(f"{self.url}/authorize", data, timeout=10).status == 200
+
+    def stop(self):
+        self.process.kill()
+        self.process.wait()
+
+
+class Laptop:
+    """Another computer, using the command line."""
+
+    def __init__(self, folder: Path):
+        folder.mkdir()
+        self.dir = str(folder)
+
+    def tl(self, *args, env=None):
+        return run_tl(self.dir, *args, env=env)
+
+    def link(self, hub: Hub):
+        env = {**os.environ, "TREELINE_DIR": self.dir, "TREELINE_DISABLE_UPDATE_CHECKS": "1"}
+        link = subprocess.Popen(
+            [TL_BINARY, "hub", "link", "--url", hub.url, "--name", "laptop"],
+            env=env,
+            stderr=subprocess.PIPE,
+            encoding="utf-8",
+        )
+        for line in link.stderr:
+            if "user_code=" in line:
+                hub.approve(line.strip())
+                break
+        link.communicate(timeout=60)
+        assert link.returncode == 0
+
+    def tag(self, description: str, tag: str):
+        rows = json.loads(
+            self.tl(
+                "query",
+                "SELECT transaction_id::VARCHAR FROM sys_transactions "
+                f"WHERE description = '{description}'",
+                "--json",
+            )
+        )["rows"]
+        self.tl("tag", tag, "--ids", rows[0][0])
+
+    def tags(self, description: str) -> str:
+        return tags_in(self.dir, description)
+
+
+def tags_in(folder, description: str) -> str:
+    sql = (
+        "SELECT coalesce(array_to_string(tags, ','), '') FROM sys_transactions "
+        f"WHERE description = '{description}'"
+    )
+    rows = json.loads(run_tl(str(folder), "query", sql, "--json"))["rows"]
+    return rows[0][0] if rows else ""
+
+
+@pytest.fixture(scope="module")
+def world():
+    """A hub that already has a laptop's transactions."""
+    root = Path(tempfile.mkdtemp(prefix="treeline-hub-"))
+    hub = Hub(root / "hub")
+    laptop = Laptop(root / "laptop")
+    csv = root / "checking.csv"
+    csv.write_text(CSV)
+    laptop.tl("import", str(csv), "--account", "Checking", "--create-if-not-exists")
+    laptop.link(hub)
+    laptop.tl("hub", "push")
+    yield hub, laptop
+    hub.stop()
+    shutil.rmtree(root, ignore_errors=True)
+
+
+def link_in_app(driver, hub: Hub):
+    """Settings → Hub → Link a hub, up to where the app has heard back."""
+    open_settings(driver, "Hub")
+    click_button(driver, "Link a hub", within=".settings-main")
+    fill(driver, "#hub-link-url", hub.url)
+    click_button(driver, "Continue", within=".sub-modal-actions")
+    sign_in = wait_text(driver, ".link-value", "user_code=").text
+    screenshot(driver, "hub-01-waiting")
+    hub.approve(sign_in)
+
+
+def close_settings(driver):
+    click(driver, '[aria-label="Close settings"]')
+    wait_gone(driver, ".settings-main")
+
+
+def transactions(app) -> int:
+    return app.query("SELECT count(*) FROM sys_transactions")[0][0]
+
+
+def test_linking_an_empty_computer_gets_the_hubs_data(app, world):
+    hub, laptop = world
+    assert transactions(app) == 0
+    link_in_app(app.driver, hub)
+
+    # The app starts over with the hub's data.
+    wait_until("the data arrives", lambda: transactions(app) == 3)
+    wait_for(app.driver, ".sidebar-footer", timeout=60)
+    open_settings(app.driver, "Hub")
+    wait_text(app.driver, ".hub-name", "Connected to hub")
+    screenshot(app.driver, "hub-02-linked", delay_seconds=1)
+    close_settings(app.driver)
+
+    laptop.tl("hub", "pull")
+    assert laptop.tags("Whole Foods Market") == ""
+
+
+def tag_in_app(driver, description: str, tag: str):
+    navigate_to(driver, "transactions")
+    row = wait_text(driver, '[role="option"]', description)
+    row.find_element(By.CSS_SELECTOR, ".add-tag-placeholder").click()
+    fill(driver, ".inline-row-editor input", tag)
+    press(driver, Keys.ENTER)
+    wait_text(driver, ".row-tags .tag", tag)
+
+
+def test_a_change_in_the_app_reaches_the_laptop(app, world):
+    _, laptop = world
+    tag_in_app(app.driver, "Netflix Subscription", "streaming")
+
+    def arrived():
+        laptop.tl("hub", "pull")
+        return laptop.tags("Netflix Subscription") == "streaming"
+
+    wait_until("the tag reaches the laptop", arrived)
+    wait_text(app.driver, ".hub-watch", "Up to date")
+
+
+def test_a_change_on_the_laptop_shows_up_in_the_app(app, world):
+    _, laptop = world
+    laptop.tag("Whole Foods Market", "groceries")
+    laptop.tl("hub", "push")
+    wait_text(app.driver, ".row-tags .tag", "groceries", timeout=120)
+
+
+def test_conflicting_changes_are_settled_in_the_app(app, world):
+    _, laptop = world
+    laptop.tag("Payroll Deposit", "salary")
+    laptop.tl("hub", "push")
+    # Before the app looks for changes again, which is what makes it a conflict.
+    tag_in_app(app.driver, "Payroll Deposit", "income")
+
+    click(app.driver, ".hub-watch-clickable", "Conflict", timeout=120)
+    wait_text(app.driver, ".conflict-list", "salary")
+    screenshot(app.driver, "hub-03-conflict", delay_seconds=0.3)
+    click_button(app.driver, "Keep this device's values", within=".sub-modal-actions")
+    wait_gone(app.driver, ".sub-modal", timeout=60)
+
+    laptop.tl("hub", "pull")
+    assert laptop.tags("Payroll Deposit") == "income"
+    assert tags_in(app.dir, "Payroll Deposit") == "income"
+    # Syncing has to go on afterwards.
+    wait_text(app.driver, ".hub-watch", "Up to date", timeout=60)
+
+
+def test_unlinking_asks_first(app, world):
+    link = app.dir / "hub.json"
+    open_settings(app.driver, "Hub")
+    click_button(app.driver, "Unlink device", within=".settings-main")
+    wait_text(app.driver, ".confirm-modal", "Unlink this device?")
+    screenshot(app.driver, "hub-04-unlink", delay_seconds=0.3)
+    click_button(app.driver, "Cancel", within=".confirm-modal")
+    wait_gone(app.driver, ".confirm-modal")
+    assert link.exists()
+
+    click_button(app.driver, "Unlink device", within=".settings-main")
+    click_button(app.driver, "Unlink", within=".confirm-modal")
+    wait_text(app.driver, ".settings-main", "isn't linked to a hub yet")
+    assert not link.exists()
+    assert transactions(app) == 3
+    close_settings(app.driver)
+
+
+def test_with_data_on_both_sides_the_app_asks_which_to_keep(app, world):
+    hub, laptop = world
+    # The app now has a tag that the hub doesn't.
+    app.tl("tag", "movies", "--ids", *app.query(
+        "SELECT transaction_id::VARCHAR FROM sys_transactions "
+        "WHERE description = 'Netflix Subscription'"
+    )[0])
+    link_in_app(app.driver, hub)
+    wait_text(app.driver, ".sides", "1 account, 3 transactions", timeout=60)
+    screenshot(app.driver, "hub-05-choose", delay_seconds=0.3)
+
+    click_button(app.driver, "Keep this device's data", within=".sub-modal-actions")
+    wait_gone(app.driver, ".sub-modal", timeout=60)
+    laptop.tl("hub", "pull")
+    assert "movies" in laptop.tags("Netflix Subscription")
+    close_settings(app.driver)
+
+
+def test_an_encrypted_hub_asks_for_its_password(app, world, tmp_path):
+    source = Laptop(tmp_path / "source")
+    csv = tmp_path / "savings.csv"
+    csv.write_text("Date,Amount,Description\n2026-05-01,10.00,Interest\n")
+    source.tl("import", str(csv), "--account", "Savings", "--create-if-not-exists")
+    source.tl("encrypt", "--json", env={"TREELINE_PASSWORD": PASSWORD})
+    hub = Hub(tmp_path / "hub", copy_of=source, password=PASSWORD)
+    try:
+        open_settings(app.driver, "Hub")
+        click_button(app.driver, "Unlink device", within=".settings-main")
+        click_button(app.driver, "Unlink", within=".confirm-modal")
+        wait_text(app.driver, ".settings-main", "isn't linked to a hub yet")
+        close_settings(app.driver)
+
+        link_in_app(app.driver, hub)
+        wait_text(app.driver, ".sides", "Encrypted with a password", timeout=60)
+        screenshot(app.driver, "hub-06-encrypted", delay_seconds=0.3)
+        buttons = app.driver.find_elements(By.CSS_SELECTOR, ".sub-modal-actions button")
+        assert "Keep this device's data" not in [b.text for b in buttons]
+        click_button(app.driver, "Use the hub's data", within=".sub-modal-actions")
+
+        fill(app.driver, "#unlock-password", PASSWORD, timeout=60)
+        screenshot(app.driver, "hub-07-unlock")
+        click_button(app.driver, "Unlock", within=".modal-actions")
+        wait_gone(app.driver, "#unlock-password", timeout=60)
+        navigate_to(app.driver, "transactions")
+        wait_text(app.driver, '[role="option"]', "Interest")
+        wait_for(app.driver, ".hub-watch", timeout=60)
+        screenshot(app.driver, "hub-08-unlocked", delay_seconds=0.5)
+    finally:
+        hub.stop()

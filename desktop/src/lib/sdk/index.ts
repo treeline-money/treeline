@@ -136,6 +136,9 @@ export type {
 export { toast, showToast, dismissToast, dismissAllToasts } from "./toast.svelte";
 export type { Toast, ToastOptions, ToastType } from "./toast.svelte";
 
+// Yes-or-no questions
+export { askFirst, confirmation } from "./confirm.svelte";
+
 // Activity tracking (for status bar)
 export { activityStore, withActivity } from "./activity.svelte";
 export type { Activity } from "./activity.svelte";
@@ -147,9 +150,6 @@ export type { PluginUpdateInfo } from "./pluginUpdates.svelte";
 // Hub watch (in-process background watcher)
 export { hubWatch } from "./hub.svelte";
 export type { WatchEvent, WatchStatus } from "./hub.svelte";
-// Feature flags
-export { featureFlags, KNOWN_FLAGS, FEATURE_HUB } from "./featureFlags.svelte";
-export type { KnownFlag } from "./featureFlags.svelte";
 
 // Hub link (device-code OAuth)
 export {
@@ -158,7 +158,8 @@ export {
   cancelHubLink,
   unlinkHub,
   getHubLinkStatus,
-  pushToHubNow,
+  firstHubSync,
+  reloadWithHubData,
   getHubConflicts,
   resolveHubConflicts,
 } from "./hub.svelte";
@@ -166,8 +167,9 @@ export type {
   HubLinkInfo,
   HubLinkPollResult,
   HubLinkStatus,
-  HubPushNowResult,
+  HubFirstSyncResult,
   ConflictReport,
+  DataSummary,
   TableConflicts,
   RowConflict,
   ColumnConflict,

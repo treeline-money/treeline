@@ -35,6 +35,7 @@ PLUGIN_DIRS = {
 }
 
 IS_WINDOWS = sys.platform == "win32"
+CLI_KEYCHAIN = "treeline-e2e-cli"
 
 # Find the tl CLI binary
 TL_BINARY = os.environ.get(
@@ -82,7 +83,7 @@ def wait_for_webdriver(timeout=60):
     raise TimeoutError(f"WebDriver not ready after {timeout}s")
 
 
-def run_tl(treeline_dir: str, *args):
+def run_tl(treeline_dir: str, *args, env: dict | None = None):
     """Run a tl CLI command against the given treeline directory."""
     if not Path(TL_BINARY).exists():
         raise RuntimeError(
@@ -94,7 +95,8 @@ def run_tl(treeline_dir: str, *args):
         "TREELINE_DIR": treeline_dir,
         "TREELINE_DISABLE_UPDATE_CHECKS": "1",
         # Never the app's keychain entry: macOS would stop and ask permission.
-        "TL_KEYCHAIN_SERVICE": "treeline-e2e-cli",
+        "TL_KEYCHAIN_SERVICE": CLI_KEYCHAIN,
+        **(env or {}),
     }
     result = subprocess.run(
         [TL_BINARY, *args],
@@ -236,14 +238,19 @@ class App:
         self.stop()
         self.start()
 
+    def tl(self, *args) -> str:
+        return run_tl(str(self.dir), *args)
+
     def query(self, sql: str) -> list:
         """What's really in the database, read by the CLI rather than the app."""
         return json.loads(run_tl(str(self.dir), "query", sql, "--json"))["rows"]
 
     def forget_keys(self):
-        """Remove what the app saved to the Mac's keychain."""
-        if sys.platform == "darwin":
-            delete = ["security", "delete-generic-password", "-s", self.keychain]
+        """Remove what the app and run_tl saved to the Mac's keychain."""
+        if sys.platform != "darwin":
+            return
+        for service in (self.keychain, CLI_KEYCHAIN):
+            delete = ["security", "delete-generic-password", "-s", service]
             while subprocess.run(delete, capture_output=True).returncode == 0:
                 pass
 

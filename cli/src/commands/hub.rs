@@ -708,6 +708,7 @@ fn run_watch(debounce_secs: u64, poll_secs: u64) -> Result<()> {
     let opts = WatchOptions {
         debounce: Duration::from_secs(debounce_secs),
         poll: Duration::from_secs(poll_secs),
+        ..Default::default()
     };
 
     // Ctrl+C terminates the process; the watch loop's stop flag is here for

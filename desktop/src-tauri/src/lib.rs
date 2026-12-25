@@ -2221,7 +2221,11 @@ fn start_hub_watch(
         }
 
         let client = HubClient::new(watcher_dir);
-        let opts = WatchOptions::default();
+        let opts = WatchOptions {
+            // One that was just told to stop can take a moment.
+            wait_for_other: Duration::from_secs(30),
+            ..Default::default()
+        };
         let mut observer = TauriObserver {
             app: app_handle.clone(),
         };
@@ -2408,23 +2412,40 @@ fn unlink_hub() -> Result<(), String> {
     treeline_core::config::HubConfig::remove(&treeline_dir).map_err(|e| e.to_string())
 }
 
-/// One-shot push to the linked hub. Used right after linking so the device's
-/// local DB lands on the hub immediately (the device is the source of truth
-/// post-link). Returns a tag the frontend uses for toast copy.
+/// First sync right after linking: sends this device's data, or starts from the
+/// hub's if this device has none yet. If both have data, nothing is changed and
+/// the user has to choose (`Conflict`).
 #[derive(serde::Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
-enum HubPushNowResult {
-    Pushed { bytes: u64 },
-    AutoMerged { bytes: u64 },
+enum HubFirstSyncResult {
+    Synced,
+    TookHubData,
     Conflict,
-    NoBaseSnapshot,
-    NoChanges,
+}
+
+/// Forget the key in memory if the database it was for has been replaced by one
+/// with a different password, or none.
+fn forget_key_if_replaced(
+    encryption_state: &State<'_, EncryptionState>,
+    metadata_before: Option<Vec<u8>>,
+) -> Result<(), String> {
+    if metadata_before != read_raw_encryption_metadata()? {
+        *encryption_state
+            .key
+            .lock()
+            .map_err(|_| "Failed to lock encryption state".to_string())? = None;
+    }
+    Ok(())
+}
+
+fn read_raw_encryption_metadata() -> Result<Option<Vec<u8>>, String> {
+    Ok(fs::read(get_treeline_dir()?.join("encryption.json")).ok())
 }
 
 #[tauri::command]
-async fn push_to_hub_now(
+async fn first_hub_sync(
     encryption_state: State<'_, EncryptionState>,
-) -> Result<HubPushNowResult, String> {
+) -> Result<HubFirstSyncResult, String> {
     use treeline_core::services::hub_client::PushOutcome;
     use treeline_core::services::HubClient;
 
@@ -2441,21 +2462,30 @@ async fn push_to_hub_now(
 
     // Network + DB work off the main thread — a sync command would freeze
     // the whole window (Tauri runs sync commands on the main thread).
-    tauri::async_runtime::spawn_blocking(move || {
+    let metadata_before = read_raw_encryption_metadata()?;
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
         let ctx = TreelineContext::new(&treeline_dir, encryption_key.as_deref())
             .map_err(|e| format!("Failed to build context: {}", e))?;
 
-        let client = HubClient::new(treeline_dir);
-        match client.push(&ctx, false).map_err(|e| e.to_string())? {
-            PushOutcome::Pushed { bytes, .. } => Ok(HubPushNowResult::Pushed { bytes }),
-            PushOutcome::AutoMerged { bytes, .. } => Ok(HubPushNowResult::AutoMerged { bytes }),
-            PushOutcome::Conflict { .. } => Ok(HubPushNowResult::Conflict),
-            PushOutcome::NoBaseSnapshot { .. } => Ok(HubPushNowResult::NoBaseSnapshot),
-            PushOutcome::NoChanges => Ok(HubPushNowResult::NoChanges),
-        }
+        HubClient::new(treeline_dir)
+            .sync(&ctx)
+            .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| format!("Push task failed: {}", e))?
+    .map_err(|e| format!("Sync task failed: {}", e))??;
+
+    match outcome {
+        PushOutcome::TookHubData { .. } => {
+            forget_key_if_replaced(&encryption_state, metadata_before)?;
+            Ok(HubFirstSyncResult::TookHubData)
+        }
+        PushOutcome::Conflict { .. } | PushOutcome::NoBaseSnapshot { .. } => {
+            Ok(HubFirstSyncResult::Conflict)
+        }
+        PushOutcome::Pushed { .. } | PushOutcome::AutoMerged { .. } | PushOutcome::NoChanges => {
+            Ok(HubFirstSyncResult::Synced)
+        }
+    }
 }
 
 /// Row/column-level conflict detail for the resolution modal. Read-only —
@@ -2493,9 +2523,9 @@ async fn get_hub_conflicts(
 #[derive(serde::Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum HubResolveResult {
-    Resolved { bytes: u64 },
-    NoChanges,
-    NoBaseSnapshot,
+    Resolved,
+    /// This device's data was replaced by the hub's, password included.
+    TookHubData,
 }
 
 /// Resolve sync conflicts by choosing which side wins conflicting values
@@ -2529,27 +2559,30 @@ async fn resolve_hub_conflicts(
 
     // Merge + CAS push run for seconds — off the main thread so the modal
     // can actually render its progress state.
-    tauri::async_runtime::spawn_blocking(move || {
+    let metadata_before = read_raw_encryption_metadata()?;
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
         let ctx = TreelineContext::new(&treeline_dir, encryption_key.as_deref())
             .map_err(|e| format!("Failed to build context: {}", e))?;
 
-        let client = HubClient::new(treeline_dir);
-        match client
+        HubClient::new(treeline_dir)
             .resolve_conflicts(&ctx, resolution)
-            .map_err(|e| e.to_string())?
-        {
-            PushOutcome::Pushed { bytes, .. } | PushOutcome::AutoMerged { bytes, .. } => {
-                Ok(HubResolveResult::Resolved { bytes })
-            }
-            PushOutcome::NoChanges => Ok(HubResolveResult::NoChanges),
-            PushOutcome::NoBaseSnapshot { .. } => Ok(HubResolveResult::NoBaseSnapshot),
-            PushOutcome::Conflict { .. } => {
-                Err("Unexpected conflict outcome while resolving — please retry.".to_string())
-            }
-        }
+            .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| format!("Resolve task failed: {}", e))?
+    .map_err(|e| format!("Resolve task failed: {}", e))??;
+
+    match outcome {
+        PushOutcome::TookHubData { .. } => {
+            forget_key_if_replaced(&encryption_state, metadata_before)?;
+            Ok(HubResolveResult::TookHubData)
+        }
+        PushOutcome::Conflict { .. } | PushOutcome::NoBaseSnapshot { .. } => {
+            Err("Unexpected conflict outcome while resolving — please retry.".to_string())
+        }
+        PushOutcome::Pushed { .. } | PushOutcome::AutoMerged { .. } | PushOutcome::NoChanges => {
+            Ok(HubResolveResult::Resolved)
+        }
+    }
 }
 
 /// Read the current hub link status from `hub.json`. Returns `None` when not
@@ -3685,7 +3718,7 @@ pub fn run() {
             cancel_hub_link,
             unlink_hub,
             get_hub_link_status,
-            push_to_hub_now,
+            first_hub_sync,
             get_hub_conflicts,
             resolve_hub_conflicts
         ]);

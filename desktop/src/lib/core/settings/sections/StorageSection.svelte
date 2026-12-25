@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Icon } from "../../../shared";
   import {
+    askFirst,
     listBackups,
     createBackup,
     restoreBackup,
@@ -168,9 +169,12 @@
   }
 
   async function handleRestoreBackup(backupName: string) {
-    if (!confirm(`Restore from ${backupName}?\n\nThis will replace your current data. A pre-restore backup will be created automatically.`)) {
-      return;
-    }
+    const yes = await askFirst({
+      title: "Restore this backup?",
+      message: `Your current data is replaced with ${backupName}. It's backed up first.`,
+      action: "Restore",
+    });
+    if (!yes) return;
 
     isRestoringBackup = backupName;
     try {
@@ -184,9 +188,12 @@
   }
 
   async function handleDeleteBackup(backupName: string) {
-    if (!confirm(`Delete backup ${backupName}?`)) {
-      return;
-    }
+    const yes = await askFirst({
+      title: "Delete this backup?",
+      message: `${backupName} will be deleted. This can't be undone.`,
+      action: "Delete",
+    });
+    if (!yes) return;
 
     isDeletingBackup = backupName;
     try {
@@ -201,9 +208,12 @@
   }
 
   async function handleClearBackups() {
-    if (!confirm(`Delete all ${backups.length} backups?\n\nThis cannot be undone.`)) {
-      return;
-    }
+    const yes = await askFirst({
+      title: "Delete all backups?",
+      message: `All ${backups.length} backups will be deleted. This can't be undone.`,
+      action: "Delete all",
+    });
+    if (!yes) return;
 
     isClearingBackups = true;
     try {

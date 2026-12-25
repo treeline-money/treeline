@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { Icon } from "../../../shared";
   import {
+    askFirst,
     getHubLinkStatus,
     unlinkHub,
     hubWatch,
@@ -10,11 +11,13 @@
     type WatchStatus,
   } from "../../../sdk";
   import HubLinkModal from "../HubLinkModal.svelte";
+  import HubConflictModal from "../../HubConflictModal.svelte";
   import "../settings-shared.css";
 
   let status = $state<HubLinkStatus | null>(null);
   let loading = $state(true);
   let showLinkModal = $state(false);
+  let showConflictModal = $state(false);
   let unlinking = $state(false);
 
   // Tick once a minute so "Last pushed 5m ago" doesn't go stale.
@@ -46,9 +49,12 @@
   });
 
   async function handleUnlink() {
-    if (!confirm("Unlink this device from the hub? Local data stays; nothing is deleted.")) {
-      return;
-    }
+    const yes = await askFirst({
+      title: "Unlink this device?",
+      message: "It stops syncing with the hub. Your data stays, both here and on the hub.",
+      action: "Unlink",
+    });
+    if (!yes) return;
     unlinking = true;
     try {
       await hubWatch.stop();
@@ -93,7 +99,7 @@
       case "up_to_date":
         return { kind: "ok", label: "Up to date" };
       case "conflict":
-        return { kind: "warn", label: "Conflict — resolve via CLI" };
+        return { kind: "warn", label: "Conflict" };
       case "error":
         return { kind: "error", label: hubWatch.errorMessage || "Hub error" };
       case "stopped":
@@ -124,6 +130,11 @@
             <span class="hub-substate">{watcherInfo.label}</span>
           </div>
         </div>
+        {#if hubWatch.status === "conflict"}
+          <button class="btn primary small" onclick={() => (showConflictModal = true)}>
+            Review & resolve
+          </button>
+        {/if}
       </div>
 
       <div class="hub-meta">
@@ -172,8 +183,11 @@
 <HubLinkModal
   isOpen={showLinkModal}
   onLinked={refreshStatus}
+  onConflict={() => (showConflictModal = true)}
   onClose={() => (showLinkModal = false)}
 />
+
+<HubConflictModal isOpen={showConflictModal} onClose={() => (showConflictModal = false)} />
 
 <style>
   /* Linked-state card */
@@ -186,6 +200,9 @@
   }
 
   .hub-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
     margin-bottom: var(--spacing-md);
   }
 

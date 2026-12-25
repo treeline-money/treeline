@@ -13,13 +13,22 @@ Link each device to your Hub using whichever Treeline it runs — the **desktop 
 
 ### Desktop app
 
-Most people will use this. The Hub settings are hidden until you turn them on:
+Most people will use this:
 
-1. Enable **Hub** under Settings → Advanced → Experimental features.
-2. Go to Settings → Hub and click **Link a hub**.
-3. Enter your Hub's URL and authorize in the browser.
+1. Go to Settings → Hub and click **Link a hub**. (On older versions, first turn on **Hub** under Settings → Advanced.)
+2. Enter your Hub's URL and authorize in the browser.
 
 That's it — no commands to run. While the app is open it syncs **automatically**, pushing your changes and pulling remote ones, and shows sync state in the status bar (including a **Review & resolve** flow for [conflicts](#conflicts)).
+
+### When there's data on both sides
+
+A device that has no data yet starts with the Hub's, and an empty Hub gets the device's. If both already have data, nothing is changed until you pick which to keep. The other side is replaced, after a backup. The desktop app asks when you link. On the command line:
+
+```sh
+tl hub conflicts        # what each side has
+tl hub resolve hub      # use the Hub's data on this device
+tl hub resolve local    # replace the Hub's data with this device's
+```
 
 ### CLI
 

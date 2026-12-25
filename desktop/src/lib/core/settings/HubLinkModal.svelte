@@ -4,7 +4,8 @@
     startHubLink,
     pollHubLink,
     cancelHubLink,
-    pushToHubNow,
+    firstHubSync,
+    reloadWithHubData,
     type HubLinkInfo,
     hubWatch,
     toast,
@@ -16,12 +17,14 @@
     isOpen: boolean;
     /** Called after a successful link. Parent should refresh status. */
     onLinked: () => void;
+    /** Both this device and the hub have data, and the user has to choose. */
+    onConflict: () => void;
     onClose: () => void;
   }
 
-  let { isOpen, onLinked, onClose }: Props = $props();
+  let { isOpen, onLinked, onConflict, onClose }: Props = $props();
 
-  type Phase = "form" | "waiting" | "error";
+  type Phase = "form" | "waiting" | "syncing" | "error";
 
   const DEFAULT_NAME = "Treeline desktop";
 
@@ -81,33 +84,8 @@
             break;
           case "linked":
             stopPolling();
-            // Initial push: the device is the source of truth post-link, so
-            // get the local DB onto the hub before the watch loop kicks in
-            // (which would otherwise pull and clobber a fresh link with hub
-            // data that may have come from elsewhere).
-            try {
-              const pushResult = await pushToHubNow();
-              switch (pushResult.status) {
-                case "pushed":
-                case "auto_merged":
-                case "no_changes":
-                  toast.success(`Linked as "${result.device_name}"`);
-                  break;
-                case "conflict":
-                case "no_base_snapshot":
-                  toast.warning(
-                    "Linked, but the hub has data that conflicts with this device. Resolve via CLI: tl hub push --force or tl hub pull.",
-                  );
-                  break;
-              }
-            } catch (e) {
-              toast.warning(
-                `Linked as "${result.device_name}", but the initial push failed: ${e}`,
-              );
-            }
-            await hubWatch.start();
-            onLinked();
-            onClose();
+            phase = "syncing";
+            await finishLink(result.device_name);
             break;
           case "expired":
             stopPolling();
@@ -128,7 +106,27 @@
     }, intervalSeconds * 1000);
   }
 
+  async function finishLink(name: string) {
+    let conflict = false;
+    try {
+      const { status } = await firstHubSync();
+      if (status === "took_hub_data") {
+        reloadWithHubData();
+        return;
+      }
+      conflict = status === "conflict";
+      if (!conflict) toast.success(`Linked as "${name}"`);
+    } catch (e) {
+      toast.warning(`Linked as "${name}", but the first sync failed`, String(e));
+    }
+    await hubWatch.start();
+    onLinked();
+    onClose();
+    if (conflict) onConflict();
+  }
+
   async function handleClose() {
+    if (phase === "syncing") return;
     stopPolling();
     await cancelHubLink().catch(() => {});
     onClose();
@@ -238,6 +236,11 @@
           <div class="waiting-state">
             <div class="spinner"></div>
             <span>Waiting for authorization…</span>
+          </div>
+        {:else if phase === "syncing"}
+          <div class="waiting-state">
+            <div class="spinner"></div>
+            <span>Linked. Syncing for the first time…</span>
           </div>
         {:else if phase === "error"}
           <p class="error-text">{errorMessage}</p>

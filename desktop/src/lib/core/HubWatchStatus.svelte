@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { hubWatch, featureFlags, FEATURE_HUB } from "../sdk";
+  import { hubWatch } from "../sdk";
 
   interface Props {
     /** When set, the pill becomes clickable in the conflict state and this
@@ -18,7 +18,6 @@
   });
 
   let label = $derived.by(() => {
-    if (!featureFlags.isEnabled(FEATURE_HUB)) return null;
     if (!hubWatch.running) return null;
     switch (hubWatch.status) {
       case "pushing":

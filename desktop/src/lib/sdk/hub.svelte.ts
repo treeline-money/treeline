@@ -300,18 +300,20 @@ export async function getHubLinkStatus(): Promise<HubLinkStatus | null> {
   return invoke<HubLinkStatus | null>("get_hub_link_status");
 }
 
-/** Outcome of `pushToHubNow`. */
-export type HubPushNowResult =
-  | { status: "pushed"; bytes: number }
-  | { status: "auto_merged"; bytes: number }
-  | { status: "conflict" }
-  | { status: "no_base_snapshot" }
-  | { status: "no_changes" };
+/** Outcome of `firstHubSync`.
+ *  - `took_hub_data`: this device had no data, and now has the hub's
+ *  - `conflict`: both have data, and the user has to choose. Nothing changed. */
+export type HubFirstSyncResult = { status: "synced" | "took_hub_data" | "conflict" };
 
-/** One-shot push to the linked hub. Used right after linking so the local
- *  DB lands on the hub immediately — the device is the source of truth. */
-export async function pushToHubNow(): Promise<HubPushNowResult> {
-  return invoke<HubPushNowResult>("push_to_hub_now");
+/** First sync right after linking. */
+export async function firstHubSync(): Promise<HubFirstSyncResult> {
+  return invoke<HubFirstSyncResult>("first_hub_sync");
+}
+
+/** Start the app over after its whole database was replaced by the hub's: that
+ *  also changes settings and plugins, and may need a different password. */
+export function reloadWithHubData(): void {
+  window.location.reload();
 }
 
 // ============================================================================
@@ -351,6 +353,18 @@ export interface ConflictReport {
   hub_only_changes: number;
   total_conflicts: number;
   tables: TableConflicts[];
+  /** Set when the two sides have never synced, so one has to replace the
+   *  other as a whole. The rest is then empty. */
+  whole_choice?: {
+    local: DataSummary;
+    /** null if it's encrypted with a password this device doesn't have */
+    hub: DataSummary | null;
+  };
+}
+
+export interface DataSummary {
+  accounts: number;
+  transactions: number;
 }
 
 /** Row/column-level conflict detail. Read-only; takes a few seconds (it
@@ -359,17 +373,11 @@ export async function getHubConflicts(): Promise<ConflictReport> {
   return invoke<ConflictReport>("get_hub_conflicts");
 }
 
-export type HubResolveResult =
-  | { status: "resolved"; bytes: number }
-  | { status: "no_changes" }
-  | { status: "no_base_snapshot" };
+export type HubResolveResult = { status: "resolved" | "took_hub_data" };
 
 /** Resolve conflicts by choosing which side wins conflicting values. The
  *  losing side's non-conflicting changes still merge in. Stops the watcher
- *  for the duration; the restart happens in the background so callers (the
- *  modal) aren't kept waiting after the push has already landed — the old
- *  watcher thread can hold its lock for a few seconds after stop, hence
- *  the deliberately patient retry loop. */
+ *  for the duration. */
 export async function resolveHubConflicts(keep: "local" | "hub"): Promise<HubResolveResult> {
   const wasRunning = await hubWatch.stop();
   try {
@@ -377,13 +385,6 @@ export async function resolveHubConflicts(keep: "local" | "hub"): Promise<HubRes
     hubWatch.clearConflictNotification();
     return result;
   } finally {
-    if (wasRunning) {
-      void (async () => {
-        for (let i = 0; i < 20; i++) {
-          if (await hubWatch.start()) break;
-          await new Promise((resolve) => setTimeout(resolve, 500));
-        }
-      })();
-    }
+    if (wasRunning) await hubWatch.start();
   }
 }

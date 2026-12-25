@@ -8,6 +8,7 @@
   import StatusBar from "./StatusBar.svelte";
   import CommandPalette from "./CommandPalette.svelte";
   import SettingsModal from "./SettingsModal.svelte";
+  import ConfirmModal from "./ConfirmModal.svelte";
   import ToastContainer from "./ToastContainer.svelte";
   import UpdateBanner from "./UpdateBanner.svelte";
   import ImportModal from "./ImportModal.svelte";
@@ -415,6 +416,7 @@
     }}
     oncontinue={handlePendingImportContinue}
   />
+  <ConfirmModal />
   <ToastContainer />
 
   {#if isDraggingFile}

@@ -2,10 +2,12 @@
   import { Icon } from "../shared";
   import {
     getHubConflicts,
+    reloadWithHubData,
     resolveHubConflicts,
     registry,
     toast,
     type ConflictReport,
+    type DataSummary,
   } from "../sdk";
   import "./settings/settings-shared.css";
 
@@ -57,16 +59,16 @@
     resolvingSide = keep;
     try {
       const result = await resolveHubConflicts(keep);
-      if (result.status === "no_base_snapshot") {
-        errorMessage =
-          "No merge base available — resolve from the CLI with 'tl hub push --force' or 'tl hub pull'.";
-        phase = "error";
+      if (result.status === "took_hub_data") {
+        reloadWithHubData();
         return;
       }
       toast.success(
-        keep === "local"
-          ? "Conflict resolved — this device's values won and were pushed to the hub"
-          : "Conflict resolved — the hub's values won; your other changes were pushed",
+        report?.whole_choice
+          ? "The hub now has this device's data"
+          : keep === "local"
+            ? "Conflict resolved — this device's values won and were pushed to the hub"
+            : "Conflict resolved — the hub's values won; your other changes were pushed",
       );
       registry.emit("data:refresh");
       onClose();
@@ -93,6 +95,12 @@
     return s.length > 120 ? s.slice(0, 117) + "…" : s;
   }
 
+  function describe({ accounts, transactions }: DataSummary): string {
+    const count = (n: number, thing: string) =>
+      `${n.toLocaleString()} ${thing}${n === 1 ? "" : "s"}`;
+    return `${count(accounts, "account")}, ${count(transactions, "transaction")}`;
+  }
+
   let otherChanges = $derived(
     report ? report.local_only_changes + report.hub_only_changes : 0,
   );
@@ -112,7 +120,9 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="sub-modal conflict-modal" onclick={(e) => e.stopPropagation()}>
       <div class="sub-modal-header">
-        <span class="sub-modal-title">Resolve sync conflict</span>
+        <span class="sub-modal-title">
+          {report?.whole_choice ? "Choose which data to keep" : "Resolve sync conflict"}
+        </span>
         <button class="close-btn" onclick={requestClose} aria-label="Close">
           <Icon name="x" size={18} />
         </button>
@@ -127,17 +137,58 @@
         {:else if phase === "resolving"}
           <div class="conflict-progress">
             <div class="spinner"></div>
-            <span>
-              Merging ({resolvingSide === "local"
-                ? "keeping this device's values"
-                : "keeping the hub's values"}) and pushing to the hub…
-            </span>
+            {#if report?.whole_choice}
+              <span>
+                {resolvingSide === "local"
+                  ? "Sending this device's data to the hub…"
+                  : "Getting the hub's data…"}
+              </span>
+            {:else}
+              <span>
+                Merging ({resolvingSide === "local"
+                  ? "keeping this device's values"
+                  : "keeping the hub's values"}) and pushing to the hub…
+              </span>
+            {/if}
           </div>
         {:else if phase === "error"}
           <p class="group-desc conflict-error">{errorMessage}</p>
           <div class="sub-modal-actions">
             <button class="btn secondary" onclick={() => void load()}>Retry</button>
             <button class="btn secondary" onclick={requestClose}>Close</button>
+          </div>
+        {:else if report?.whole_choice}
+          {@const { local, hub } = report.whole_choice}
+          <p class="group-desc">
+            This device and the hub both have data, and haven't synced before.
+            Keep one, and it replaces the other. What gets replaced is backed up
+            first.
+          </p>
+          <dl class="sides">
+            <div>
+              <dt>This device</dt>
+              <dd>{describe(local)}</dd>
+            </div>
+            <div>
+              <dt>Hub</dt>
+              <dd>{hub ? describe(hub) : "Encrypted with a password this device doesn't have"}</dd>
+            </div>
+          </dl>
+          {#if !hub}
+            <p class="group-desc">
+              You'll be asked for that password after choosing the hub's data.
+            </p>
+          {/if}
+          <div class="sub-modal-actions">
+            <button class="btn secondary" onclick={requestClose}>Decide later</button>
+            {#if hub}
+              <button class="btn secondary" onclick={() => void resolve("local")}>
+                Keep this device's data
+              </button>
+            {/if}
+            <button class="btn primary" onclick={() => void resolve("hub")}>
+              Use the hub's data
+            </button>
           </div>
         {:else if report && report.total_conflicts === 0}
           <p class="group-desc">
@@ -251,6 +302,10 @@
     max-width: 640px;
     width: 90vw;
   }
+  /* The buttons depend on the phase, so they're inside the padded body. */
+  .conflict-modal .sub-modal-actions {
+    margin: var(--spacing-lg) calc(-1 * var(--spacing-lg)) calc(-1 * var(--spacing-lg));
+  }
   .conflict-error {
     color: var(--color-danger, #dc2626);
   }
@@ -263,6 +318,30 @@
     color: var(--text-secondary, #999);
     font-size: 13px;
     text-align: center;
+  }
+  .sides {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-sm);
+    margin: 0 0 var(--spacing-md);
+  }
+  .sides div {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--spacing-md);
+    padding: var(--spacing-sm) var(--spacing-md);
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-primary);
+    border-radius: 6px;
+    font-size: 13px;
+  }
+  .sides dt {
+    color: var(--text-muted);
+  }
+  .sides dd {
+    margin: 0;
+    color: var(--text-primary);
+    text-align: right;
   }
   .conflict-list {
     max-height: 40vh;

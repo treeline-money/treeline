@@ -353,7 +353,6 @@
 
     <!-- Lunch Flow Integration Card -->
     <div class="integration-card">
-      <span class="badge experimental" style="margin-bottom: 4px;">Experimental</span>
       <div class="integration-header">
         <div class="integration-info">
           <div class="integration-title-row">
@@ -600,27 +599,6 @@
   .learn-more {
     font-size: 11px;
     padding: 0;
-  }
-
-  .badge {
-    font-size: 9px;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.3px;
-    padding: 2px 6px;
-    border-radius: 3px;
-  }
-
-  .badge.experimental {
-    background: rgba(245, 158, 11, 0.15);
-    color: var(--accent-warning, #f59e0b);
-    border: 1px solid rgba(245, 158, 11, 0.3);
-  }
-
-  .badge.corner {
-    position: absolute;
-    top: var(--spacing-sm);
-    right: var(--spacing-sm);
   }
 
   .integration-desc {

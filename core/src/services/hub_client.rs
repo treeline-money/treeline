@@ -186,6 +186,8 @@ pub struct WatchOptions {
     pub debounce: Duration,
     /// How often to ask the hub for its current hash.
     pub poll: Duration,
+    /// How long to wait for another watcher to stop, before giving up.
+    pub wait_for_other: Duration,
 }
 
 impl Default for WatchOptions {
@@ -193,6 +195,7 @@ impl Default for WatchOptions {
         Self {
             debounce: Duration::from_secs(5),
             poll: Duration::from_secs(15),
+            wait_for_other: Duration::ZERO,
         }
     }
 }
@@ -724,8 +727,8 @@ impl HubClient {
     ///
     /// Acquires an exclusive lock on `~/.treeline/hub.lock` so a second
     /// watcher (e.g. CLI started while desktop is running) can't fight over
-    /// the same DB. Returns `Err` immediately if the lock is held; caller
-    /// decides whether to retry.
+    /// the same DB. Returns `Err` if the lock is still held after
+    /// `opts.wait_for_other`.
     pub fn watch(
         &self,
         ctx: &TreelineContext,
@@ -736,8 +739,19 @@ impl HubClient {
         let hub = HubConfig::load(&self.treeline_dir)?
             .ok_or_else(|| anyhow::anyhow!("Not linked to a hub. Run 'tl hub link' first."))?;
 
-        let _lock = WatchLock::acquire(&self.treeline_dir)
-            .context("Another watcher is already running for this directory")?;
+        let give_up = Instant::now() + opts.wait_for_other;
+        let _lock = loop {
+            match WatchLock::acquire(&self.treeline_dir) {
+                Ok(lock) => break lock,
+                Err(_) if stop.load(Ordering::Relaxed) => return Ok(()),
+                Err(_) if Instant::now() < give_up => {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                Err(e) => {
+                    return Err(e).context("Another watcher is already running for this directory")
+                }
+            }
+        };
 
         observer.on_event(WatchEvent::Started {
             hub_url: hub.url.clone(),
@@ -1014,8 +1028,19 @@ impl HubClient {
 
         if self.base_snapshot(&hub).is_none() {
             return match resolution {
-                ConflictResolution::KeepLocal => self.push(ctx, true),
                 ConflictResolution::KeepHub => self.take_hub_data(),
+                ConflictResolution::KeepLocal => {
+                    let key = ctx.repository.encryption_key();
+                    let hub_snap = self.download_hub_snapshot(&mut hub)?;
+                    if hub_snap.is_some_and(|h| Contents::read(&h.db_path, key).is_none()) {
+                        anyhow::bail!(
+                            "The hub's data is encrypted with a password this device doesn't \
+                             have, so the hub couldn't open this device's data. Use \
+                             'tl hub push --force' to replace it anyway."
+                        );
+                    }
+                    self.push(ctx, true)
+                }
             };
         }
 
@@ -1309,7 +1334,8 @@ impl HubClient {
 }
 
 /// What a database holds: each table that has rows, with how many and a hash of
-/// them. Two databases with equal contents have the same data.
+/// them. Two databases with equal contents have the same data. Records of which
+/// tables were set up, by Treeline or a plugin, aren't data.
 #[derive(Debug, PartialEq)]
 struct Contents(Vec<(String, i64, String)>);
 
@@ -1321,7 +1347,8 @@ impl Contents {
         let tables = repo
             .execute_query(
                 "SELECT schema_name, table_name FROM duckdb_tables()
-                 WHERE NOT internal AND table_name <> 'sys_migrations' ORDER BY ALL",
+                 WHERE NOT internal AND table_name NOT IN ('sys_migrations', 'schema_migrations')
+                 ORDER BY ALL",
             )
             .ok()?;
         let mut found = Vec::new();

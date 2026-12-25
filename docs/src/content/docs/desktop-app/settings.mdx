@@ -49,9 +49,9 @@ Backups are saved to `~/.treeline/backups/`. You can create, restore, or delete 
 
 ## Hub
 
-This section is hidden until you turn on **Hub** under **Settings > Advanced > Experimental features**.
-
 Link this device to a Treeline hub so your database flows between your devices automatically. Enter your hub's URL, authorize the device in the browser, and the app pushes and pulls in the background. The Hub section shows connection status, last push/pull times, and a button to unlink (your local data is kept).
+
+If this device has no data yet, it starts with the hub's. If both already have data, the app shows what each has and asks which to keep.
 
 If both sides change the same data between syncs, the app raises a warning and the status bar shows a conflict indicator — click either to review the differing values side by side and pick which side wins. Only the genuinely conflicting values take the chosen side; everything else is kept from both. See [Conflicts](/remote-access/connect/#conflicts).
 
