@@ -11,6 +11,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { registry } from "./registry";
+import { reloadSettings } from "./settings";
 import { toast } from "./toast.svelte";
 
 export type WatchEvent =
@@ -220,7 +221,10 @@ class HubWatchStore {
         // Pulls and merges rewrote the local DB — views showing pre-sync
         // data need to reload.
         if (event.kind !== "pushed") {
-          registry.emit("data:refresh");
+          // They come with plugin settings and bank profiles, too.
+          reloadSettings()
+            .catch((e) => console.error("[hub-watch] settings reload failed:", e))
+            .finally(() => registry.emit("data:refresh"));
         }
         break;
       case "conflict":

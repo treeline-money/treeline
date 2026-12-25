@@ -10,6 +10,7 @@
 pub mod adapters;
 pub mod config;
 pub mod domain;
+pub mod files;
 pub mod migrations;
 pub mod ports;
 pub mod services;

@@ -38,7 +38,7 @@ export type { ThemeDefinition } from "./theme";
 // Settings
 export {
   readSettings,
-  writeSettings,
+  reloadSettings,
   getSettings,
   getAppSetting,
   setAppSetting,

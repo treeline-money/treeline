@@ -219,7 +219,7 @@ impl EncryptionService {
         // Save encryption metadata
         let metadata = EncryptionMetadata::new_encrypted_with_params(salt_b64, argon2_params);
         let content = serde_json::to_string_pretty(&metadata)?;
-        fs::write(self.encryption_file(), content)?;
+        crate::files::save(&self.encryption_file(), content)?;
 
         // The way it's going to be opened from now on, with what was saved.
         self.derive_key_for_connection(password)

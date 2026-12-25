@@ -826,7 +826,9 @@ impl HubClient {
 
                 // Skip the push if the bytes haven't actually moved relative
                 // to our base — mtime can bump from idle DuckDB activity.
-                let hub_cfg = HubConfig::load(&self.treeline_dir)?.unwrap();
+                let Ok(Some(hub_cfg)) = HubConfig::load(&self.treeline_dir) else {
+                    continue; // Unlinked meanwhile
+                };
                 if let Some(ref base_hash) = hub_cfg.base_hash {
                     if let Ok(current_hash) = compute_file_hash(&db_path) {
                         if &current_hash == base_hash {
@@ -866,9 +868,8 @@ impl HubClient {
                 let hub_stable = hub_hash.is_some() && hub_hash == last_polled_hub_hash;
                 last_polled_hub_hash = hub_hash.clone();
 
-                let hub_cfg = match HubConfig::load(&self.treeline_dir)? {
-                    Some(h) => h,
-                    None => continue,
+                let Ok(Some(hub_cfg)) = HubConfig::load(&self.treeline_dir) else {
+                    continue;
                 };
 
                 let needs_pull = match (hub_hash.as_deref(), hub_cfg.base_hash.as_deref()) {

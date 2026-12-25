@@ -225,6 +225,31 @@ def test_a_change_on_the_laptop_shows_up_in_the_app(app, world):
     wait_text(app.driver, ".row-tags .tag", "groceries", timeout=120)
 
 
+def test_settings_from_another_computer_stay(app, world):
+    """The app used to put back the settings it had started with."""
+    _, laptop = world
+    favorite = {"favorite": "groceries"}
+    path = Path(laptop.dir) / "settings.json"
+    settings = json.loads(path.read_text()) if path.exists() else {}
+    settings.setdefault("plugins", {})["budget"] = favorite
+    path.write_text(json.dumps(settings))
+    laptop.tag("Netflix Subscription", "shows")
+    laptop.tl("hub", "push")
+
+    def in_app():
+        return json.loads((app.dir / "settings.json").read_text())
+
+    wait_until("the settings arrive", lambda: in_app()["plugins"].get("budget") == favorite)
+    wait_text(app.driver, ".row-tags .tag", "shows", timeout=60)
+    # Any setting that's changed in the app now
+    open_settings(app.driver, "General")
+    before = in_app()["app"].get("autoSyncOnStartup", True)
+    click(app.driver, ".settings-main label", "Auto-sync on startup")
+    wait_until("it's saved", lambda: in_app()["app"].get("autoSyncOnStartup", True) != before)
+    close_settings(app.driver)
+    assert in_app()["plugins"]["budget"] == favorite
+
+
 def test_conflicting_changes_are_settled_in_the_app(app, world):
     _, laptop = world
     laptop.tag("Payroll Deposit", "salary")

@@ -593,7 +593,7 @@ fn write_settings(content: String) -> Result<(), String> {
     // Validate JSON before writing
     serde_json::from_str::<JsonValue>(&content).map_err(|e| format!("Invalid JSON: {}", e))?;
 
-    fs::write(&settings_path, content).map_err(|e| format!("Failed to write settings: {}", e))
+    treeline_core::files::save(&settings_path, content).map_err(|e| format!("{:#}", e))
 }
 
 // ============================================================================
@@ -854,7 +854,7 @@ fn write_plugin_state(plugin_id: String, content: String) -> Result<(), String> 
 
     let state_path = plugin_dir.join("state.json");
 
-    fs::write(&state_path, content).map_err(|e| format!("Failed to write plugin state: {}", e))
+    treeline_core::files::save(&state_path, content).map_err(|e| format!("{:#}", e))
 }
 
 /// Get current demo mode status from settings.json
@@ -908,33 +908,11 @@ fn set_demo_mode(enabled: bool) -> Result<(), String> {
             .map_err(|e| format!("Failed to create treeline directory: {}", e))?;
     }
 
-    let settings_path = treeline_dir.join("settings.json");
-
-    // Read existing settings or create new with default structure
-    let mut settings: serde_json::Map<String, JsonValue> = if settings_path.exists() {
-        let content = fs::read_to_string(&settings_path)
-            .map_err(|e| format!("Failed to read settings: {}", e))?;
-        serde_json::from_str(&content).unwrap_or_default()
-    } else {
-        serde_json::Map::new()
-    };
-
-    // Ensure "app" key exists
-    if !settings.contains_key("app") {
-        settings.insert("app".to_string(), JsonValue::Object(serde_json::Map::new()));
-    }
-
-    // Update demoMode in app settings
-    if let Some(JsonValue::Object(app)) = settings.get_mut("app") {
-        app.insert("demoMode".to_string(), JsonValue::Bool(enabled));
-    }
-
-    // Write back
-    let content = serde_json::to_string_pretty(&settings)
-        .map_err(|e| format!("Failed to serialize settings: {}", e))?;
-    fs::write(&settings_path, content).map_err(|e| format!("Failed to write settings: {}", e))?;
-
-    Ok(())
+    treeline_core::files::change_settings(&treeline_dir, |settings| {
+        treeline_core::files::object(settings, "app")
+            .insert("demoMode".to_string(), JsonValue::Bool(enabled));
+    })
+    .map_err(|e| format!("{:#}", e))
 }
 
 /// Run sync using treeline-core SyncService directly
@@ -1933,7 +1911,7 @@ fn write_plugin_config(plugin_id: String, filename: String, content: String) -> 
         }
     }
 
-    fs::write(&config_path, content).map_err(|e| format!("Failed to write config: {}", e))
+    treeline_core::files::save(&config_path, content).map_err(|e| format!("{:#}", e))
 }
 
 #[tauri::command]

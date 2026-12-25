@@ -14,45 +14,9 @@ use std::path::Path;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-/// Raw settings.json structure (matching Python/App format).
-///
-/// **When adding a new field that should sync across devices**, also add
-/// its dotted path to `SHARED_SETTING_PATHS` in `services/hub.rs`.
-/// Anything not listed there is treated as per-device on receive: kept
-/// local if already set, bootstrapped from a pulled bundle only when
-/// missing locally. Forgetting to classify a shared field means it
-/// silently behaves as per-device — a quiet bug.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SettingsFile {
-    #[serde(default)]
-    app: AppSettings,
-    #[serde(default)]
-    plugins: serde_json::Value,
-    #[serde(default)]
-    import_profiles: ImportProfilesContainer,
-    #[serde(default)]
-    disabled_plugins: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AppSettings {
-    #[serde(default)]
-    demo_mode: bool,
-    #[serde(flatten)]
-    other: HashMap<String, serde_json::Value>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ImportProfilesContainer {
-    #[serde(default)]
-    profiles: HashMap<String, ImportProfile>,
-    #[serde(default)]
-    account_mappings: HashMap<String, String>,
-}
+use crate::files::{change_settings, object};
 
 /// Hub configuration for remote sync.
 ///
@@ -109,9 +73,7 @@ impl HubConfig {
     /// Save hub config to treeline directory
     pub fn save(&self, treeline_dir: &Path) -> Result<()> {
         let path = treeline_dir.join("hub.json");
-        let content = serde_json::to_string_pretty(self)?;
-        std::fs::write(&path, content)?;
-        Ok(())
+        crate::files::save(&path, serde_json::to_string_pretty(self)?)
     }
 
     /// Remove hub config from treeline directory
@@ -129,8 +91,8 @@ impl HubConfig {
 pub struct Config {
     pub demo_mode: bool,
     pub import_profiles: HashMap<String, ImportProfile>,
-    // Keep the raw settings for preservation when saving
-    _raw_settings: SettingsFile,
+    /// As they were loaded, to save only what changed since
+    loaded_profiles: HashMap<String, ImportProfile>,
 }
 
 impl Default for Config {
@@ -138,7 +100,7 @@ impl Default for Config {
         Self {
             demo_mode: false,
             import_profiles: HashMap::new(),
-            _raw_settings: SettingsFile::default(),
+            loaded_profiles: HashMap::new(),
         }
     }
 }
@@ -150,49 +112,56 @@ impl Config {
     /// 1. Settings file (tl demo on)
     /// 2. Environment variable TREELINE_DEMO_MODE (for CI/testing)
     pub fn load(treeline_dir: &Path) -> Result<Self> {
-        let settings_path = treeline_dir.join("settings.json");
-
-        let raw: SettingsFile = if settings_path.exists() {
-            let content = std::fs::read_to_string(&settings_path)?;
-            serde_json::from_str(&content).unwrap_or_default()
-        } else {
-            SettingsFile::default()
-        };
+        let settings: Value = std::fs::read_to_string(treeline_dir.join("settings.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        // One by one, so that a profile that can't be read doesn't take the
+        // others with it, or switch demo mode off.
+        let import_profiles: HashMap<String, ImportProfile> = settings["importProfiles"]
+            ["profiles"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, p)| Some((name.clone(), serde_json::from_value(p.clone()).ok()?)))
+            .collect();
 
         // Check env var for demo mode override (for CI/testing)
         let demo_mode = match std::env::var("TREELINE_DEMO_MODE").ok().as_deref() {
             Some("true" | "1" | "yes" | "TRUE" | "YES") => true,
             Some("false" | "0" | "no" | "FALSE" | "NO") => false,
-            _ => raw.app.demo_mode,
+            _ => settings["app"]["demoMode"].as_bool().unwrap_or(false),
         };
 
         Ok(Self {
             demo_mode,
-            import_profiles: raw.import_profiles.profiles.clone(),
-            _raw_settings: raw,
+            loaded_profiles: import_profiles.clone(),
+            import_profiles,
         })
     }
 
     /// Save config to treeline directory
     /// Preserves other settings that the CLI doesn't manage
     pub fn save(&self, treeline_dir: &Path) -> Result<()> {
-        let settings_path = treeline_dir.join("settings.json");
-
-        // Load existing settings to preserve fields we don't manage
-        let mut settings = if settings_path.exists() {
-            let content = std::fs::read_to_string(&settings_path)?;
-            serde_json::from_str::<SettingsFile>(&content).unwrap_or_default()
-        } else {
-            SettingsFile::default()
+        // Only what changed since it was loaded
+        let loaded = &self.loaded_profiles;
+        let same = |a: &ImportProfile, b: &ImportProfile| {
+            serde_json::to_value(a).ok() == serde_json::to_value(b).ok()
         };
-
-        // Update only the fields we manage
-        settings.app.demo_mode = self.demo_mode;
-        settings.import_profiles.profiles = self.import_profiles.clone();
-
-        let content = serde_json::to_string_pretty(&settings)?;
-        std::fs::write(&settings_path, content)?;
-        Ok(())
+        change_settings(treeline_dir, |settings| {
+            object(settings, "app").insert("demoMode".into(), self.demo_mode.into());
+            let profiles = object(object(settings, "importProfiles"), "profiles");
+            for name in loaded.keys() {
+                if !self.import_profiles.contains_key(name) {
+                    profiles.remove(name);
+                }
+            }
+            for (name, profile) in &self.import_profiles {
+                if !loaded.get(name).is_some_and(|l| same(l, profile)) {
+                    profiles.insert(name.clone(), serde_json::json!(profile));
+                }
+            }
+        })
     }
 
     /// Which DuckDB file this configuration points at.
@@ -244,12 +213,18 @@ pub struct ImportOptions {
     /// Number format string: "us", "eu", or "eu_space". None defaults to US.
     #[serde(default)]
     pub number_format: Option<String>,
+    /// Where the app keeps it. `ImportProfile::skip_rows` is where `tl` does.
+    #[serde(default)]
+    pub skip_rows: usize,
 }
 
 /// Column mappings for CSV import
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ColumnMappings {
+    #[serde(default)]
     pub date: String,
+    /// Empty when there are debit and credit columns instead
+    #[serde(default)]
     pub amount: String,
     #[serde(default)]
     pub description: Option<String>,
@@ -333,6 +308,48 @@ mod tests {
         let loaded = HubConfig::load(temp_dir.path()).unwrap().unwrap();
         assert!(loaded.last_push.is_some());
         assert!(loaded.last_pull.is_some());
+    }
+
+    #[test]
+    fn saving_keeps_what_it_doesnt_know() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("settings.json");
+        // As the app saves it: a bank with debit and credit columns has no
+        // amount column, and one profile can't be read at all.
+        let before = serde_json::json!({
+            "app": {"theme": "light", "demoMode": true},
+            "plugins": {"budget": {"favorite": "groceries"}},
+            "disabledPlugins": ["goals"],
+            "somethingNewer": 1,
+            "importProfiles": {
+                "profiles": {
+                    "split": {
+                        "columnMappings": {"date": "Date", "debit": "Out", "credit": "In"},
+                        "options": {"skipRows": 2, "newer": true}
+                    },
+                    "odd": 5
+                },
+                "accountMappings": {"an account": "split"}
+            }
+        });
+        std::fs::write(&path, before.to_string()).unwrap();
+
+        let mut config = Config::load(dir.path()).unwrap();
+        assert!(config.demo_mode);
+        let split = config.import_profiles["split"].clone();
+        assert_eq!(split.column_mappings.debit.as_deref(), Some("Out"));
+        assert_eq!(split.options.skip_rows, 2);
+
+        config.import_profiles.insert("another".into(), split);
+        config.disable_demo_mode();
+        config.save(dir.path()).unwrap();
+        let mut after: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let profiles = after["importProfiles"]["profiles"].as_object_mut().unwrap();
+        assert!(profiles.remove("another").is_some());
+        assert_eq!(after["app"]["demoMode"], false);
+        after["app"]["demoMode"] = true.into();
+        assert_eq!(after, before);
     }
 
     #[test]

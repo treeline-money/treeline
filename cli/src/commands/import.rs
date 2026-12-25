@@ -58,7 +58,7 @@ pub fn run(
     // 2. Profile settings
     // 3. Auto-detection (fallback)
     let effective_skip_rows = match &loaded_profile {
-        Some(p) if skip_rows == 0 => p.skip_rows as u32,
+        Some(p) if skip_rows == 0 => p.skip_rows.max(p.options.skip_rows) as u32,
         _ => skip_rows,
     };
     let mut detected = ctx

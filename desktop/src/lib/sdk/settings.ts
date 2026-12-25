@@ -78,23 +78,41 @@ export async function readSettings(): Promise<Settings> {
   const parsed = JSON.parse(jsonString);
 
   // Merge with defaults to ensure all fields exist
-  // IMPORTANT: Preserve importProfiles to avoid deleting user's bank profiles
   settingsCache = {
+    ...parsed,
     app: { ...DEFAULT_SETTINGS.app, ...parsed.app },
     plugins: { ...DEFAULT_SETTINGS.plugins, ...parsed.plugins },
     disabledPlugins: parsed.disabledPlugins || [],
-    importProfiles: parsed.importProfiles,
   };
 
-  return settingsCache;
+  return settingsCache!;
+}
+
+/** Changes wait for each other, so that none starts from outdated settings. */
+let lastChange: Promise<unknown> = Promise.resolve();
+
+/**
+ * Change settings. Starts from what's in the file now, because `tl` and other
+ * computers, through a hub, change it too.
+ */
+function changeSettings<T>(change: (settings: Settings) => T): Promise<T> {
+  const next = lastChange.then(async () => {
+    const settings = await readSettings();
+    const result = change(settings);
+    await invoke("write_settings", { content: JSON.stringify(settings, null, 2) });
+    notifySubscribers();
+    return result;
+  });
+  lastChange = next.catch(() => {});
+  return next;
 }
 
 /**
- * Write all settings to disk
+ * Pick up settings that something else changed.
  */
-export async function writeSettings(settings: Settings): Promise<void> {
-  await invoke("write_settings", { content: JSON.stringify(settings, null, 2) });
-  settingsCache = settings;
+export async function reloadSettings(): Promise<void> {
+  await lastChange;
+  await readSettings();
   notifySubscribers();
 }
 
@@ -123,9 +141,9 @@ export async function setAppSetting<K extends keyof AppSettings>(
   key: K,
   value: AppSettings[K]
 ): Promise<void> {
-  const settings = await getSettings();
-  settings.app[key] = value;
-  await writeSettings(settings);
+  await changeSettings((settings) => {
+    settings.app[key] = value;
+  });
 }
 
 /**
@@ -147,9 +165,9 @@ export async function setPluginSettings(
   pluginId: string,
   pluginSettings: Record<string, unknown>
 ): Promise<void> {
-  const settings = await getSettings();
-  settings.plugins[pluginId] = pluginSettings;
-  await writeSettings(settings);
+  await changeSettings((settings) => {
+    settings.plugins[pluginId] = pluginSettings;
+  });
 }
 
 /**
@@ -159,12 +177,12 @@ export async function updatePluginSettings(
   pluginId: string,
   updates: Record<string, unknown>
 ): Promise<void> {
-  const settings = await getSettings();
-  settings.plugins[pluginId] = {
-    ...(settings.plugins[pluginId] || {}),
-    ...updates,
-  };
-  await writeSettings(settings);
+  await changeSettings((settings) => {
+    settings.plugins[pluginId] = {
+      ...(settings.plugins[pluginId] || {}),
+      ...updates,
+    };
+  });
 }
 
 /**
@@ -216,9 +234,9 @@ export async function getDisabledPlugins(): Promise<string[]> {
  * Requires app reload to take effect
  */
 export async function enablePlugin(pluginId: string): Promise<void> {
-  const settings = await getSettings();
-  settings.disabledPlugins = (settings.disabledPlugins || []).filter(id => id !== pluginId);
-  await writeSettings(settings);
+  await changeSettings((settings) => {
+    settings.disabledPlugins = (settings.disabledPlugins || []).filter(id => id !== pluginId);
+  });
 }
 
 /**
@@ -226,14 +244,9 @@ export async function enablePlugin(pluginId: string): Promise<void> {
  * Requires app reload to take effect
  */
 export async function disablePlugin(pluginId: string): Promise<void> {
-  const settings = await getSettings();
-  if (!settings.disabledPlugins) {
-    settings.disabledPlugins = [];
-  }
-  if (!settings.disabledPlugins.includes(pluginId)) {
-    settings.disabledPlugins.push(pluginId);
-  }
-  await writeSettings(settings);
+  await changeSettings((settings) => {
+    settings.disabledPlugins = [...new Set([...(settings.disabledPlugins || []), pluginId])];
+  });
 }
 
 // ============================================================================
@@ -690,35 +703,21 @@ export async function saveImportProfile(
   columnMappings: ImportProfileColumnMappings,
   options: ImportProfileOptions = {}
 ): Promise<void> {
-  const jsonString = await invoke<string>("read_settings");
-  const settings = JSON.parse(jsonString) as SettingsWithProfiles;
-  const container = ensureImportProfilesContainer(settings);
-
-  container.profiles[name] = {
-    columnMappings,
-    options,
-  };
-
-  await invoke("write_settings", { content: JSON.stringify(settings, null, 2) });
-  invalidateSettingsCache();
+  await changeSettings((settings) => {
+    ensureImportProfilesContainer(settings).profiles[name] = { columnMappings, options };
+  });
 }
 
 /**
  * Delete an import profile by name
  */
 export async function deleteImportProfile(name: string): Promise<boolean> {
-  const jsonString = await invoke<string>("read_settings");
-  const settings = JSON.parse(jsonString) as SettingsWithProfiles;
-  const container = ensureImportProfilesContainer(settings);
-
-  if (!container.profiles[name]) {
-    return false;
-  }
-
-  delete container.profiles[name];
-  await invoke("write_settings", { content: JSON.stringify(settings, null, 2) });
-  invalidateSettingsCache();
-  return true;
+  return changeSettings((settings) => {
+    const { profiles } = ensureImportProfilesContainer(settings);
+    const existed = name in profiles;
+    delete profiles[name];
+    return existed;
+  });
 }
 
 // ============================================================================
@@ -739,32 +738,21 @@ export async function getAccountProfileMapping(accountId: string): Promise<strin
  * Set the profile mapping for an account
  */
 export async function setAccountProfileMapping(accountId: string, profileName: string): Promise<void> {
-  const jsonString = await invoke<string>("read_settings");
-  const settings = JSON.parse(jsonString) as SettingsWithProfiles;
-  const container = ensureImportProfilesContainer(settings);
-
-  container.accountMappings[accountId] = profileName;
-
-  await invoke("write_settings", { content: JSON.stringify(settings, null, 2) });
-  invalidateSettingsCache();
+  await changeSettings((settings) => {
+    ensureImportProfilesContainer(settings).accountMappings[accountId] = profileName;
+  });
 }
 
 /**
  * Remove the profile mapping for an account
  */
 export async function removeAccountProfileMapping(accountId: string): Promise<boolean> {
-  const jsonString = await invoke<string>("read_settings");
-  const settings = JSON.parse(jsonString) as SettingsWithProfiles;
-  const container = ensureImportProfilesContainer(settings);
-
-  if (!container.accountMappings[accountId]) {
-    return false;
-  }
-
-  delete container.accountMappings[accountId];
-  await invoke("write_settings", { content: JSON.stringify(settings, null, 2) });
-  invalidateSettingsCache();
-  return true;
+  return changeSettings((settings) => {
+    const { accountMappings } = ensureImportProfilesContainer(settings);
+    const existed = accountId in accountMappings;
+    delete accountMappings[accountId];
+    return existed;
+  });
 }
 
 /**

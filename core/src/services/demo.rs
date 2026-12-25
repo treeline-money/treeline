@@ -51,7 +51,7 @@ impl DemoService {
         }
 
         // Enable demo mode in config
-        let mut config = Config::load(&self.treeline_dir).unwrap_or_default();
+        let mut config = Config::load(&self.treeline_dir)?;
         config.enable_demo_mode();
         config.save(&self.treeline_dir)?;
 
@@ -112,7 +112,7 @@ impl DemoService {
     /// 2. Optionally delete demo database (if clean = true)
     pub fn disable(&self, clean: bool) -> Result<()> {
         // Disable demo mode in config
-        let mut config = Config::load(&self.treeline_dir).unwrap_or_default();
+        let mut config = Config::load(&self.treeline_dir)?;
         config.disable_demo_mode();
         config.save(&self.treeline_dir)?;
 

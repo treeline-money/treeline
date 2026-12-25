@@ -533,6 +533,7 @@ impl ImportService {
                 options: ConfigImportOptions {
                     flip_signs: options.flip_signs,
                     debit_negative: options.debit_negative,
+                    skip_rows: options.skip_rows as usize,
                     number_format: match options.number_format {
                         NumberFormat::Us => None, // Default, omit from config
                         _ => Some(options.number_format.to_string()),

@@ -38,8 +38,7 @@ const SYNC_DIRS: &[&str] = &["plugins"];
 /// when the local key is missing.
 ///
 /// **When adding a new shared setting**, add its path here. Otherwise the
-/// new field defaults to per-device behavior. See `SettingsFile` in
-/// `core/src/config.rs`.
+/// new field defaults to per-device behavior.
 const SHARED_SETTING_PATHS: &[&str] = &[
     "app.currency",
     "app.experimentalFeatures",
@@ -544,8 +543,11 @@ fn merge_settings_into_local(bundle_bytes: &[u8], treeline_dir: &Path) -> Result
         .context("settings.json in bundle is not valid JSON")?;
 
     let local_text = fs::read_to_string(&local_path)?;
-    let mut local_json: serde_json::Value = serde_json::from_str(&local_text)
-        .unwrap_or(serde_json::Value::Object(serde_json::Map::new()));
+    // One with a mistake in it stays as it is, for its owner to fix. That's no
+    // reason to stop syncing.
+    let Ok(mut local_json) = serde_json::from_str::<serde_json::Value>(&local_text) else {
+        return Ok(());
+    };
 
     apply_bundle_to_local(&bundle_json, &mut local_json, "");
 
@@ -874,9 +876,7 @@ impl HubService {
 
     fn save_sync_meta(&self, meta: &HubSyncMeta) -> Result<()> {
         let path = self.sync_meta_path();
-        let content = serde_json::to_string_pretty(meta)?;
-        fs::write(&path, content)?;
-        Ok(())
+        crate::files::save(&path, serde_json::to_string_pretty(meta)?)
     }
 }
 
