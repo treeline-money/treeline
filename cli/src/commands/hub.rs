@@ -12,8 +12,9 @@ use std::time::Duration;
 
 use treeline_core::config::HubConfig;
 use treeline_core::services::hub_client::{
-    ConflictDescription, ConflictKind, ConflictResolution, DeviceCodeLink, DeviceCodeLinkOutcome,
-    PullOutcome, PushOutcome, RowConflict, SyncSide, WatchEvent, WatchObserver, WatchOptions,
+    ConflictDescription, ConflictKind, ConflictResolution, DataSummary, DeviceCodeLink,
+    DeviceCodeLinkOutcome, PullOutcome, PushOutcome, RowConflict, SyncSide, WatchEvent,
+    WatchObserver, WatchOptions,
 };
 use treeline_core::services::HubClient;
 
@@ -333,6 +334,27 @@ fn run_conflicts(json: bool) -> Result<()> {
         return Ok(());
     }
 
+    if let Some(choice) = &report.whole_choice {
+        let describe = |side: &DataSummary| {
+            format!(
+                "{} accounts, {} transactions",
+                side.accounts, side.transactions
+            )
+        };
+        eprintln!("This device and the hub haven't synced before, and both may have data.");
+        eprintln!("  This device: {}", describe(&choice.local));
+        eprintln!(
+            "  Hub:         {}",
+            choice.hub.as_ref().map_or_else(
+                || "encrypted with a different password".to_string(),
+                describe
+            )
+        );
+        eprintln!();
+        print_whole_choice();
+        return Ok(());
+    }
+
     if report.total_conflicts == 0 {
         eprintln!(
             "{} No conflicts — local and hub changes merge cleanly.",
@@ -398,6 +420,12 @@ fn run_conflicts(json: bool) -> Result<()> {
     Ok(())
 }
 
+fn print_whole_choice() {
+    eprintln!("Choose which to keep. The other is replaced, after a backup:");
+    eprintln!("  tl hub resolve hub     (use the hub's data on this device)");
+    eprintln!("  tl hub resolve local   (replace the hub's data with this device's)");
+}
+
 fn run_resolve(side: &str, json: bool) -> Result<()> {
     let resolution = match side {
         "local" => ConflictResolution::KeepLocal,
@@ -407,7 +435,7 @@ fn run_resolve(side: &str, json: bool) -> Result<()> {
     let client = HubClient::new(get_treeline_dir());
 
     if !json {
-        eprintln!("Merging with conflicting values from {}...", side);
+        eprintln!("Resolving in favor of {}...", side);
     }
     let outcome = client.resolve_conflicts(&ctx, resolution)?;
 
@@ -438,12 +466,21 @@ fn run_resolve(side: &str, json: bool) -> Result<()> {
                 eprintln!("{} Nothing to resolve — already in sync.", "✓".green());
             }
         }
-        PushOutcome::NoBaseSnapshot { .. } => {
-            anyhow::bail!(
-                "No base snapshot — cannot merge. Resolve via 'tl hub push --force' or 'tl hub pull'."
-            );
+        PushOutcome::TookHubData { bytes, hash } => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "status": "took_hub_data",
+                        "bytes_downloaded": bytes,
+                        "hash": hash,
+                    }))?
+                );
+            } else {
+                eprintln!("{} This device now has the hub's data.", "✓".green());
+            }
         }
-        PushOutcome::Conflict { .. } => {
+        PushOutcome::Conflict { .. } | PushOutcome::NoBaseSnapshot { .. } => {
             anyhow::bail!("Unexpected conflict outcome while resolving — please retry.");
         }
     }
@@ -537,14 +574,15 @@ fn run_push(json: bool, force: bool) -> Result<()> {
                 );
             } else {
                 eprintln!(
-                    "{} Hub has changed since your last push/pull, but there's no base snapshot for a three-way merge.",
-                    "Conflict!".yellow().bold()
+                    "{} The hub already has data, and hasn't synced with this device before.",
+                    "Nothing was pushed.".yellow().bold()
                 );
-                eprintln!("Choose one version:");
-                eprintln!("  tl hub push --force   (overwrite hub with your version)");
-                eprintln!("  tl hub pull           (overwrite local with hub's version)");
+                eprintln!("See what each has with 'tl hub conflicts'.");
+                eprintln!();
+                print_whole_choice();
             }
         }
+        PushOutcome::TookHubData { .. } => unreachable!("a push never pulls"),
         PushOutcome::NoChanges => {
             if json {
                 println!(
@@ -759,7 +797,7 @@ impl WatchObserver for StderrWatchObserver {
             }
             WatchEvent::NoBaseSnapshot { .. } => {
                 eprintln!(
-                    "[watch] {} Hub diverged but no base snapshot. Resolve via 'tl hub push --force' or 'tl hub pull'.",
+                    "[watch] {} The hub already has data, and hasn't synced with this device before. Choose which to keep with 'tl hub resolve local|hub'.",
                     "Conflict:".red().bold()
                 );
             }

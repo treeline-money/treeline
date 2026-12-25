@@ -65,6 +65,9 @@ const DEVICE_LOCAL_DENYLIST: &[&str] = &[
     "logs.duckdb",
 ];
 
+/// How a hub without a database answers a pull. Devices look for these words.
+pub(crate) const NO_HUB_DATABASE: &str = "No database on hub yet";
+
 /// Where the master hub token came from at startup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenSource {
@@ -763,8 +766,9 @@ impl HubService {
     /// database hash matches. If not, the push is rejected with
     /// `PushOutcome::Conflict` so the client can diff and merge.
     ///
-    /// If `base_hash` is None (first push, or force push), the push
-    /// is accepted unconditionally.
+    /// If `base_hash` is None (first push, or force push), the push is accepted
+    /// unconditionally. The device checks before a first push that it won't
+    /// replace anything.
     pub fn accept_push(&self, data: &[u8], base_hash: Option<&str>) -> Result<PushOutcome> {
         let db_path = self.treeline_dir.join(&self.db_filename);
 
@@ -826,7 +830,7 @@ impl HubService {
         let db_path = self.treeline_dir.join(&self.db_filename);
 
         if !db_path.exists() {
-            anyhow::bail!("No database on hub yet. Push a database first.");
+            anyhow::bail!("{NO_HUB_DATABASE}. Push a database first.");
         }
 
         SyncBundle::create(&self.treeline_dir)

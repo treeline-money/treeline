@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::HubConfig;
 use crate::services::hub::{
     acquire_db_lock, atomic_write, compute_bytes_hash, compute_file_hash, SyncBundle,
+    NO_HUB_DATABASE,
 };
 use crate::TreelineContext;
 
@@ -48,9 +49,13 @@ pub enum PushOutcome {
         hub_hash: String,
         conflicts: Vec<ConflictDescription>,
     },
-    /// Hub had diverged but we don't have the base snapshot needed for a
-    /// three-way merge. Caller must `--force` or pull.
+    /// Both sides have data but no history in common, as when a device that is
+    /// already in use gets linked. Nothing was sent: one side has to replace
+    /// the other, which `resolve_conflicts` does.
     NoBaseSnapshot { hub_hash: String },
+    /// This device now has the hub's data, either because it had none itself or
+    /// because that side was chosen. Not returned by `push`.
+    TookHubData { bytes: u64, hash: Option<String> },
     /// Local DB matches the base snapshot — nothing to send. Watch returns
     /// this when an mtime change touched the file but the bytes didn't move.
     NoChanges,
@@ -107,6 +112,25 @@ pub struct ConflictReport {
     pub hub_only_changes: usize,
     pub total_conflicts: usize,
     pub tables: Vec<TableConflicts>,
+    /// Set when the two sides have no history in common, so there's nothing to
+    /// merge and one has to replace the other. The rest is then empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole_choice: Option<WholeChoice>,
+}
+
+/// What each side has, to help choose between them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WholeChoice {
+    pub local: DataSummary,
+    /// `None` if the hub's data is encrypted with a password this device
+    /// doesn't have.
+    pub hub: Option<DataSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DataSummary {
+    pub accounts: i64,
+    pub transactions: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -459,6 +483,12 @@ impl HubClient {
         let mut hub = HubConfig::load(&self.treeline_dir)?
             .ok_or_else(|| anyhow::anyhow!("Not linked to a hub. Run 'tl hub link' first."))?;
 
+        if !force && hub.base_hash.is_none() {
+            if let Some(outcome) = self.check_first_push(ctx, &mut hub)? {
+                return Ok(outcome);
+            }
+        }
+
         // Compact + checkpoint so we ship the smallest, most-consistent file.
         ctx.compact_service.compact()?;
         ctx.repository.checkpoint()?;
@@ -511,6 +541,64 @@ impl HubClient {
         })
     }
 
+    /// The hub accepts a push without a base hash whatever it holds, so the
+    /// first push after linking has to make sure that nothing gets replaced.
+    /// Returns what to do instead of pushing, if anything.
+    fn check_first_push(
+        &self,
+        ctx: &TreelineContext,
+        hub: &mut HubConfig,
+    ) -> Result<Option<PushOutcome>> {
+        let Some(hub_snap) = self.download_hub_snapshot(hub)? else {
+            return Ok(None);
+        };
+        let key = ctx.repository.encryption_key();
+        let hub_contents = Contents::read(&hub_snap.db_path, key);
+        if hub_contents.as_ref().is_some_and(Contents::is_empty) {
+            return Ok(None);
+        }
+        if hub_contents.is_some() && hub_contents == self.local_contents(ctx)? {
+            hub.base_hash = Some(hub_snap.db_hash);
+            hub.save(&self.treeline_dir)?;
+            save_base_snapshot_from_bundle(&self.treeline_dir, &hub_snap.bundle)?;
+            return Ok(Some(PushOutcome::NoChanges));
+        }
+        Ok(Some(PushOutcome::NoBaseSnapshot {
+            hub_hash: hub_snap.db_hash,
+        }))
+    }
+
+    /// Push, or start from the hub's data if this device doesn't have any yet.
+    pub fn sync(&self, ctx: &TreelineContext) -> Result<PushOutcome> {
+        let outcome = self.push(ctx, false)?;
+        if matches!(outcome, PushOutcome::NoBaseSnapshot { .. })
+            && self.local_contents(ctx)?.is_some_and(|c| c.is_empty())
+        {
+            return self.take_hub_data();
+        }
+        Ok(outcome)
+    }
+
+    fn take_hub_data(&self) -> Result<PushOutcome> {
+        let PullOutcome { bytes, hash } = self.pull()?;
+        Ok(PushOutcome::TookHubData { bytes, hash })
+    }
+
+    fn local_contents(&self, ctx: &TreelineContext) -> Result<Option<Contents>> {
+        let local = self.snapshot_local_db()?;
+        Ok(Contents::read(
+            &local.db_path,
+            ctx.repository.encryption_key(),
+        ))
+    }
+
+    /// The last state this device and the hub had in common, if there is one.
+    /// A file left from an earlier link doesn't count.
+    fn base_snapshot(&self, hub: &HubConfig) -> Option<PathBuf> {
+        let path = self.treeline_dir.join(".treeline.base.duckdb");
+        (hub.base_hash.is_some() && path.exists()).then_some(path)
+    }
+
     /// Pull the hub's DB to local. Backs up current local state first.
     pub fn pull(&self) -> Result<PullOutcome> {
         let mut hub = HubConfig::load(&self.treeline_dir)?
@@ -550,6 +638,12 @@ impl HubClient {
         }
 
         SyncBundle::extract(&bytes, &self.treeline_dir)?;
+
+        // This describes the database that was just replaced. If the new one
+        // isn't encrypted, it would make Treeline ask for a password.
+        if db_path.exists() && !crate::adapters::duckdb::is_encrypted_file(&db_path) {
+            let _ = std::fs::remove_file(self.treeline_dir.join("encryption.json"));
+        }
 
         // Hash + base snapshot come from the bundle's own DB bytes — the
         // same bytes the hub hashed — not from the live file, which a local
@@ -598,31 +692,32 @@ impl HubClient {
     }
 
     /// Ask the hub for its current bundle hash. Used by the watch loop to
-    /// decide whether a pull is needed.
+    /// decide whether a pull is needed. `None` if the hub can't be reached;
+    /// an error if it no longer accepts this device.
     pub fn poll_hub_hash(&self) -> Result<Option<String>> {
-        let hub = match HubConfig::load(&self.treeline_dir)? {
-            Some(h) => h,
-            None => return Ok(None),
+        let Some(mut hub) = HubConfig::load(&self.treeline_dir)? else {
+            return Ok(None);
+        };
+        let url = format!("{}/api/hash", hub.url);
+        let ask = |access_token: &str| {
+            self.http
+                .get(&url)
+                .header("Authorization", format!("Bearer {}", access_token))
+                .timeout(Duration::from_secs(5))
+                .send()
+                .ok()
         };
 
-        let resp = self
-            .http
-            .get(format!("{}/api/hash", hub.url))
-            .header("Authorization", format!("Bearer {}", hub.access_token))
-            .timeout(Duration::from_secs(5))
-            .send();
-
-        let resp = match resp {
-            Ok(r) if r.status().is_success() => r,
-            _ => return Ok(None),
-        };
-
-        let body: serde_json::Value = match resp.json() {
-            Ok(b) => b,
-            Err(_) => return Ok(None),
-        };
-
-        Ok(body["hash"].as_str().map(|s| s.to_string()))
+        let mut answer = ask(&hub.access_token);
+        if answer.as_ref().map(|r| r.status()) == Some(reqwest::StatusCode::UNAUTHORIZED) {
+            self.refresh_access_token(&mut hub)?;
+            answer = ask(&hub.access_token);
+        }
+        let hash = answer
+            .filter(|r| r.status().is_success())
+            .and_then(|r| r.json::<serde_json::Value>().ok())
+            .and_then(|body| body["hash"].as_str().map(str::to_string));
+        Ok(hash)
     }
 
     /// Run the watch loop until `stop` flips to true.
@@ -727,38 +822,7 @@ impl HubClient {
                     }
                 }
 
-                observer.on_event(WatchEvent::Pushing);
-                let synced = match self.push(ctx, false) {
-                    Ok(PushOutcome::Pushed { bytes, .. }) => {
-                        observer.on_event(WatchEvent::Pushed { bytes });
-                        true
-                    }
-                    Ok(PushOutcome::AutoMerged { bytes, .. }) => {
-                        observer.on_event(WatchEvent::AutoMerged { bytes });
-                        true
-                    }
-                    Ok(PushOutcome::Conflict {
-                        hub_hash,
-                        conflicts,
-                    }) => {
-                        observer.on_event(WatchEvent::Conflict {
-                            hub_hash,
-                            conflicts: conflicts.len(),
-                        });
-                        false
-                    }
-                    Ok(PushOutcome::NoBaseSnapshot { hub_hash }) => {
-                        observer.on_event(WatchEvent::NoBaseSnapshot { hub_hash });
-                        false
-                    }
-                    Ok(PushOutcome::NoChanges) => true,
-                    Err(e) => {
-                        observer.on_event(WatchEvent::Error {
-                            message: e.to_string(),
-                        });
-                        false
-                    }
-                };
+                let synced = self.watch_sync(ctx, observer);
                 last_poll = Instant::now();
                 last_mtime = if synced {
                     rearm_after_sync(&db_path, &self.treeline_dir)
@@ -773,7 +837,12 @@ impl HubClient {
 
                 let hub_hash = match self.poll_hub_hash() {
                     Ok(h) => h,
-                    Err(_) => continue,
+                    Err(e) => {
+                        observer.on_event(WatchEvent::Error {
+                            message: e.to_string(),
+                        });
+                        continue;
+                    }
                 };
                 // Quiescence check: only act once the hub hash has been
                 // stable across two consecutive polls. A hash that's still
@@ -810,38 +879,7 @@ impl HubClient {
 
                 let synced = if has_local_changes {
                     // Both sides moved — push triggers the three-way merge.
-                    observer.on_event(WatchEvent::Pushing);
-                    match self.push(ctx, false) {
-                        Ok(PushOutcome::Pushed { bytes, .. }) => {
-                            observer.on_event(WatchEvent::Pushed { bytes });
-                            true
-                        }
-                        Ok(PushOutcome::AutoMerged { bytes, .. }) => {
-                            observer.on_event(WatchEvent::AutoMerged { bytes });
-                            true
-                        }
-                        Ok(PushOutcome::Conflict {
-                            hub_hash,
-                            conflicts,
-                        }) => {
-                            observer.on_event(WatchEvent::Conflict {
-                                hub_hash,
-                                conflicts: conflicts.len(),
-                            });
-                            false
-                        }
-                        Ok(PushOutcome::NoBaseSnapshot { hub_hash }) => {
-                            observer.on_event(WatchEvent::NoBaseSnapshot { hub_hash });
-                            false
-                        }
-                        Ok(PushOutcome::NoChanges) => true,
-                        Err(e) => {
-                            observer.on_event(WatchEvent::Error {
-                                message: e.to_string(),
-                            });
-                            false
-                        }
-                    }
+                    self.watch_sync(ctx, observer)
                 } else {
                     observer.on_event(WatchEvent::Pulling);
                     match self.pull() {
@@ -868,6 +906,40 @@ impl HubClient {
 
         observer.on_event(WatchEvent::Stopped);
         Ok(())
+    }
+
+    /// Sync for the watch loop, and report how it went. Returns whether this
+    /// device and the hub are now the same.
+    fn watch_sync(&self, ctx: &TreelineContext, observer: &mut dyn WatchObserver) -> bool {
+        observer.on_event(WatchEvent::Pushing);
+        let (event, synced) = match self.sync(ctx) {
+            Ok(PushOutcome::Pushed { bytes, .. }) => (WatchEvent::Pushed { bytes }, true),
+            Ok(PushOutcome::AutoMerged { bytes, .. }) => (WatchEvent::AutoMerged { bytes }, true),
+            Ok(PushOutcome::TookHubData { bytes, .. }) => (WatchEvent::Pulled { bytes }, true),
+            Ok(PushOutcome::NoChanges) => return true,
+            Ok(PushOutcome::Conflict {
+                hub_hash,
+                conflicts,
+            }) => {
+                let conflicts = conflicts.len();
+                (
+                    WatchEvent::Conflict {
+                        hub_hash,
+                        conflicts,
+                    },
+                    false,
+                )
+            }
+            Ok(PushOutcome::NoBaseSnapshot { hub_hash }) => {
+                (WatchEvent::NoBaseSnapshot { hub_hash }, false)
+            }
+            Err(e) => {
+                let message = e.to_string();
+                (WatchEvent::Error { message }, false)
+            }
+        };
+        observer.on_event(event);
+        synced
     }
 
     /// Refresh `hub.access_token` using its `refresh_token` and persist.
@@ -930,7 +1002,8 @@ impl HubClient {
     /// conflicting values. Runs the same CAS'd merge as the watcher, but
     /// with `AcceptA`/`AcceptB` instead of `FailOnConflict` — so both
     /// sides' non-conflicting changes are preserved and only the truly
-    /// conflicting values take the chosen side.
+    /// conflicting values take the chosen side. With no history in common,
+    /// everything is in conflict: the chosen side replaces the other.
     pub fn resolve_conflicts(
         &self,
         ctx: &TreelineContext,
@@ -938,6 +1011,13 @@ impl HubClient {
     ) -> Result<PushOutcome> {
         let mut hub = HubConfig::load(&self.treeline_dir)?
             .ok_or_else(|| anyhow::anyhow!("Not linked to a hub. Run 'tl hub link' first."))?;
+
+        if self.base_snapshot(&hub).is_none() {
+            return match resolution {
+                ConflictResolution::KeepLocal => self.push(ctx, true),
+                ConflictResolution::KeepHub => self.take_hub_data(),
+            };
+        }
 
         // Diff order is diff3(base, local, hub): A = local, B = hub.
         let strategy = match resolution {
@@ -959,15 +1039,27 @@ impl HubClient {
         let mut hub = HubConfig::load(&self.treeline_dir)?
             .ok_or_else(|| anyhow::anyhow!("Not linked to a hub. Run 'tl hub link' first."))?;
 
-        let base_db_path = self.treeline_dir.join(".treeline.base.duckdb");
-        if !base_db_path.exists() {
-            anyhow::bail!(
-                "No base snapshot — cannot compute conflict details. \
-                 Resolve via 'tl hub push --force' or 'tl hub pull'."
-            );
-        }
-
-        let hub_snap = self.download_hub_snapshot(&mut hub)?;
+        let base_db_path = self.base_snapshot(&hub);
+        let hub_snap = self
+            .download_hub_snapshot(&mut hub)?
+            .context("The hub has no database yet")?;
+        let Some(base_db_path) = base_db_path else {
+            let key = ctx.repository.encryption_key();
+            return Ok(ConflictReport {
+                hub_hash: hub_snap.db_hash,
+                local_only_changes: 0,
+                hub_only_changes: 0,
+                total_conflicts: 0,
+                tables: Vec::new(),
+                whole_choice: Some(WholeChoice {
+                    local: self
+                        .local_contents(ctx)?
+                        .context("Failed to read this device's database")?
+                        .summary(),
+                    hub: Contents::read(&hub_snap.db_path, key).map(|c| c.summary()),
+                }),
+            });
+        };
         let local_snap = self.snapshot_local_db()?;
         let report =
             self.diff_against_hub(ctx, &base_db_path, &local_snap.db_path, &hub_snap.db_path)?;
@@ -981,10 +1073,9 @@ impl HubClient {
         hub_hash: String,
         strategy: Merge3Strategy,
     ) -> Result<PushOutcome> {
-        let base_db_path = self.treeline_dir.join(".treeline.base.duckdb");
-        if !base_db_path.exists() {
+        let Some(base_db_path) = self.base_snapshot(hub) else {
             return Ok(PushOutcome::NoBaseSnapshot { hub_hash });
-        }
+        };
 
         for attempt in 0..MERGE_MAX_ATTEMPTS {
             if attempt > 0 {
@@ -1017,7 +1108,9 @@ impl HubClient {
         // The CAS base for the merged push is the hash of the *downloaded*
         // DB bytes, not the hash from the 409 — the hub may have moved
         // again in between.
-        let hub_snap = self.download_hub_snapshot(hub)?;
+        let hub_snap = self
+            .download_hub_snapshot(hub)?
+            .context("The hub has no database yet")?;
         let local_snap = self.snapshot_local_db()?;
         let local_hash_at_merge = local_snap.hash.clone();
 
@@ -1125,7 +1218,8 @@ impl HubClient {
 impl HubClient {
     /// Download the hub's current bundle, extract it to a temp dir, and
     /// compute the hash of its DB bytes. Refreshes the access token on 401.
-    fn download_hub_snapshot(&self, hub: &mut HubConfig) -> Result<HubSnapshot> {
+    /// `None` if the hub has no database yet.
+    fn download_hub_snapshot(&self, hub: &mut HubConfig) -> Result<Option<HubSnapshot>> {
         let pull_url = format!("{}/api/pull", hub.url);
         let send = |access_token: &str| {
             self.http
@@ -1140,8 +1234,14 @@ impl HubClient {
             self.refresh_access_token(hub)?;
             resp = send(&hub.access_token).context("Failed to download hub bundle")?;
         }
-        if !resp.status().is_success() {
-            anyhow::bail!("Failed to download hub bundle: {}", resp.status());
+        let status = resp.status();
+        if !status.is_success() {
+            let body: serde_json::Value = resp.json().unwrap_or_default();
+            let error = body["error"].as_str().unwrap_or_default();
+            if error.starts_with(NO_HUB_DATABASE) {
+                return Ok(None);
+            }
+            anyhow::bail!("Failed to download hub bundle: {} {}", status, error);
         }
 
         let bundle: Vec<u8> = resp.bytes()?.into();
@@ -1153,12 +1253,12 @@ impl HubClient {
         SyncBundle::extract(&bundle, temp.path())?;
         let db_path = temp.path().join("treeline.duckdb");
 
-        Ok(HubSnapshot {
+        Ok(Some(HubSnapshot {
             bundle,
             db_hash,
             db_path,
             _temp: temp,
-        })
+        }))
     }
 
     /// Copy the live DB to a temp file under the DB lock, so diffs read a
@@ -1205,6 +1305,54 @@ impl HubClient {
             &DiffOptions::default(),
         )
         .map_err(|e| anyhow::anyhow!("Failed to diff databases: {}", e))
+    }
+}
+
+/// What a database holds: each table that has rows, with how many and a hash of
+/// them. Two databases with equal contents have the same data.
+#[derive(Debug, PartialEq)]
+struct Contents(Vec<(String, i64, String)>);
+
+impl Contents {
+    /// `None` if it can't be read, usually for lack of the right password.
+    fn read(db_path: &Path, key: Option<&str>) -> Option<Self> {
+        let key = key.filter(|_| crate::adapters::duckdb::is_encrypted_file(db_path));
+        let repo = crate::adapters::duckdb::DuckDbRepository::new(db_path, key).ok()?;
+        let tables = repo
+            .execute_query(
+                "SELECT schema_name, table_name FROM duckdb_tables()
+                 WHERE NOT internal AND table_name <> 'sys_migrations' ORDER BY ALL",
+            )
+            .ok()?;
+        let mut found = Vec::new();
+        for table in &tables.rows {
+            let name = format!("\"{}\".\"{}\"", table[0].as_str()?, table[1].as_str()?);
+            let result = repo
+                .execute_query(&format!(
+                    "SELECT count(*), coalesce(sum(hash(t)), 0)::VARCHAR FROM {name} t"
+                ))
+                .ok()?;
+            let rows = result.rows[0][0].as_i64()?;
+            if rows > 0 {
+                found.push((name, rows, result.rows[0][1].as_str()?.to_string()));
+            }
+        }
+        Some(Self(found))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn summary(&self) -> DataSummary {
+        let rows = |table: &str| {
+            let name = format!("\"main\".\"{table}\"");
+            self.0.iter().find(|t| t.0 == name).map_or(0, |t| t.1)
+        };
+        DataSummary {
+            accounts: rows("sys_accounts"),
+            transactions: rows("sys_transactions"),
+        }
     }
 }
 
@@ -1317,6 +1465,7 @@ fn build_conflict_report(report: &diffy_duck::Diff3Report, hub_hash: String) -> 
         hub_only_changes: hub_only,
         total_conflicts,
         tables,
+        whole_choice: None,
     }
 }
 

@@ -109,6 +109,19 @@ pub fn ensure_encryption_support(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Whether a database file is encrypted. False for one that doesn't exist.
+pub(crate) fn is_encrypted_file(db_path: &Path) -> bool {
+    use std::io::Read;
+    let mut header = [0u8; 21];
+    let read = File::open(db_path).and_then(|mut file| file.read_exact(&mut header));
+    read.is_ok() && has_encrypted_flag(&header)
+}
+
+/// The start of a database file says whether the rest is encrypted.
+fn has_encrypted_flag(header: &[u8]) -> bool {
+    &header[8..12] == b"DUCK" && header[20] & 1 == 1
+}
+
 /// Check that a database can be opened with this key (or without one), without
 /// DuckDB ever touching the file unless it can.
 ///
@@ -132,8 +145,7 @@ pub(crate) fn check_key(db_path: &Path, encryption_key: Option<&str>) -> Result<
     if read.is_err() || &header[8..12] != b"DUCK" {
         return Ok(()); // Not created yet, or not a database
     }
-    let encrypted = header[20] & 1 == 1;
-    let key = match (encrypted, encryption_key) {
+    let key = match (has_encrypted_flag(&header), encryption_key) {
         (false, None) => return Ok(()),
         (false, Some(_)) => anyhow::bail!("The database is not encrypted, but a key was given"),
         (true, None) => anyhow::bail!("The database is encrypted, but no key was given"),

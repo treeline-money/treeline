@@ -127,7 +127,6 @@ fn tags(device: &Treeline, description: &str) -> String {
 /// second computer that has pulled them.
 fn hub_with_two_devices() -> (Hub, Treeline, Treeline) {
     let hub = Hub::start();
-
     let laptop = Treeline::new();
     let csv = laptop.path().join("checking.csv");
     std::fs::write(&csv, CSV).unwrap();
@@ -197,4 +196,130 @@ fn conflicting_changes_wait_for_a_decision() {
     for device in [&laptop, &desktop] {
         assert_eq!(tags(device, "Whole Foods Market"), "household");
     }
+}
+
+/// A computer that has data of its own and has never used the hub.
+fn linked_with_own_data(hub: &Hub) -> Treeline {
+    let device = Treeline::new();
+    let csv = device.path().join("savings.csv");
+    std::fs::write(&csv, "Date,Amount,Description\n2026-05-01,10.00,Interest\n").unwrap();
+    device.tl(&[
+        "import",
+        csv.to_str().unwrap(),
+        "--account",
+        "Savings",
+        "--create-if-not-exists",
+    ]);
+    hub.link(&device, "own data");
+    device
+}
+
+fn transactions(device: &Treeline) -> i64 {
+    device.number("SELECT count(*) FROM sys_transactions")
+}
+
+#[test]
+fn a_new_computer_never_replaces_the_hubs_data() {
+    let (hub, laptop, _desktop) = hub_with_two_devices();
+
+    let empty = Treeline::new();
+    empty.tl(&["status"]);
+    hub.link(&empty, "empty");
+    let own_data = linked_with_own_data(&hub);
+
+    for device in [&empty, &own_data] {
+        let out = device.try_tl(&["hub", "push", "--json"]);
+        assert!(String::from_utf8_lossy(&out.stdout).contains("no_base_snapshot"));
+    }
+    laptop.tl(&["hub", "pull"]);
+    assert_eq!(transactions(&laptop), 3);
+    assert_eq!(transactions(&own_data), 1);
+}
+
+#[test]
+fn a_new_computer_with_data_picks_a_side() {
+    let (hub, laptop, _desktop) = hub_with_two_devices();
+
+    let takes_hub = linked_with_own_data(&hub);
+    let report: serde_json::Value =
+        serde_json::from_str(&takes_hub.tl(&["hub", "conflicts", "--json"])).unwrap();
+    assert_eq!(report["whole_choice"]["local"]["transactions"], 1);
+    assert_eq!(report["whole_choice"]["hub"]["transactions"], 3);
+    takes_hub.tl(&["hub", "resolve", "hub"]);
+    assert_eq!(transactions(&takes_hub), 3);
+
+    let replaces_hub = linked_with_own_data(&hub);
+    replaces_hub.tl(&["hub", "resolve", "local"]);
+    assert_eq!(transactions(&replaces_hub), 1);
+    laptop.tl(&["hub", "pull"]);
+    assert_eq!(transactions(&laptop), 1);
+}
+
+#[test]
+fn linking_again_with_the_same_data_needs_no_decision() {
+    let (hub, laptop, _desktop) = hub_with_two_devices();
+    laptop.tl(&["hub", "unlink"]);
+    hub.link(&laptop, "laptop again");
+    assert!(laptop.tl(&["hub", "push", "--json"]).contains("no_changes"));
+
+    tag(&laptop, "Netflix Subscription", "streaming");
+    laptop.tl(&["hub", "push"]);
+    assert_eq!(transactions(&laptop), 3);
+}
+
+/// `tl hub watch` does what the app does in the background.
+fn watch(device: &Treeline) -> Running {
+    Running(
+        device
+            .command(&["hub", "watch", "--poll", "1", "--debounce", "1"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    )
+}
+
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !done() {
+        assert!(Instant::now() < deadline, "waited too long until {what}");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+#[test]
+fn a_computer_that_only_reads_keeps_getting_changes() {
+    let (_hub, laptop, desktop) = hub_with_two_devices();
+    // The hub turns this away like a sign-in that expired, as after a month.
+    let config = desktop.path().join("hub.json");
+    let read = || -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap_or_default()
+    };
+    let mut hub = read();
+    let last_synced = hub["baseHash"].clone();
+    assert!(hub["accessToken"].is_string() && last_synced.is_string());
+    hub["accessToken"] = "expired".into();
+    std::fs::write(&config, hub.to_string()).unwrap();
+
+    let _watch = watch(&desktop);
+    tag(&laptop, "Netflix Subscription", "streaming");
+    laptop.tl(&["hub", "push"]);
+    // Looking in the database would count as a change here, and push it.
+    wait_until("the change arrives", || {
+        let synced = &read()["baseHash"];
+        synced.is_string() && *synced != last_synced
+    });
+    assert_eq!(tags(&desktop, "Netflix Subscription"), "streaming");
+}
+
+#[test]
+fn an_empty_computer_starts_from_the_hubs_data() {
+    let (hub, laptop, _desktop) = hub_with_two_devices();
+    let new = Treeline::new();
+    new.tl(&["status"]);
+    hub.link(&new, "new");
+    let _watch = watch(&new);
+    wait_until("the hub's data arrives", || transactions(&new) == 3);
+    laptop.tl(&["hub", "pull"]);
+    assert_eq!(transactions(&laptop), 3);
 }
