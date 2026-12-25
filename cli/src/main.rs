@@ -265,6 +265,7 @@ enum Commands {
 }
 
 fn main() -> ExitCode {
+    treeline_core::http::install_default_crypto_provider();
     let cli = Cli::parse();
 
     // Check if this is a command that shouldn't show update notifications

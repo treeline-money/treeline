@@ -37,8 +37,12 @@ argon2 = "0.5"
 base64 = "0.22"
 rand = "0.8"
 
-# HTTP (for SimpleFIN)
-reqwest = { version = "0.12", features = ["json", "blocking"] }
+# HTTP. Every client comes from treeline_core::http, which hands reqwest a
+# rustls config with post-quantum key exchange. native-tls stays available as
+# TL_TLS_BACKEND=native.
+reqwest = { version = "0.12", features = ["json", "blocking", "native-tls", "rustls-tls-manual-roots-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
+rustls-platform-verifier = "0.7"
 
 # Error handling
 thiserror = "1.0"

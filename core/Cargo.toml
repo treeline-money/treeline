@@ -29,6 +29,8 @@ argon2.workspace = true
 
 # HTTP
 reqwest.workspace = true
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
 
 # Error handling
 thiserror.workspace = true
@@ -71,4 +73,5 @@ diffy-duck.workspace = true
 libc = "0.2"
 
 [dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 tokio = { workspace = true, features = ["test-util"] }

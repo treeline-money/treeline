@@ -652,7 +652,7 @@ fn run_status(json: bool) -> Result<()> {
         }
         Some(hub) => {
             // Check if hub is reachable
-            let reachable = reqwest::blocking::Client::new()
+            let reachable = treeline_core::http::blocking_client()?
                 .get(format!("{}/health", hub.url))
                 .timeout(std::time::Duration::from_secs(5))
                 .send()

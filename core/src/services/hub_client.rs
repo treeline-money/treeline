@@ -307,15 +307,20 @@ impl DeviceCodeLink {
         let url = url.trim_end_matches('/').to_string();
         let device_name = device_name.to_string();
 
-        let http = reqwest::blocking::Client::builder()
+        let http = crate::http::blocking_client_builder()?
             .timeout(Duration::from_secs(15))
             .build()
             .context("Failed to construct HTTP client")?;
 
-        let resp = http
-            .get(format!("{}/health", url))
-            .send()
-            .with_context(|| format!("Failed to reach hub at {}. Is it running?", url))?;
+        let resp = http.get(format!("{}/health", url)).send().map_err(|e| {
+            let cause = crate::http::explain_error(&e);
+            let hint = if cause.starts_with("TLS error") {
+                ""
+            } else {
+                " Is it running?"
+            };
+            anyhow::anyhow!("Failed to reach hub at {url}: {cause}.{hint}")
+        })?;
         if !resp.status().is_success() {
             anyhow::bail!("Hub health check failed with status {}", resp.status());
         }
@@ -374,7 +379,7 @@ impl DeviceCodeLink {
             return Ok(DeviceCodeLinkOutcome::Expired);
         }
 
-        let http = reqwest::blocking::Client::builder()
+        let http = crate::http::blocking_client_builder()?
             .timeout(Duration::from_secs(15))
             .build()
             .context("Failed to construct HTTP client")?;
@@ -462,12 +467,26 @@ pub struct HubClient {
     http: reqwest::blocking::Client,
 }
 
+fn connect_error(e: reqwest::Error) -> anyhow::Error {
+    anyhow::anyhow!(
+        "Failed to connect to hub: {}",
+        crate::http::explain_error(&e)
+    )
+}
+
 impl HubClient {
     pub fn new(treeline_dir: PathBuf) -> Self {
-        let http = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(120))
-            .build()
-            .unwrap_or_default();
+        let http = crate::http::blocking_client_builder()
+            .and_then(|builder| Ok(builder.timeout(Duration::from_secs(120)).build()?))
+            .unwrap_or_else(|e| {
+                // Not silent: this changes how connections are protected.
+                eprintln!("warning: {e:#}; using the system's TLS for hub connections");
+                reqwest::blocking::Client::builder()
+                    .use_native_tls()
+                    .timeout(Duration::from_secs(120))
+                    .build()
+                    .unwrap_or_default()
+            });
         Self { treeline_dir, http }
     }
 
@@ -512,11 +531,10 @@ impl HubClient {
                 .send()
         };
 
-        let mut resp =
-            send(&hub.access_token, bundle.clone()).context("Failed to connect to hub")?;
+        let mut resp = send(&hub.access_token, bundle.clone()).map_err(connect_error)?;
         if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
             self.refresh_access_token(&mut hub)?;
-            resp = send(&hub.access_token, bundle.clone()).context("Failed to connect to hub")?;
+            resp = send(&hub.access_token, bundle.clone()).map_err(connect_error)?;
         }
 
         let status = resp.status();
@@ -616,10 +634,10 @@ impl HubClient {
                 .send()
         };
 
-        let mut resp = send(&hub.access_token).context("Failed to connect to hub")?;
+        let mut resp = send(&hub.access_token).map_err(connect_error)?;
         if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
             self.refresh_access_token(&mut hub)?;
-            resp = send(&hub.access_token).context("Failed to connect to hub")?;
+            resp = send(&hub.access_token).map_err(connect_error)?;
         }
 
         if !resp.status().is_success() {
