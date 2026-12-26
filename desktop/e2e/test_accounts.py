@@ -6,7 +6,16 @@ from datetime import date
 
 from selenium.webdriver.common.by import By
 
-from helpers import click, click_button, fill, navigate_to, wait_gone, wait_text
+from helpers import (
+    click,
+    click_button,
+    close_settings,
+    fill,
+    navigate_to,
+    open_settings,
+    wait_gone,
+    wait_text,
+)
 
 SEED = {"sql": ["cards.sql"]}
 
@@ -118,3 +127,20 @@ def test_an_error_says_why(app):
     click_button(driver, "Preview", within=MODAL)
     wait_text(driver, ".error-message", "Account not found")
     click_button(driver, "Cancel", within=MODAL)
+
+
+def test_a_new_account_has_the_currency_from_settings(app):
+    driver = app.driver
+    open_settings(driver, "General")
+    driver.execute_script(
+        "const c = document.querySelector('.currency-select'); c.value = 'EUR'; c.dispatchEvent(new Event('change', {bubbles: true}))"
+    )
+    wait_text(driver, "body", "Currency updated")
+    close_settings(driver)
+    click_button(driver, "+ Add Account")
+    fill_form(driver, name="Sparkonto", balance="1,234.56")
+    click(driver, ".form-actions .btn-primary")
+    wait_text(driver, ".detail-name", "Sparkonto")
+    accounts, balances = state(app, "add in euros")
+    assert accounts["Sparkonto"][4] == "EUR"
+    assert ["Sparkonto", 1234.56] in balances

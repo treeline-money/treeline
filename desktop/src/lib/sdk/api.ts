@@ -3,6 +3,7 @@
  */
 
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrency } from "../shared/currencyStore.svelte";
 
 export interface QueryResult {
   columns: string[];
@@ -136,7 +137,7 @@ export interface AccountFields {
 }
 
 /**
- * Add an account, with what it had at the end of a day if that's known.
+ * Add an account in the currency from Settings, with what it had at the end of a day if that's known.
  * For a card or loan that's what's owed. Returns the account's id.
  */
 export function createAccount(
@@ -144,7 +145,7 @@ export function createAccount(
   balance: number | null,
   day: string
 ): Promise<string> {
-  return inCore("create_account", { fields, currency: "USD", balance, day });
+  return inCore("create_account", { fields, currency: getCurrency(), balance, day });
 }
 
 export async function editAccount(id: string, fields: AccountFields): Promise<void> {

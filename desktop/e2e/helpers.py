@@ -145,3 +145,8 @@ def open_settings(driver: WebDriver, section: str):
     """Open Settings at a section, e.g. "Storage"."""
     click_button(driver, "Settings", within=".sidebar-footer", timeout=60)
     click_button(driver, section, within=".settings-nav")
+
+
+def close_settings(driver: WebDriver):
+    click(driver, '[aria-label="Close settings"]')
+    wait_gone(driver, ".settings-main")

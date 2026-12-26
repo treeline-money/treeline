@@ -20,6 +20,7 @@ from conftest import TL_BINARY, run_tl
 from helpers import (
     click,
     click_button,
+    close_settings,
     fill,
     navigate_to,
     open_settings,
@@ -169,11 +170,6 @@ def link_in_app(driver, hub: Hub):
     sign_in = wait_text(driver, ".link-value", "user_code=").text
     screenshot(driver, "hub-01-waiting")
     hub.approve(sign_in)
-
-
-def close_settings(driver):
-    click(driver, '[aria-label="Close settings"]')
-    wait_gone(driver, ".settings-main")
 
 
 def transactions(app) -> int:
