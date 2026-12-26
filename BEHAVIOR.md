@@ -1,0 +1,71 @@
+# How Treeline is meant to behave
+
+These rules are on purpose. If the code does something else, the code is wrong.
+If a change needs one of them to be different, ask first.
+
+## Signs
+
+- Money that leaves is negative, money that comes in is positive.
+- What you owe on a card or loan is stored as a negative balance. You type it
+  without a minus, and it's shown without one.
+- A card with a plus sign is overpaid: the bank owes you.
+- Net worth is every account's latest balance, added up. Nothing gets flipped.
+
+## Dates
+
+- A day is the user's own day, not London's. Transactions and typed balances
+  have a day and no time zone.
+- A balance is what an account had at the **end** of that day.
+
+## Balances
+
+- The latest balance counts, whoever it came from. One you type is for the end of
+  that day, so it beats what the bank sent that day.
+- **Importing a CSV corrects balances.** For the days a file covers, the file is
+  right: balances that don't agree with it are replaced or removed, also ones
+  from your bank or typed by hand. Balances from before the file stay. You see
+  the list first, and can turn it off.
+- **Recalculate** does the same for the whole account, or for the dates you
+  choose, starting from one balance you know.
+
+## Currency
+
+- All accounts are meant to be in one currency, the one from Settings. An account
+  you add by hand in the app gets it.
+
+## Transactions
+
+- **Importing the same file twice adds nothing.** Rows count as the same if the
+  account, day, amount and description match. If a file has three identical
+  rows and one is already there, two are added.
+- **Syncing only adds.** A transaction that's already here is never changed by a
+  later sync, so your edits are safe.
+- **Only settled transactions are synced.** Pending ones are left out, because
+  they can change, disappear, or come back under another id and be here twice.
+  Handling them needs a plan first: how a pending one is matched to the settled
+  one, and what happens to the edits made in between.
+- **Deleting hides.** A deleted transaction stays in the database, so a sync
+  doesn't bring it back.
+- **A split** hides the original and shows its parts, which add up to it.
+  Unsplitting does the opposite. A part can't be split again.
+- **Undo Import** removes what the import added and brings back the balances it
+  replaced.
+
+## Tags and rules
+
+- A rule only adds tags. It never removes any.
+- Rules run on new transactions. For existing ones you have to ask for it.
+- Every rule that matches applies, not just the first.
+
+## Several computers
+
+- Changes from different computers are merged.
+- If both changed the same thing, you're asked. Treeline never picks a side.
+- Before a computer takes over the hub's data, it makes a backup.
+
+## In general
+
+- An action happens completely or not at all.
+- If something can't be read or saved, Treeline says so. It never skips it
+  quietly.
+- What changes your data is in the core, once. The app and `tl` only call it.

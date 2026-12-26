@@ -2,6 +2,9 @@
 
 This is the main Treeline repository containing the desktop app, core library, CLI, and plugin SDK.
 
+**Before changing how something behaves, read [BEHAVIOR.md](BEHAVIOR.md).** It
+says what's on purpose, such as which balance counts and what a sync never does.
+
 ## Directory Structure
 
 ```
