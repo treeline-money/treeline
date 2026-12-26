@@ -16,7 +16,7 @@
     getPluginSettings,
     updatePluginSettings,
   } from "../../sdk";
-  import { RowMenu, type RowMenuItem, Icon, CopyButton, formatUserCurrency, TagInput, Modal } from "../../shared";
+  import { RowMenu, type RowMenuItem, Icon, CopyButton, formatUserCurrency, parseAmount, TagInput, Modal } from "../../shared";
   import { FrequencyBasedSuggester } from "./suggestions";
   import type { Transaction, TagSuggestion, SplitAmount, AccountInfo } from "./types";
   import DeleteConfirmModal from "./DeleteConfirmModal.svelte";
@@ -1785,8 +1785,8 @@
     try {
       const parent = editingTransaction;
       const parts = splitAmounts
-        .map(({ description, amount }) => ({ description, amount: parseFloat(amount) }))
-        .filter(({ amount }) => !isNaN(amount));
+        .map(({ description, amount }) => ({ description, amount: parseAmount(amount) }))
+        .filter((part): part is { description: string; amount: number } => part.amount !== null);
       const saved = await splitTransaction(parent.transaction_id, parts);
       const newTransactions: Transaction[] = saved.map((part) => ({
         transaction_id: part.id,

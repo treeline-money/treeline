@@ -2,7 +2,7 @@
   /**
    * SplitTransactionModal - Modal for splitting a transaction into multiple parts
    */
-  import { Modal, formatUserCurrency } from "../../shared";
+  import { Modal, formatUserCurrency, parseAmount } from "../../shared";
   import type { Transaction, SplitAmount } from "./types";
 
   interface Props {
@@ -46,10 +46,13 @@
 
   // Computed validation
   let splitTotal = $derived(
-    splitAmounts.reduce((sum, s) => sum + (parseFloat(s.amount) || 0), 0)
+    splitAmounts.reduce((sum, s) => sum + (parseAmount(s.amount) ?? 0), 0)
   );
   let remaining = $derived((transaction?.amount ?? 0) - splitTotal);
-  let isValid = $derived(Math.abs(remaining) <= 0.01);
+  let isValid = $derived(
+    Math.abs(remaining) < 0.005 &&
+      splitAmounts.every((s) => !s.amount.trim() || parseAmount(s.amount) !== null)
+  );
 </script>
 
 <Modal {open} title="Split Transaction" {onclose} width="500px">
