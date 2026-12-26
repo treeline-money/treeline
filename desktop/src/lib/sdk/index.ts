@@ -73,6 +73,7 @@ export {
   writePluginState,
   runSync,
   isSyncNeeded,
+  lastSyncDay,
   getDemoMode,
   setDemoMode,
   enableDemo,

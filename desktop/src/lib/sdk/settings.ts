@@ -9,7 +9,8 @@
  * - Plugin files (read/write_plugin_config): Domain data like budget months
  */
 
-import { today } from "../shared/dates";
+import { dayOf, today } from "../shared/dates";
+import { executeQuery } from "./api";
 import { invoke } from "@tauri-apps/api/core";
 import { withActivity } from "./activity.svelte";
 
@@ -325,8 +326,17 @@ export async function runSync(options: RunSyncOptions = {}): Promise<SyncResult>
   return result;
 }
 
+/** The day of the last bank sync, by this device or through a hub by another. */
+export async function lastSyncDay(settings: Settings): Promise<string | null> {
+  const { rows } = await executeQuery(
+    "SELECT max(epoch_ms(last_synced_at)) FROM sys_integrations"
+  );
+  const synced = rows[0]?.[0] ? dayOf(new Date(Number(rows[0][0]))) : null;
+  return [synced, settings.app.lastSyncDate].filter((day) => day !== null).sort().at(-1) ?? null;
+}
+
 /**
- * Check if sync is needed (based on lastSyncDate)
+ * Check if sync is needed: once a day
  */
 export async function isSyncNeeded(): Promise<boolean> {
   const settings = await getSettings();
@@ -335,12 +345,8 @@ export async function isSyncNeeded(): Promise<boolean> {
     return false;
   }
 
-  const lastSyncDate = settings.app.lastSyncDate;
-  if (!lastSyncDate) {
-    return true;
-  }
-
-  return lastSyncDate < today();
+  const last = await lastSyncDay(settings);
+  return last === null || last < today();
 }
 
 // ============================================================================

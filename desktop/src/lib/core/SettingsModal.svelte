@@ -5,6 +5,7 @@
   import { Icon, SUPPORTED_CURRENCIES, DEFAULT_CURRENCY, setCurrency } from "../shared";
   import {
     getSettings,
+    lastSyncDay,
     setAppSetting,
     runSync,
     executeQuery,
@@ -230,7 +231,8 @@
   async function loadSettings() {
     isLoading = true;
     try {
-      settings = await getSettings();
+      const saved = await getSettings();
+      settings = { ...saved, app: { ...saved.app, lastSyncDate: await lastSyncDay(saved) } };
       isDemoMode = await getDemoMode();
       currentCurrency = settings?.app?.currency || DEFAULT_CURRENCY;
       await loadImportProfiles();

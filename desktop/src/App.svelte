@@ -78,9 +78,9 @@
         // Wait for the hub watcher's initial reconcile first: if the hub
         // moved while the app was closed (e.g. an AI session tagged through
         // the hub MCP overnight), pulling before the bank sync writes avoids
-        // manufacturing a two-sided divergence at startup. Timeout-capped —
-        // an unreachable hub never delays the sync for long.
-        await hubWatch.waitForReady(5000);
+        // manufacturing a two-sided divergence at startup. An unreachable hub
+        // gives up after a few seconds, but a big database takes a while.
+        await hubWatch.waitForReady(60_000);
         checkAndRunSync();
       }
     } catch (error) {

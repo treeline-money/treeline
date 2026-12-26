@@ -13,6 +13,7 @@ from helpers import (
     fill,
     navigate_to,
     open_settings,
+    wait_for,
     wait_gone,
     wait_text,
 )
@@ -132,6 +133,7 @@ def test_an_error_says_why(app):
 def test_a_new_account_has_the_currency_from_settings(app):
     driver = app.driver
     open_settings(driver, "General")
+    wait_for(driver, ".currency-select")
     driver.execute_script(
         "const c = document.querySelector('.currency-select'); c.value = 'EUR'; c.dispatchEvent(new Event('change', {bubbles: true}))"
     )

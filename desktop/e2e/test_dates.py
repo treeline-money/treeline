@@ -1,6 +1,6 @@
 """Days are the user's own, also at the hours when it's another day in London."""
 
-from datetime import date
+from datetime import date, datetime, timezone
 
 from helpers import click, click_button, navigate_to, open_settings, wait_for, wait_gone, wait_text
 
@@ -56,4 +56,19 @@ def test_dialogs_suggest_today(app):
 def test_settings_show_the_day_of_the_last_sync(app):
     open_settings(app.driver, "General")
     wait_text(app.driver, ".setting-value", "April 5, 2026")
+    click(app.driver, '[aria-label="Close settings"]')
+
+
+def test_a_sync_by_another_device_counts_too(app):
+    # It comes with the data, not with the settings.
+    now = datetime.now(timezone.utc)
+    app.tl(
+        "query",
+        "--allow-writes",
+        "INSERT INTO sys_integrations (integration_name, integration_settings, last_synced_at) "
+        f"VALUES ('simplefin', '{{}}', '{now:%Y-%m-%d %H:%M:%S}')",
+    )
+    open_settings(app.driver, "General")
+    today = date.today()
+    wait_text(app.driver, ".setting-value", f"{today:%B} {today.day}, {today.year}")
     click(app.driver, '[aria-label="Close settings"]')
