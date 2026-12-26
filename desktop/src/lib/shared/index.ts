@@ -15,7 +15,7 @@ export { Sparkline, LineAreaChart } from "./charts";
 export type { DataPoint } from "./charts";
 
 // Balances
-export { OWED_HINT, storedBalance, typedBalance, shownBalance } from "./balance";
+export { OWED_HINT, parseBalance, typedBalance, shownBalance } from "./balance";
 
 // Currency
 export {

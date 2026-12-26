@@ -9,7 +9,7 @@
     formatUserCurrency,
     AddOrUpdateAccountForm,
     OWED_HINT,
-    storedBalance,
+    parseBalance,
     typedBalance,
     type AddAccountFormData,
   } from "../shared";
@@ -31,13 +31,14 @@
     type ImportColumnMapping,
     type ImportPreviewResult,
     type ImportExecuteResult,
+    createAccount,
     type UnreadableRow,
     type ImportProfile,
     type NumberFormat,
   } from "../sdk";
   import { getUserCurrencySymbol } from "../shared";
   import { dayToDate, today } from "../shared/dates";
-  import { formatSource, loadAccountsWithClassification, saveBalance, type AccountBasicInfo } from "../plugins/accounts/types";
+  import { formatSource, loadAccountsWithClassification, type AccountBasicInfo } from "../plugins/accounts/types";
 
   interface Props {
     open: boolean;
@@ -419,25 +420,11 @@
     error = null;
 
     try {
-      const accountId = crypto.randomUUID();
-      const now = new Date().toISOString();
-      const typeValue = formData.account_type.trim() || null;
-      const nicknameValue = formData.nickname.trim() || null;
-
-      await executeQuery(
-        `INSERT INTO sys_accounts (account_id, name, nickname, account_type, classification, institution_name, currency, balance, external_ids, is_manual, created_at, updated_at)
-         VALUES ('${accountId}', '${formData.name.trim().replace(/'/g, "''")}', ${nicknameValue ? `'${nicknameValue.replace(/'/g, "''")}'` : 'NULL'}, ${typeValue ? `'${typeValue}'` : 'NULL'},
-                 '${formData.classification}',
-                 ${formData.institution_name.trim() ? `'${formData.institution_name.trim().replace(/'/g, "''")}'` : 'NULL'},
-                 'USD', 0, '{}', TRUE, '${now}', '${now}')`,
-        { readonly: false }
+      const accountId = await createAccount(
+        formData,
+        parseBalance(formData.initial_balance),
+        today()
       );
-
-      // If initial balance is specified, create a balance snapshot
-      const initialBalance = storedBalance(formData.initial_balance, formData.classification);
-      if (initialBalance !== null) {
-        await saveBalance(accountId, initialBalance, today());
-      }
 
       // Refresh accounts and select the new one
       await loadAccounts();

@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::domain::{
     Account, AllocationPart, AutoTagRule, BalanceSnapshot, Holding, HoldingsSnapshot, Transaction,
 };
-use crate::services::{MigrationService, TagChange, TransactionFields};
+use crate::services::{AccountFields, MigrationService, TagChange, TransactionFields};
 
 /// What `row_to_transaction` reads, in this order
 const TRANSACTION_COLUMNS: &str =
@@ -564,6 +564,45 @@ impl DuckDbRepository {
 
     pub fn upsert_account(&self, account: &Account) -> Result<()> {
         self.with_connection_write(|conn| Self::upsert_account_on(conn, account))
+    }
+
+    /// Add an account together with a balance.
+    pub fn create_account(
+        &self,
+        account: &Account,
+        balance: Option<&BalanceSnapshot>,
+    ) -> Result<()> {
+        self.with_connection_write(|conn| {
+            // Rolled back when it's dropped before the commit
+            let conn = conn.unchecked_transaction()?;
+            Self::upsert_account_on(&conn, account)?;
+            if let Some(balance) = balance {
+                insert_balance_snapshot(&conn, balance)?;
+            }
+            conn.commit()?;
+            Ok(())
+        })
+    }
+
+    pub fn edit_account(&self, id: &str, fields: &AccountFields) -> Result<()> {
+        self.with_connection_write(|conn| {
+            let changed = conn.execute(
+                "UPDATE sys_accounts SET name = ?, nickname = ?, institution_name = ?,
+                        account_type = ?, classification = ?, updated_at = ?
+                 WHERE account_id = ?",
+                params![
+                    fields.name,
+                    fields.nickname,
+                    fields.institution_name,
+                    fields.account_type,
+                    fields.classification,
+                    Utc::now().to_rfc3339(),
+                    id,
+                ],
+            )?;
+            anyhow::ensure!(changed == 1, "This account doesn't exist anymore");
+            Ok(())
+        })
     }
 
     /// Upsert many accounts over one connection and one checkpoint.
@@ -1636,19 +1675,14 @@ impl DuckDbRepository {
     // === Balance snapshot operations ===
 
     pub fn add_balance_snapshot(&self, snapshot: &BalanceSnapshot) -> Result<()> {
+        self.with_connection_write(|conn| insert_balance_snapshot(conn, snapshot))
+    }
+
+    pub fn delete_balance_snapshot(&self, id: &str) -> Result<()> {
         self.with_connection_write(|conn| {
             conn.execute(
-                "INSERT INTO sys_balance_snapshots (snapshot_id, account_id, balance, snapshot_time, source, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)",
-                params![
-                    snapshot.id.to_string(),
-                    snapshot.account_id.to_string(),
-                    snapshot.balance.to_string().parse::<f64>().unwrap_or(0.0),
-                    snapshot.snapshot_time.to_string(),
-                    snapshot.source.as_ref().map(|s| s.to_string()),
-                    snapshot.created_at.to_rfc3339(),
-                    snapshot.updated_at.to_rfc3339(),
-                ],
+                "DELETE FROM sys_balance_snapshots WHERE snapshot_id = ?",
+                params![id],
             )?;
             Ok(())
         })
@@ -1681,27 +1715,11 @@ impl DuckDbRepository {
                     params![id.to_string()],
                 )?;
             }
-            let mut count = 0;
             for snapshot in new {
-                let rows_changed = conn.execute(
-                    "INSERT INTO sys_balance_snapshots (snapshot_id, account_id, balance, snapshot_time, source, created_at, updated_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    params![
-                        snapshot.id.to_string(),
-                        snapshot.account_id.to_string(),
-                        snapshot.balance.to_string().parse::<f64>().unwrap_or(0.0),
-                        snapshot.snapshot_time.to_string(),
-                        snapshot.source.as_ref().map(|s| s.to_string()),
-                        snapshot.created_at.to_rfc3339(),
-                        snapshot.updated_at.to_rfc3339(),
-                    ],
-                )?;
-                if rows_changed > 0 {
-                    count += 1;
-                }
+                insert_balance_snapshot(&conn, snapshot)?;
             }
             conn.commit()?;
-            Ok(count)
+            Ok(new.len())
         })
     }
 
@@ -2767,6 +2785,23 @@ fn read_decimal(row: &duckdb::Row, index: usize) -> duckdb::Result<Decimal> {
             other.data_type(),
         )),
     }
+}
+
+fn insert_balance_snapshot(conn: &Connection, snapshot: &BalanceSnapshot) -> Result<()> {
+    conn.execute(
+        "INSERT INTO sys_balance_snapshots (snapshot_id, account_id, balance, snapshot_time, source, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+        params![
+            snapshot.id.to_string(),
+            snapshot.account_id.to_string(),
+            snapshot.balance.to_string().parse::<f64>().unwrap_or(0.0),
+            snapshot.snapshot_time.to_string(),
+            snapshot.source,
+            snapshot.created_at.to_rfc3339(),
+            snapshot.updated_at.to_rfc3339(),
+        ],
+    )?;
+    Ok(())
 }
 
 fn mark_deleted(conn: &Connection, ids: &[String]) -> Result<()> {

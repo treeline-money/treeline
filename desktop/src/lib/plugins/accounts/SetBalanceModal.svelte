@@ -8,12 +8,12 @@
     getUserCurrencySymbol,
     OWED_HINT,
     shownBalance,
-    storedBalance,
+    parseBalance,
     typedBalance,
     type BalanceClassification,
   } from "../../shared";
   import { today } from "../../shared/dates";
-  import { saveBalance } from "./types";
+  import { addBalance } from "../../sdk";
 
   interface Props {
     open: boolean;
@@ -23,7 +23,7 @@
     currentBalance?: number | null;
     currentBalanceDate?: string | null;
     onclose: () => void;
-    onsave: (balance: number, date: string) => void;
+    onsave: () => void;
   }
 
   let {
@@ -61,14 +61,14 @@
 
   // Derived: is the form valid?
   let isValid = $derived(() => {
-    return storedBalance(balanceInput, classification) !== null && dateInput.length === 10;
+    return parseBalance(balanceInput) !== null && dateInput.length === 10;
   });
 
   // Derived: has existing balance?
   let hasExistingBalance = $derived(currentBalance !== null && currentBalance !== undefined);
 
   async function handleSave() {
-    const balance = storedBalance(balanceInput, classification);
+    const balance = parseBalance(balanceInput);
     if (balance === null) {
       error = "Please enter a valid balance";
       return;
@@ -78,9 +78,8 @@
     error = null;
 
     try {
-      await saveBalance(accountId, balance, dateInput);
-
-      onsave(balance, dateInput);
+      await addBalance(accountId, balance, dateInput);
+      onsave();
     } catch (e) {
       error = e instanceof Error ? e.message : "Failed to save balance";
       isSaving = false;

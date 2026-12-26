@@ -17,17 +17,17 @@
     LineAreaChart,
     formatUserCurrency,
     shownBalance,
-    storedBalance,
+    parseBalance,
     type RowMenuItem,
     type ActionItem,
     type DataPoint,
     type AddAccountFormData,
   } from "../../shared";
   import { today } from "../../shared/dates";
-  import { executeQuery, showToast, deleteAccount } from "../../sdk";
+  import { executeQuery, showToast, createAccount, editAccount, deleteAccount, deleteBalance } from "../../sdk";
   import { registry } from "../../sdk/registry";
   import type { AccountWithStats, BalanceClassification, AccountSource } from "./types";
-  import { getDefaultClassification, getSourceLabel, saveBalance } from "./types";
+  import { getDefaultClassification, getSourceLabel } from "./types";
   import SetBalanceModal from "./SetBalanceModal.svelte";
   import ImportModal from "../../core/ImportModal.svelte";
   import RecalculateBalancesModal from "./RecalculateBalancesModal.svelte";
@@ -287,24 +287,7 @@
   async function handleAddAccount(data: AddAccountFormData) {
     isSaving = true;
     try {
-      const accountId = crypto.randomUUID();
-      const now = new Date().toISOString();
-
-      const nicknameValue = data.nickname.trim() ? `'${data.nickname.trim().replace(/'/g, "''")}'` : 'NULL';
-      const institutionValue = data.institution_name.trim() ? `'${data.institution_name.trim().replace(/'/g, "''")}'` : 'NULL';
-
-      await executeQuery(
-        `INSERT INTO sys_accounts (account_id, name, nickname, institution_name, account_type, classification, currency, is_manual, created_at, updated_at)
-         VALUES ('${accountId}', '${data.name.replace(/'/g, "''")}', ${nicknameValue},
-                 ${institutionValue}, '${data.account_type}', '${data.classification}', 'USD', TRUE, '${now}', '${now}')`,
-        { readonly: false }
-      );
-
-      // Add initial balance if provided
-      const balance = storedBalance(data.initial_balance, data.classification);
-      if (balance !== null) {
-        await saveBalance(accountId, balance, today());
-      }
+      const accountId = await createAccount(data, parseBalance(data.initial_balance), today());
 
       showAddModal = false;
       showToast({ type: "success", title: "Account created" });
@@ -334,22 +317,7 @@
     if (!selectedAccount) return;
     isSaving = true;
     try {
-      const now = new Date().toISOString();
-
-      const nicknameValue = data.nickname.trim() ? `'${data.nickname.trim().replace(/'/g, "''")}'` : 'NULL';
-      const institutionValue = data.institution_name.trim() ? `'${data.institution_name.trim().replace(/'/g, "''")}'` : 'NULL';
-
-      await executeQuery(
-        `UPDATE sys_accounts SET
-          name = '${data.name.replace(/'/g, "''")}',
-          nickname = ${nicknameValue},
-          institution_name = ${institutionValue},
-          account_type = '${data.account_type}',
-          classification = '${data.classification}',
-          updated_at = '${now}'
-         WHERE account_id = '${selectedAccount.account_id}'`,
-        { readonly: false }
-      );
+      await editAccount(selectedAccount.account_id, data);
 
       showEditModal = false;
       editInitialValues = undefined;
@@ -382,7 +350,7 @@
     }
   }
 
-  async function handleSetBalanceSave(_balance: number, _date: string) {
+  async function handleSetBalanceSave() {
     showSetBalanceModal = false;
     await loadAccounts();
     if (selectedAccountId) {
@@ -402,10 +370,7 @@
 
   async function handleDeleteSnapshot(snapshotId: string) {
     try {
-      await executeQuery(
-        `DELETE FROM sys_balance_snapshots WHERE snapshot_id = '${snapshotId}'`,
-        { readonly: false }
-      );
+      await deleteBalance(snapshotId);
       if (selectedAccountId) {
         await loadDetailData(selectedAccountId);
       }

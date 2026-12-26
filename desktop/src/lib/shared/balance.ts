@@ -1,21 +1,17 @@
 /**
  * Balances as they're typed in and shown. What's owed on a credit card or loan
- * is stored as a negative number, but typed and shown without the minus.
- * The core has the same rule: Account::stored_balance.
+ * is stored as a negative number, but typed and shown without the minus. The
+ * core turns what's typed into what's stored: Account::stored_balance.
  */
 import type { BalanceClassification } from "./AddOrUpdateAccountForm.svelte";
 import { formatUserCurrency } from "./currencyStore.svelte";
 
 export const OWED_HINT = "Amount owed (will be stored as negative)";
 
-/** A typed balance the way it's stored, or null if it isn't a number. */
-export function storedBalance(
-  typed: string | number | null | undefined,
-  classification: BalanceClassification
-): number | null {
+/** A balance from a form, or null if it isn't a number. */
+export function parseBalance(typed: string | number | null | undefined): number | null {
   const balance = parseFloat(String(typed ?? "").replace(/[^0-9.-]/g, ""));
-  if (isNaN(balance)) return null;
-  return classification === "liability" ? -Math.abs(balance) : balance;
+  return isNaN(balance) ? null : balance;
 }
 
 /**

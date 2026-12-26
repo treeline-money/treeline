@@ -3,6 +3,7 @@
 //! Services coordinate domain logic and port interactions. Each service
 //! focuses on a specific use case or feature area.
 
+mod account;
 mod backup;
 mod balance;
 mod compact;
@@ -24,6 +25,7 @@ mod sync;
 mod tag;
 mod transaction;
 
+pub use account::{AccountFields, AccountService};
 pub use backup::BackupService;
 pub use balance::{BackfillExecuteResult, BalanceService, BalanceSnapshotPreview};
 pub use compact::CompactService;

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::adapters::duckdb::DuckDbRepository;
-use crate::domain::BalanceSnapshot;
+use crate::domain::{Account, BalanceSnapshot};
 
 /// Balance service for balance snapshot management
 pub struct BalanceService {
@@ -21,6 +21,20 @@ pub struct BalanceService {
 impl BalanceService {
     pub fn new(repository: Arc<DuckDbRepository>) -> Self {
         Self { repository }
+    }
+
+    /// Save what an account had at the end of a day, as typed in by its owner.
+    pub fn add(&self, account_id: &str, typed: Decimal, day: NaiveDate) -> Result<()> {
+        let account = self
+            .repository
+            .get_account_by_id(account_id)?
+            .ok_or_else(|| anyhow::anyhow!("Account not found: {}", account_id))?;
+        self.repository
+            .add_balance_snapshot(&typed_snapshot(&account, typed, day))
+    }
+
+    pub fn delete(&self, snapshot_id: &str) -> Result<()> {
+        self.repository.delete_balance_snapshot(snapshot_id)
     }
 
     /// Preview what balance snapshots would be created/replaced
@@ -291,6 +305,20 @@ impl BalanceService {
             snapshots_updated: deleted as i64, // "updated" now means "replaced/deleted"
             snapshots_skipped: 0,
         })
+    }
+}
+
+/// A balance someone typed in for the end of a day.
+pub(crate) fn typed_snapshot(account: &Account, typed: Decimal, day: NaiveDate) -> BalanceSnapshot {
+    let now = Utc::now();
+    BalanceSnapshot {
+        id: Uuid::new_v4(),
+        account_id: account.id,
+        balance: account.stored_balance(typed),
+        snapshot_time: day.and_hms_opt(23, 59, 59).unwrap(),
+        source: Some("manual".to_string()),
+        created_at: now,
+        updated_at: now,
     }
 }
 

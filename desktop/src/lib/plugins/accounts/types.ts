@@ -94,13 +94,3 @@ export function formatSource(source: string | null): string {
   };
   return labels[source] || source;
 }
-
-/** Save what an account had at the end of a day, as typed in by the user. */
-export async function saveBalance(accountId: string, balance: number, day: string): Promise<void> {
-  const now = new Date().toISOString();
-  await executeQuery(
-    `INSERT INTO sys_balance_snapshots (snapshot_id, account_id, balance, snapshot_time, source, created_at, updated_at)
-     VALUES ('${crypto.randomUUID()}', '${accountId}', ${balance}, '${day}T23:59:59', 'manual', '${now}', '${now}')`,
-    { readonly: false }
-  );
-}

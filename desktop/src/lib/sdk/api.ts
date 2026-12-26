@@ -159,6 +159,40 @@ export async function deleteAccount(accountId: string): Promise<void> {
   await inCore("delete_account", { accountId });
 }
 
+/** What people can fill in for an account. Anything left empty isn't stored. */
+export interface AccountFields {
+  name: string;
+  nickname: string;
+  institution_name: string;
+  account_type: string;
+  classification: "asset" | "liability";
+}
+
+/**
+ * Add an account, with what it had at the end of a day if that's known.
+ * For a card or loan that's what's owed. Returns the account's id.
+ */
+export function createAccount(
+  fields: AccountFields,
+  balance: number | null,
+  day: string
+): Promise<string> {
+  return inCore("create_account", { fields, currency: "USD", balance, day });
+}
+
+export async function editAccount(id: string, fields: AccountFields): Promise<void> {
+  await inCore("edit_account", { id, fields });
+}
+
+/** Save what an account had at the end of a day. For a card or loan, what's owed. */
+export async function addBalance(accountId: string, balance: number, day: string): Promise<void> {
+  await inCore("add_balance", { accountId, balance, day });
+}
+
+export async function deleteBalance(id: string): Promise<void> {
+  await inCore("delete_balance", { id });
+}
+
 /** What people can fill in for a transaction. */
 export interface TransactionFields {
   description: string | null;

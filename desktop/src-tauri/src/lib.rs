@@ -19,9 +19,9 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 // NOTE: Only import services and config - NEVER import adapters or ports directly
 use treeline_core::config::ColumnMappings;
 use treeline_core::services::{
-    BackfillExecuteResult, BackupService, BalanceSnapshotPreview, DemoService, EncryptionService,
-    ImportOptions, KeychainService, NumberFormat, PluginService, SplitPart, TagChange,
-    TransactionFields, TransactionService,
+    AccountFields, AccountService, BackfillExecuteResult, BackupService, BalanceService,
+    BalanceSnapshotPreview, DemoService, EncryptionService, ImportOptions, KeychainService,
+    NumberFormat, PluginService, SplitPart, TagChange, TransactionFields, TransactionService,
 };
 use treeline_core::{DuckDbRepository, Transaction, TreelineContext};
 
@@ -1300,6 +1300,62 @@ async fn undo_import(
     .await
 }
 
+/// Changes to accounts and their balances, see treeline_core's AccountService
+/// and BalanceService
+#[tauri::command]
+async fn create_account(
+    fields: AccountFields,
+    currency: String,
+    balance: Option<rust_decimal::Decimal>,
+    day: chrono::NaiveDate,
+    encryption_state: State<'_, EncryptionState>,
+    context_state: State<'_, TreelineContextState>,
+) -> Result<String, String> {
+    in_core(&encryption_state, &context_state, move |repository| {
+        AccountService::new(repository).create(fields, &currency, balance, day)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn edit_account(
+    id: String,
+    fields: AccountFields,
+    encryption_state: State<'_, EncryptionState>,
+    context_state: State<'_, TreelineContextState>,
+) -> Result<(), String> {
+    in_core(&encryption_state, &context_state, move |repository| {
+        AccountService::new(repository).edit(&id, fields)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn add_balance(
+    account_id: String,
+    balance: rust_decimal::Decimal,
+    day: chrono::NaiveDate,
+    encryption_state: State<'_, EncryptionState>,
+    context_state: State<'_, TreelineContextState>,
+) -> Result<(), String> {
+    in_core(&encryption_state, &context_state, move |repository| {
+        BalanceService::new(repository).add(&account_id, balance, day)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn delete_balance(
+    id: String,
+    encryption_state: State<'_, EncryptionState>,
+    context_state: State<'_, TreelineContextState>,
+) -> Result<(), String> {
+    in_core(&encryption_state, &context_state, move |repository| {
+        BalanceService::new(repository).delete(&id)
+    })
+    .await
+}
+
 /// Changes to transactions, see treeline_core's TransactionService
 #[tauri::command]
 async fn add_transaction(
@@ -1542,7 +1598,7 @@ async fn backfill_preview(
         Decimal::try_from(known_balance).map_err(|e| format!("Invalid balance: {}", e))?;
 
     in_core(&encryption_state, &context_state, move |repository| {
-        let balance_service = treeline_core::services::BalanceService::new(repository);
+        let balance_service = BalanceService::new(repository);
         balance_service
             .backfill_preview(&account_id, balance, date, start, end)
             .map_err(|e| e.to_string())
@@ -1581,7 +1637,7 @@ async fn backfill_execute(
         Decimal::try_from(known_balance).map_err(|e| format!("Invalid balance: {}", e))?;
 
     in_core(&encryption_state, &context_state, move |repository| {
-        let balance_service = treeline_core::services::BalanceService::new(repository);
+        let balance_service = BalanceService::new(repository);
         balance_service
             .backfill_execute(&account_id, balance, date, start, end)
             .map_err(|e| e.to_string())
@@ -3450,6 +3506,10 @@ pub fn run() {
             import_csv_preview,
             import_csv_execute,
             undo_import,
+            create_account,
+            edit_account,
+            add_balance,
+            delete_balance,
             add_transaction,
             edit_transaction,
             set_transaction_tags,
