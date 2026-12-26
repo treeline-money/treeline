@@ -26,6 +26,7 @@ use crate::services::hub::{
     SyncBundle, NO_HUB_DATABASE,
 };
 use crate::services::merge::Merge;
+use crate::services::BackupService;
 use crate::TreelineContext;
 
 /// Max attempts for the conflict-merge loop. Each attempt re-downloads the
@@ -634,10 +635,8 @@ impl HubClient {
         // Backup before overwrite.
         let db_path = self.treeline_dir.join("treeline.duckdb");
         if db_path.exists() {
-            let backup = crate::services::BackupService::new(
-                self.treeline_dir.clone(),
-                "treeline.duckdb".to_string(),
-            );
+            let backup =
+                BackupService::new(self.treeline_dir.clone(), "treeline.duckdb".to_string());
             backup.create(Some(20))?;
         }
 
@@ -1179,6 +1178,10 @@ impl HubClient {
             if compute_file_hash(&local_db_path)? != local_hash_at_merge {
                 return Ok(MergeAttempt::LocalMoved);
             }
+            // The hub makes its own before it accepts a push.
+            BackupService::new(self.treeline_dir.clone(), "treeline.duckdb".to_string())
+                .archive(Some(20))
+                .context("Failed to back up before merging")?;
             atomic_write(&local_db_path, &merged)?;
         }
 

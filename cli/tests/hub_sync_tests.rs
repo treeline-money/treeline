@@ -363,6 +363,36 @@ fn an_empty_computer_starts_from_the_hubs_data() {
     assert_eq!(transactions(&laptop), 3);
 }
 
+#[test]
+fn both_sides_are_backed_up_before_a_merge() {
+    let (hub, laptop, desktop) = hub_with_two_devices();
+    tag(&laptop, "Whole Foods Market", "groceries");
+    laptop.tl(&["hub", "push"]);
+    tag(&desktop, "Netflix Subscription", "streaming");
+    let backups = |device: &Treeline| {
+        let list: serde_json::Value =
+            serde_json::from_str(&device.tl(&["backup", "list", "--json"])).unwrap();
+        list.as_array().map_or(0, Vec::len)
+    };
+    let before = (backups(&desktop), backups(&hub._data));
+    desktop.tl(&["hub", "push"]);
+    assert_eq!(tags(&desktop, "Whole Foods Market"), "groceries");
+    assert_eq!(backups(&desktop), before.0 + 1);
+    assert_eq!(backups(&hub._data), before.1 + 1);
+
+    // It's what was there before
+    let newest: serde_json::Value =
+        serde_json::from_str(&desktop.tl(&["backup", "list", "--json"])).unwrap();
+    desktop.tl(&[
+        "backup",
+        "restore",
+        newest[0]["name"].as_str().unwrap(),
+        "--force",
+    ]);
+    assert_eq!(tags(&desktop, "Whole Foods Market"), "");
+    assert_eq!(tags(&desktop, "Netflix Subscription"), "streaming");
+}
+
 /// The desktop app does this when it opens, before it asks the bank for anything.
 #[test]
 fn watching_starts_with_the_changes_from_both() {
