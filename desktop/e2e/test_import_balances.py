@@ -24,6 +24,10 @@ def test_the_file_is_right_about_the_days_it_covers(app):
     change = wait_text(driver, ".balance-changes-table tbody tr", "2026-04-03").text
     assert "$4,000.00" in change and "(sync)" in change and "REPLACE" in change.upper()
     assert "2026-01-15" not in wait_text(driver, ".balance-changes", "1 balance").text
+    click(driver, ".balance-changes label")
+    wait_text(driver, ".balance-changes", "Your balances stay as they are")
+    click(driver, ".balance-changes label")
+    wait_text(driver, ".balance-changes", "1 balance doesn't agree")
     click_button(driver, "Import", within=".modal-actions")
     wait_text(driver, ".done-message", "Imported 13 transactions", timeout=60)
 

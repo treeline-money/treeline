@@ -90,6 +90,10 @@ enum Commands {
         /// Date of anchor balance (YYYY-MM-DD, required with --anchor-balance)
         #[arg(long)]
         anchor_date: Option<String>,
+        /// Import only the transactions. Otherwise balances that don't agree
+        /// with the file, for the days it covers, are replaced
+        #[arg(long)]
+        keep_balances: bool,
         /// Use a saved import profile
         #[arg(long)]
         profile: Option<String>,
@@ -315,6 +319,7 @@ fn run(cli: Cli) -> Result<()> {
             number_format,
             anchor_balance,
             anchor_date,
+            keep_balances,
             create_if_not_exists,
             account_type,
             currency,
@@ -337,6 +342,7 @@ fn run(cli: Cli) -> Result<()> {
             number_format.as_deref(),
             anchor_balance,
             anchor_date.as_deref(),
+            keep_balances,
             create_if_not_exists,
             account_type.as_deref(),
             currency.as_deref(),

@@ -430,6 +430,16 @@ fn a_file_is_right_about_the_days_it_covers() {
         assert_eq!(sources(&bank), before);
         assert!(bank.transactions().is_empty());
 
+        // Someone may want only the transactions.
+        let keep = ImportOptions {
+            keep_balances: true,
+            ..options()
+        };
+        let kept = bank.try_import(csv, keep, false).unwrap();
+        assert_eq!((kept.imported, kept.balance_snapshots_created), (3, 0));
+        assert_eq!(sources(&bank), before);
+        bank.service.undo(&kept.undo.unwrap()).unwrap();
+
         let result = bank.try_import(csv, options(), false).unwrap();
         assert_eq!(result.balances_replaced, 3);
         assert_eq!(result.balance_changes, preview.balance_changes);
@@ -480,6 +490,110 @@ fn a_file_with_half_a_day_doesnt_correct_the_whole_day() {
     assert_eq!(bank.balances(), ["2026-04-01 100.00", "2026-04-02 80.00"]);
     bank.import(OLDEST_FIRST);
     assert_eq!(bank.balances(), ["2026-04-01 100.00", "2026-04-02 70.00"]);
+}
+
+#[test]
+fn what_a_credit_card_file_says_you_owe_is_negative() {
+    let owed = "Date,Amount,Description,Balance
+2026-04-01,100.00,SHOP,600.00
+2026-04-03,-200.00,PAYMENT,400.00
+2026-04-05,25.00,CAFE,425.00
+";
+    // The same card, from a bank that counts debt as negative
+    let negative = "Date,Amount,Description,Balance
+2026-04-01,-100.00,SHOP,-600.00
+2026-04-03,200.00,PAYMENT,-400.00
+2026-04-05,-25.00,CAFE,-425.00
+";
+    let one_row = "Date,Amount,Description,Balance\n2026-04-05,25.00,CAFE,425.00\n";
+    let overpaid = "Date,Amount,Description,Balance
+2026-04-01,-30.00,SHOP,20.00
+2026-04-03,-15.00,CAFE,5.00
+";
+    let all = vec![
+        "2026-04-01 -600.00",
+        "2026-04-03 -400.00",
+        "2026-04-05 -425.00",
+    ];
+    for (csv, flip_signs, card, expected) in [
+        (owed, true, true, all.clone()),
+        (negative, false, true, all),
+        (one_row, true, true, vec!["2026-04-05 -425.00"]),
+        (
+            overpaid,
+            false,
+            true,
+            vec!["2026-04-01 20.00", "2026-04-03 5.00"],
+        ),
+        // Only for cards and loans: money in the bank is positive.
+        (one_row, true, false, vec!["2026-04-05 425.00"]),
+    ] {
+        let mut bank = Bank::new("USD");
+        if card {
+            bank.account = bank
+                .service
+                .create_account("Card", Some("credit"), Some("USD"))
+                .unwrap();
+        }
+        // From the bank. It agrees, so it's left alone.
+        if card && csv != overpaid {
+            save_balance(&bank, "2026-04-05", "-425", "sync");
+        }
+        let options = ImportOptions {
+            flip_signs,
+            ..Default::default()
+        };
+        let result = bank.try_import(csv, options, false).unwrap();
+        assert_eq!(result.balance_changes, [], "{csv}");
+        assert_eq!(bank.balances(), expected, "{csv}");
+    }
+}
+
+#[test]
+fn the_balances_an_account_has_tell_what_a_file_means() {
+    let owed = "Date,Amount,Description,Balance
+2026-04-01,100.00,SHOP,600.00
+2026-04-03,-200.00,PAYMENT,400.00
+2026-04-05,25.00,CAFE,425.00
+";
+    let options = || ImportOptions {
+        flip_signs: true,
+        ..Default::default()
+    };
+    // A synced card is an ordinary account until someone says that it's a card.
+    let bank = Bank::new("USD");
+    save_balance(&bank, "2026-04-03", "-400", "sync");
+    save_balance(&bank, "2026-04-04", "-400", "sync");
+    save_balance(&bank, "2026-04-05", "-99", "manual");
+    let result = bank.try_import(owed, options(), false).unwrap();
+    assert_eq!(result.balances_replaced, 1);
+    assert_eq!(
+        sources(&bank),
+        [
+            "2026-04-01 -600.00 csv_import",
+            "2026-04-03 -400.00 sync",
+            "2026-04-04 -400.00 sync",
+            "2026-04-05 -425.00 csv_import"
+        ]
+    );
+
+    // Someone who has kept a card's balances as positive goes on that way.
+    let mut bank = Bank::new("USD");
+    bank.account = bank
+        .service
+        .create_account("Card", Some("credit"), Some("USD"))
+        .unwrap();
+    save_balance(&bank, "2026-04-03", "400", "csv_import");
+    let result = bank.try_import(owed, options(), false).unwrap();
+    assert_eq!(result.balances_replaced, 0);
+    assert_eq!(
+        bank.balances(),
+        [
+            "2026-04-01 600.00",
+            "2026-04-03 400.00",
+            "2026-04-05 425.00"
+        ]
+    );
 }
 
 #[test]

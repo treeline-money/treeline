@@ -28,6 +28,7 @@ pub fn run(
     number_format: Option<&str>,
     anchor_balance: Option<f64>,
     anchor_date: Option<&str>,
+    keep_balances: bool,
     create_if_not_exists: bool,
     account_type: Option<&str>,
     currency: Option<&str>,
@@ -133,6 +134,7 @@ pub fn run(
         ),
         anchor_balance: parsed_anchor_balance,
         anchor_date: parsed_anchor_date,
+        keep_balances,
     };
 
     // Resolve account by UUID or name, creating if --create-if-not-exists
@@ -230,7 +232,14 @@ pub fn run(
         print_first_unreadable(&result);
         if !result.balance_changes.is_empty() {
             println!();
-            println!("  Balances that don't agree with the file:");
+            println!(
+                "  Balances that don't agree with the file{}:",
+                if keep_balances {
+                    " (they stay)"
+                } else {
+                    ", and what they become"
+                }
+            );
             for change in &result.balance_changes {
                 println!(
                     "    {}  {} ({}) → {}",

@@ -82,6 +82,10 @@
   // Statement balance state (for auto-backfill)
   let statementBalance = $state("");
   let statementBalanceDate = $state("");
+  // Whether balances that don't agree with the file are replaced
+  let correctBalances = $state(true);
+  // The choice is only there when some of them don't.
+  let keepBalances = $derived(!correctBalances && (preview?.balance_changes.length ?? 0) > 0);
   let hasUserSetBalanceDate = $state(false);
   let hasCheckedExistingSnapshot = $state(false);
 
@@ -376,6 +380,7 @@
     // Reset statement balance state
     statementBalance = "";
     statementBalanceDate = "";
+    correctBalances = true;
     hasUserSetBalanceDate = false;
     hasCheckedExistingSnapshot = false;
   }
@@ -660,7 +665,8 @@
         skipRows,
         numberFormat,
         isNaN(endingBalance) ? undefined : endingBalance,
-        statementBalanceDate
+        statementBalanceDate,
+        keepBalances
       );
       currentStep = "done";
       // Fetch the actual date range from imported transactions
@@ -985,6 +991,8 @@
             <p class="section-hint">
               {#if !statementBalance}
                 Without an anchor, only transactions will be imported. Add a balance to see historical account balances.
+              {:else if keepBalances}
+                Your balances stay as they are. This one is only used for the preview below.
               {:else}
                 Treeline will calculate your balance for each day in the file, and replace the ones you already have for those days. See the Balance column in preview below.
               {/if}
@@ -1041,6 +1049,55 @@
                   preview.first_unreadable
                 )}
               {/if}
+              {#if preview.balance_changes.length > 0}
+                {@const count = preview.balance_changes.length}
+                <div class="balance-changes">
+                  <label class="checkbox-label">
+                    <input type="checkbox" bind:checked={correctBalances} />
+                    Correct my balances with this file
+                  </label>
+                  <p class="balance-changes-hint">
+                    {#if !correctBalances}
+                      Your balances stay as they are. Only the transactions are imported.
+                    {:else if count === 1}
+                      1 balance doesn't agree with it and will be replaced or removed.
+                    {:else}
+                      {count} balances don't agree with it and will be replaced or removed.
+                    {/if}
+                  </p>
+                  <div class="balance-changes-table" class:keep={!correctBalances}>
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Date</th>
+                          <th class="amount">{columnMapping.balanceColumn ? "In the file" : "Calculated"}</th>
+                          <th class="amount">Existing</th>
+                          <th></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {#each preview.balance_changes as change}
+                          <tr>
+                            <td class="date">{change.date}</td>
+                            <td class="amount">{change.balance === null ? "—" : formatUserCurrency(change.balance)}</td>
+                            <td class="amount existing">
+                              {formatUserCurrency(change.existing)}
+                              {#if change.existing_source}
+                                <span class="source">({formatSource(change.existing_source)})</span>
+                              {/if}
+                            </td>
+                            <td class="status">
+                              <span class="badge">
+                                {!correctBalances ? "Keep" : change.balance === null ? "Remove" : "Replace"}
+                              </span>
+                            </td>
+                          </tr>
+                        {/each}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              {/if}
               <div class="preview-table" class:with-balance={showBalanceInPreview}>
                 <div class="preview-row header">
                   <span class="preview-date">Date</span>
@@ -1074,44 +1131,6 @@
                   <span class="preview-count">Showing 100 of {preview.preview.length}</span>
                 {/if}
               </div>
-              {#if preview.balance_changes.length > 0}
-                <div class="balance-changes">
-                  <p class="balance-changes-title">
-                    {preview.balance_changes.length === 1
-                      ? "1 balance you already have doesn't agree with the file"
-                      : `${preview.balance_changes.length} balances you already have don't agree with the file`}
-                  </p>
-                  <div class="balance-changes-table">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Date</th>
-                          <th class="amount">{columnMapping.balanceColumn ? "In the file" : "Calculated"}</th>
-                          <th class="amount">Existing</th>
-                          <th></th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {#each preview.balance_changes as change}
-                          <tr>
-                            <td class="date">{change.date}</td>
-                            <td class="amount">{change.balance === null ? "—" : formatUserCurrency(change.balance)}</td>
-                            <td class="amount existing">
-                              {formatUserCurrency(change.existing)}
-                              {#if change.existing_source}
-                                <span class="source">({formatSource(change.existing_source)})</span>
-                              {/if}
-                            </td>
-                            <td class="status">
-                              <span class="badge">{change.balance === null ? "Remove" : "Replace"}</span>
-                            </td>
-                          </tr>
-                        {/each}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              {/if}
             {:else if !isLoadingPreview}
               <div class="preview-empty">
                 {preview?.unreadable ? "Nothing to preview" : "Select columns to see preview"}
@@ -1934,17 +1953,17 @@
   }
 
   .balance-changes {
-    margin-top: var(--spacing-md);
+    margin-bottom: var(--spacing-md);
   }
 
-  .balance-changes-title {
-    margin: 0 0 var(--spacing-sm) 0;
-    font-size: 13px;
-    color: var(--text-primary);
+  .balance-changes-hint {
+    margin: 2px 0 var(--spacing-sm) 0;
+    font-size: 12px;
+    color: var(--text-muted);
   }
 
   .balance-changes-table {
-    max-height: 200px;
+    max-height: 170px;
     overflow-y: auto;
     border: 1px solid var(--border-primary);
     border-radius: 4px;
@@ -1972,6 +1991,25 @@
     padding: var(--spacing-xs) var(--spacing-md);
     border-top: 1px solid var(--border-primary);
     background: color-mix(in srgb, var(--accent-warning) 8%, transparent);
+  }
+
+  .balance-changes-table.keep td {
+    background: none;
+  }
+
+  .balance-changes-table.keep td.existing {
+    color: var(--text-primary);
+    font-weight: 500;
+  }
+
+  .balance-changes-table.keep td.amount:not(.existing) {
+    color: var(--text-muted);
+    font-weight: 400;
+  }
+
+  .balance-changes-table.keep .badge {
+    background: var(--bg-tertiary);
+    color: var(--text-muted);
   }
 
   .balance-changes-table .date {

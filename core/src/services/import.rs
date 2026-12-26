@@ -66,6 +66,8 @@ pub struct ImportOptions {
     pub anchor_balance: Option<Decimal>,
     /// The day that balance is from
     pub anchor_date: Option<NaiveDate>,
+    /// Import only the transactions, and leave the balances of the account alone
+    pub keep_balances: bool,
 }
 
 /// The column names in a CSV file
@@ -221,6 +223,13 @@ impl ImportService {
         if newest_first(&parsed) {
             parsed.reverse();
         }
+        let existing = self.repository.get_balance_snapshots(Some(account_id))?;
+        let debt = account.classification.as_deref() == Some("liability");
+        if has_opposite_signs(&parsed, &existing).unwrap_or(debt && shows_debt(&parsed)) {
+            for (_, balance) in &mut parsed {
+                *balance = balance.map(|b| -b);
+            }
+        }
 
         // Track end-of-day balances: for each date, store the last balance seen
         let mut end_of_day_balances: HashMap<NaiveDate, Decimal> = HashMap::new();
@@ -244,12 +253,13 @@ impl ImportService {
         let batch_id = format!("import_{}", chrono::Utc::now().format("%Y%m%d_%H%M%S"));
 
         let is_new = self.find_new(&transactions)?;
-        let plan = self.plan_balances(
+        let mut plan = self.plan_balances(
             account_uuid,
             &transactions,
             &is_new,
             end_of_day_balances,
             options.anchor_balance.zip(options.anchor_date),
+            existing,
         )?;
 
         // For preview mode, return all parsed transactions without deduplication
@@ -390,6 +400,10 @@ impl ImportService {
             let _ = self.tag_service.apply_auto_tag_rules(&new_tx_ids);
         }
 
+        // A preview still shows what they would become.
+        if options.keep_balances {
+            plan = BalancePlan::default();
+        }
         let old: Vec<Uuid> = plan.replaced.iter().map(|s| s.id).collect();
         self.repository.replace_balance_snapshots(&old, &plan.new)?;
 
@@ -462,6 +476,7 @@ impl ImportService {
         is_new: &[bool],
         end_of_day_balances: HashMap<NaiveDate, Decimal>,
         known: Option<(Decimal, NaiveDate)>,
+        existing: Vec<BalanceSnapshot>,
     ) -> Result<BalancePlan> {
         let account = account_id.to_string();
         let mut in_file: HashMap<NaiveDate, usize> = HashMap::new();
@@ -498,7 +513,6 @@ impl ImportService {
             return Ok(BalancePlan::default());
         };
 
-        let existing = self.repository.get_balance_snapshots(Some(&account))?;
         let (agree, replaced): (Vec<_>, Vec<_>) = existing
             .into_iter()
             .filter(|s| (first..=last).contains(&s.snapshot_time.date()))
@@ -506,7 +520,7 @@ impl ImportService {
                 let date = s.snapshot_time.date();
                 // A day without transactions ends like the one before.
                 let (_, balance) = balances.range(..=date).next_back().unwrap();
-                !whole_day(&date) || (s.balance - balance).abs() < Decimal::new(1, 2)
+                !whole_day(&date) || same_balance(s.balance, *balance)
             });
 
         let has_one = |date| agree.iter().any(|s| s.snapshot_time.date() == date);
@@ -688,6 +702,7 @@ impl ImportService {
         let mut account = Account::new(Uuid::new_v4(), name);
         if let Some(t) = account_type {
             account.account_type = Some(t.to_string());
+            account.classification = Some(Account::compute_classification(Some(t)));
         }
         if let Some(c) = currency {
             account.currency = c.to_string();
@@ -789,6 +804,53 @@ impl ImportService {
 
         Ok(detected)
     }
+}
+
+fn same_balance(a: Decimal, b: Decimal) -> bool {
+    (a - b).abs() < Decimal::new(1, 2)
+}
+
+/// Whether a file's balances have the opposite sign of the ones the account has
+/// for the same days, such as what's owed on a card. None if those don't tell.
+fn has_opposite_signs(
+    rows: &[(Transaction, Option<Decimal>)],
+    existing: &[BalanceSnapshot],
+) -> Option<bool> {
+    let days: BTreeMap<NaiveDate, Decimal> = rows
+        .iter()
+        .filter_map(|(tx, balance)| Some((tx.transaction_date, (*balance)?)))
+        .collect();
+    let last = *days.keys().next_back()?;
+    let mut votes = 0;
+    for snapshot in existing {
+        let date = snapshot.snapshot_time.date();
+        if let Some((_, &balance)) = days.range(..=date.min(last)).next_back() {
+            if date <= last && !balance.is_zero() {
+                votes += same_balance(snapshot.balance, -balance) as i32;
+                votes -= same_balance(snapshot.balance, balance) as i32;
+            }
+        }
+    }
+    (votes != 0).then_some(votes > 0)
+}
+
+/// Whether the balances of a credit card or loan are what's owed: they go up
+/// with every purchase. Here, debt is negative. The rows are oldest first.
+fn shows_debt(rows: &[(Transaction, Option<Decimal>)]) -> bool {
+    let mut votes = 0;
+    for pair in rows.windows(2) {
+        if let [(_, Some(before)), (tx, Some(after))] = pair {
+            votes += (after - before == -tx.amount) as i32 - (after - before == tx.amount) as i32;
+        }
+    }
+    if votes == 0 {
+        // Nothing to go by. A card is more often owed on than overpaid.
+        let positive =
+            |(_, b): &&(Transaction, Option<Decimal>)| b.is_some_and(|b| b > Decimal::ZERO);
+        let some = rows.iter().filter(|(_, b)| b.is_some()).count();
+        return rows.iter().filter(positive).count() * 2 > some;
+    }
+    votes > 0
 }
 
 /// Work backwards from a known balance to what each day since the start of the

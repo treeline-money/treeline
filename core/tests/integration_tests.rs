@@ -483,6 +483,7 @@ fn test_csv_import_valid_data() {
         number_format: NumberFormat::default(),
         anchor_balance: None,
         anchor_date: None,
+        keep_balances: false,
     };
 
     let result = import_service
@@ -552,6 +553,7 @@ fn test_csv_import_deduplication() {
         number_format: NumberFormat::default(),
         anchor_balance: None,
         anchor_date: None,
+        keep_balances: false,
     };
 
     // First import

@@ -1186,6 +1186,7 @@ async fn import_csv_preview(
             number_format: NumberFormat::from_str(&number_format_val),
             anchor_balance: parsed_anchor_balance,
             anchor_date: parsed_anchor_date,
+            keep_balances: false,
         };
 
         let result = import_service
@@ -1259,6 +1260,7 @@ async fn import_csv_execute(
     number_format: Option<String>,
     anchor_balance: Option<f64>,
     anchor_date: Option<String>,
+    keep_balances: bool,
     encryption_state: State<'_, EncryptionState>,
     context_state: State<'_, TreelineContextState>,
 ) -> Result<String, String> {
@@ -1297,6 +1299,7 @@ async fn import_csv_execute(
                 .map(|d| d.parse())
                 .transpose()
                 .map_err(|e| format!("Invalid anchor date: {}", e))?,
+            keep_balances,
         };
 
         let result = import_service

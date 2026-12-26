@@ -604,7 +604,9 @@ export async function importCsvExecute(
   numberFormat: NumberFormat = "us",
   /** A known balance and its day, to work out each day's balance */
   anchorBalance?: number,
-  anchorDate?: string
+  anchorDate?: string,
+  /** Import only the transactions, and leave the account's balances alone */
+  keepBalances: boolean = false
 ): Promise<ImportExecuteResult> {
   const jsonString = await invoke<string>("import_csv_execute", {
     filePath,
@@ -621,6 +623,7 @@ export async function importCsvExecute(
     numberFormat,
     anchorBalance: anchorBalance ?? null,
     anchorDate: anchorDate || null,
+    keepBalances,
   });
   return JSON.parse(jsonString) as ImportExecuteResult;
 }
