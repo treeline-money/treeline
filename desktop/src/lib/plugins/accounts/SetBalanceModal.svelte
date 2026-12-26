@@ -3,14 +3,23 @@
    * SetBalanceModal - Modal for setting/updating account balance
    * Used both standalone (from account menu) and embedded in post-import flow
    */
-  import { Modal, formatUserCurrency, getUserCurrencySymbol } from "../../shared";
+  import {
+    Modal,
+    getUserCurrencySymbol,
+    OWED_HINT,
+    shownBalance,
+    storedBalance,
+    typedBalance,
+    type BalanceClassification,
+  } from "../../shared";
   import { today } from "../../shared/dates";
-  import { executeQuery } from "../../sdk";
+  import { saveBalance } from "./types";
 
   interface Props {
     open: boolean;
     accountId: string;
     accountName: string;
+    classification: BalanceClassification;
     currentBalance?: number | null;
     currentBalanceDate?: string | null;
     onclose: () => void;
@@ -21,6 +30,7 @@
     open,
     accountId,
     accountName,
+    classification,
     currentBalance = null,
     currentBalanceDate = null,
     onclose,
@@ -38,7 +48,7 @@
     if (open) {
       // Pre-fill with current balance if available
       if (currentBalance !== null && currentBalance !== undefined) {
-        balanceInput = Math.abs(currentBalance).toFixed(2);
+        balanceInput = typedBalance(currentBalance, classification);
       } else {
         balanceInput = "";
       }
@@ -51,16 +61,15 @@
 
   // Derived: is the form valid?
   let isValid = $derived(() => {
-    const balance = parseFloat(balanceInput);
-    return !isNaN(balance) && dateInput.length === 10;
+    return storedBalance(balanceInput, classification) !== null && dateInput.length === 10;
   });
 
   // Derived: has existing balance?
   let hasExistingBalance = $derived(currentBalance !== null && currentBalance !== undefined);
 
   async function handleSave() {
-    const balance = parseFloat(balanceInput);
-    if (isNaN(balance)) {
+    const balance = storedBalance(balanceInput, classification);
+    if (balance === null) {
       error = "Please enter a valid balance";
       return;
     }
@@ -69,16 +78,7 @@
     error = null;
 
     try {
-      // Insert balance snapshot
-      const snapshotId = crypto.randomUUID();
-      const snapshotTime = `${dateInput}T23:59:59`;
-      const now = new Date().toISOString();
-
-      await executeQuery(
-        `INSERT INTO sys_balance_snapshots (snapshot_id, account_id, balance, snapshot_time, created_at, updated_at, source)
-         VALUES ('${snapshotId}', '${accountId}', ${balance}, '${snapshotTime}', '${now}', '${now}', 'manual')`,
-        { readonly: false }
-      );
+      await saveBalance(accountId, balance, dateInput);
 
       onsave(balance, dateInput);
     } catch (e) {
@@ -101,7 +101,7 @@
     {#if hasExistingBalance}
       <div class="current-balance">
         <span class="current-label">Current balance:</span>
-        <span class="current-value">{formatUserCurrency(Math.abs(currentBalance!))}</span>
+        <span class="current-value">{shownBalance(currentBalance!, classification)}</span>
         {#if currentBalanceDate}
           <span class="current-date">as of {currentBalanceDate}</span>
         {/if}
@@ -120,6 +120,9 @@
           bind:value={balanceInput}
         />
       </div>
+      {#if classification === "liability"}
+        <span class="form-hint">{OWED_HINT}</span>
+      {/if}
     </div>
 
     <div class="form-group">

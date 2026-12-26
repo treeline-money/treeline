@@ -3,7 +3,16 @@
    * ImportModal - Global modal for importing transactions from CSV files
    * Includes account selection/creation and column mapping
    */
-  import { Modal, Icon, formatUserCurrency, AddOrUpdateAccountForm, type AddAccountFormData } from "../shared";
+  import {
+    Modal,
+    Icon,
+    formatUserCurrency,
+    AddOrUpdateAccountForm,
+    OWED_HINT,
+    storedBalance,
+    typedBalance,
+    type AddAccountFormData,
+  } from "../shared";
   import {
     pickCsvFile,
     getCsvHeaders,
@@ -27,9 +36,9 @@
     type NumberFormat,
   } from "../sdk";
   import { getUserCurrencySymbol } from "../shared";
-  import { dayToDate } from "../shared/dates";
+  import { dayToDate, today } from "../shared/dates";
   import { applyRulesToBatch } from "../plugins/transactions/rules";
-  import { formatSource, loadAccountsWithClassification, type AccountBasicInfo } from "../plugins/accounts/types";
+  import { formatSource, loadAccountsWithClassification, saveBalance, type AccountBasicInfo } from "../plugins/accounts/types";
 
   interface Props {
     open: boolean;
@@ -123,8 +132,7 @@
       `);
 
       if (res.rows.length > 0 && !statementBalance) {
-        const existingBalance = res.rows[0][0] as number;
-        statementBalance = existingBalance.toFixed(2);
+        statementBalance = typedBalance(res.rows[0][0] as number, selectedAccount?.classification ?? "asset");
       }
       hasCheckedExistingSnapshot = true;
     } catch (e) {
@@ -427,16 +435,9 @@
       );
 
       // If initial balance is specified, create a balance snapshot
-      if (formData.initial_balance.trim()) {
-        const initialBalance = parseFloat(formData.initial_balance);
-        if (!isNaN(initialBalance)) {
-          const snapshotId = crypto.randomUUID();
-          await executeQuery(
-            `INSERT INTO sys_balance_snapshots (snapshot_id, account_id, balance, snapshot_time, source, created_at, updated_at)
-             VALUES ('${snapshotId}', '${accountId}', ${initialBalance}, '${now}', 'manual', '${now}', '${now}')`,
-            { readonly: false }
-          );
-        }
+      const initialBalance = storedBalance(formData.initial_balance, formData.classification);
+      if (initialBalance !== null) {
+        await saveBalance(accountId, initialBalance, today());
       }
 
       // Refresh accounts and select the new one
@@ -1025,9 +1026,7 @@
               </div>
             </div>
             {#if selectedAccount?.classification === 'liability'}
-              <p class="credit-card-hint">
-                This account is a liability. If you owe {formatUserCurrency(500)}, enter <strong>-500</strong>.
-              </p>
+              <p class="credit-card-hint">{OWED_HINT}</p>
             {/if}
           </div>
         {/if}
@@ -1681,11 +1680,6 @@
     background: rgba(251, 191, 36, 0.1);
     border-radius: 4px;
     border-left: 2px solid rgba(251, 191, 36, 0.5);
-  }
-
-  .credit-card-hint strong {
-    color: var(--text-secondary);
-    font-family: var(--font-mono);
   }
 
   .balance-inputs {

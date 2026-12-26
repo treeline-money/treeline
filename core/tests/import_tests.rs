@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use rust_decimal::Decimal;
 use tempfile::TempDir;
 use treeline_core::adapters::duckdb::DuckDbRepository;
 use treeline_core::config::ColumnMappings;
@@ -577,7 +578,8 @@ fn the_balances_an_account_has_tell_what_a_file_means() {
         ]
     );
 
-    // Someone who has kept a card's balances as positive goes on that way.
+    // Older versions saved what the file said. That's corrected, unlike what a
+    // bank says about a card that's overpaid.
     let mut bank = Bank::new("USD");
     bank.account = bank
         .service
@@ -585,15 +587,71 @@ fn the_balances_an_account_has_tell_what_a_file_means() {
         .unwrap();
     save_balance(&bank, "2026-04-03", "400", "csv_import");
     let result = bank.try_import(owed, options(), false).unwrap();
-    assert_eq!(result.balances_replaced, 0);
+    assert_eq!(result.balances_replaced, 1);
     assert_eq!(
         bank.balances(),
         [
-            "2026-04-01 600.00",
-            "2026-04-03 400.00",
-            "2026-04-05 425.00"
+            "2026-04-01 -600.00",
+            "2026-04-03 -400.00",
+            "2026-04-05 -425.00"
         ]
     );
+    save_balance(&bank, "2026-05-01", "20", "sync");
+    let overpaid = "Date,Amount,Description,Balance\n2026-05-01,-445.00,PAYMENT,20.00\n";
+    let result = bank.try_import(overpaid, options(), false).unwrap();
+    assert_eq!(result.balances_replaced, 0);
+    assert_eq!(bank.balances()[3], "2026-05-01 20.00");
+}
+
+#[test]
+fn what_you_type_for_a_card_is_what_you_owe() {
+    let csv = "Date,Amount\n2026-04-01,-100.00\n2026-04-03,-25.00\n";
+    let day = "2026-04-03".parse().unwrap();
+    for (typed, card, expected) in [
+        ("425", true, ["2026-04-01 -400.00", "2026-04-03 -425.00"]),
+        ("-425", true, ["2026-04-01 -400.00", "2026-04-03 -425.00"]),
+        ("425", false, ["2026-04-01 450.00", "2026-04-03 425.00"]),
+        ("-425", false, ["2026-04-01 -400.00", "2026-04-03 -425.00"]),
+    ] {
+        let mut bank = Bank::new("USD");
+        if card {
+            bank.account = bank
+                .service
+                .create_account("Card", Some("credit"), Some("USD"))
+                .unwrap();
+        }
+        let typed: Decimal = typed.parse().unwrap();
+        let options = || ImportOptions {
+            anchor_balance: Some(typed),
+            anchor_date: Some(day),
+            ..Default::default()
+        };
+        let shown = bank
+            .try_import(csv, options(), true)
+            .unwrap()
+            .transactions
+            .unwrap();
+        let shown: Vec<_> = shown
+            .iter()
+            .rev()
+            .map(|t| format!("{} {}", t.date, t.balance.as_ref().unwrap()))
+            .collect();
+        assert_eq!(shown, expected, "import preview, {typed}");
+        bank.try_import(csv, options(), false).unwrap();
+        assert_eq!(bank.balances(), expected, "import, {typed}");
+
+        let balances = treeline_core::services::BalanceService::new(bank.repo.clone());
+        let preview = balances
+            .backfill_preview(&bank.account, typed, day, None, None)
+            .unwrap();
+        for p in preview {
+            assert_eq!(p.existing_balance, Some(p.balance), "recalculate, {typed}");
+        }
+        balances
+            .backfill_execute(&bank.account, typed, day, None, None)
+            .unwrap();
+        assert_eq!(bank.balances(), expected, "recalculate, {typed}");
+    }
 }
 
 #[test]

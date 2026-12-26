@@ -62,7 +62,8 @@ pub struct ImportOptions {
     pub skip_rows: u32,
     /// Number format for parsing amounts
     pub number_format: NumberFormat,
-    /// A known balance, to work out each day's balance when the file has none
+    /// A known balance, to work out each day's balance when the file has none.
+    /// For a credit card or loan it's what's owed, see `Account::stored_balance`.
     pub anchor_balance: Option<Decimal>,
     /// The day that balance is from
     pub anchor_date: Option<NaiveDate>,
@@ -224,8 +225,12 @@ impl ImportService {
             parsed.reverse();
         }
         let existing = self.repository.get_balance_snapshots(Some(account_id))?;
-        let debt = account.classification.as_deref() == Some("liability");
-        if has_opposite_signs(&parsed, &existing).unwrap_or(debt && shows_debt(&parsed)) {
+        let opposite = if account.is_liability() {
+            shows_debt(&parsed, &existing)
+        } else {
+            has_opposite_signs(&parsed, &existing).unwrap_or(false)
+        };
+        if opposite {
             for (_, balance) in &mut parsed {
                 *balance = balance.map(|b| -b);
             }
@@ -252,13 +257,17 @@ impl ImportService {
         // Generate batch ID for this import
         let batch_id = format!("import_{}", chrono::Utc::now().format("%Y%m%d_%H%M%S"));
 
+        let anchor = options
+            .anchor_balance
+            .map(|typed| account.stored_balance(typed))
+            .zip(options.anchor_date);
         let is_new = self.find_new(&transactions)?;
         let mut plan = self.plan_balances(
             account_uuid,
             &transactions,
             &is_new,
             end_of_day_balances,
-            options.anchor_balance.zip(options.anchor_date),
+            anchor,
             existing,
         )?;
 
@@ -266,13 +275,9 @@ impl ImportService {
         // User wants to see what's in the CSV, not what will be imported
         if preview_only {
             // If anchor balance is provided and no balance column exists, calculate balances
-            let final_preview_balances = if options.anchor_balance.is_some()
-                && options.anchor_date.is_some()
-                && preview_balances.iter().all(|b| b.is_none())
+            let calculate_from = anchor.filter(|_| preview_balances.iter().all(|b| b.is_none()));
+            let final_preview_balances = if let Some((anchor_balance, anchor_date)) = calculate_from
             {
-                let anchor_balance = options.anchor_balance.unwrap();
-                let anchor_date = options.anchor_date.unwrap();
-
                 // Calculate per-transaction running balance (like a bank statement)
                 // This shows the balance AFTER each transaction
 
@@ -812,9 +817,9 @@ fn same_balance(a: Decimal, b: Decimal) -> bool {
 
 /// Whether a file's balances have the opposite sign of the ones the account has
 /// for the same days, such as what's owed on a card. None if those don't tell.
-fn has_opposite_signs(
+fn has_opposite_signs<'a>(
     rows: &[(Transaction, Option<Decimal>)],
-    existing: &[BalanceSnapshot],
+    existing: impl IntoIterator<Item = &'a BalanceSnapshot>,
 ) -> Option<bool> {
     let days: BTreeMap<NaiveDate, Decimal> = rows
         .iter()
@@ -834,23 +839,30 @@ fn has_opposite_signs(
     (votes != 0).then_some(votes > 0)
 }
 
-/// Whether the balances of a credit card or loan are what's owed: they go up
-/// with every purchase. Here, debt is negative. The rows are oldest first.
-fn shows_debt(rows: &[(Transaction, Option<Decimal>)]) -> bool {
+/// Whether the balances a file has for a credit card or loan are what's owed.
+/// Here, debt is negative. The rows are oldest first.
+fn shows_debt(rows: &[(Transaction, Option<Decimal>)], existing: &[BalanceSnapshot]) -> bool {
+    // Older versions saved debts as positive, so only negative ones are sure.
+    let debts = existing.iter().filter(|s| s.balance < Decimal::ZERO);
+    has_opposite_signs(rows, debts)
+        .or_else(|| goes_up_with_spending(rows))
+        .or_else(|| has_opposite_signs(rows, existing))
+        .unwrap_or_else(|| {
+            // Nothing to go by. A card is more often owed on than overpaid.
+            let balances = || rows.iter().filter_map(|(_, balance)| *balance);
+            balances().filter(|b| *b > Decimal::ZERO).count() * 2 > balances().count()
+        })
+}
+
+/// None if the balances don't add up either way, or there's only one.
+fn goes_up_with_spending(rows: &[(Transaction, Option<Decimal>)]) -> Option<bool> {
     let mut votes = 0;
     for pair in rows.windows(2) {
         if let [(_, Some(before)), (tx, Some(after))] = pair {
             votes += (after - before == -tx.amount) as i32 - (after - before == tx.amount) as i32;
         }
     }
-    if votes == 0 {
-        // Nothing to go by. A card is more often owed on than overpaid.
-        let positive =
-            |(_, b): &&(Transaction, Option<Decimal>)| b.is_some_and(|b| b > Decimal::ZERO);
-        let some = rows.iter().filter(|(_, b)| b.is_some()).count();
-        return rows.iter().filter(positive).count() * 2 > some;
-    }
-    votes > 0
+    (votes != 0).then_some(votes > 0)
 }
 
 /// Work backwards from a known balance to what each day since the start of the

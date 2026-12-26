@@ -16,15 +16,18 @@
     AddOrUpdateAccountForm,
     LineAreaChart,
     formatUserCurrency,
+    shownBalance,
+    storedBalance,
     type RowMenuItem,
     type ActionItem,
     type DataPoint,
     type AddAccountFormData,
   } from "../../shared";
+  import { today } from "../../shared/dates";
   import { executeQuery, showToast, deleteAccount } from "../../sdk";
   import { registry } from "../../sdk/registry";
   import type { AccountWithStats, BalanceClassification, AccountSource } from "./types";
-  import { getDefaultClassification, getSourceLabel } from "./types";
+  import { getDefaultClassification, getSourceLabel, saveBalance } from "./types";
   import SetBalanceModal from "./SetBalanceModal.svelte";
   import ImportModal from "../../core/ImportModal.svelte";
   import RecalculateBalancesModal from "./RecalculateBalancesModal.svelte";
@@ -298,17 +301,9 @@
       );
 
       // Add initial balance if provided
-      if (data.initial_balance) {
-        const balance = parseFloat(data.initial_balance);
-        if (!isNaN(balance)) {
-          const finalBalance = data.classification === "liability" ? -Math.abs(balance) : balance;
-          const snapshotId = crypto.randomUUID();
-          await executeQuery(
-            `INSERT INTO sys_balance_snapshots (snapshot_id, account_id, balance, snapshot_time, source, created_at, updated_at)
-             VALUES ('${snapshotId}', '${accountId}', ${finalBalance}, '${now}', 'manual', '${now}', '${now}')`,
-            { readonly: false }
-          );
-        }
+      const balance = storedBalance(data.initial_balance, data.classification);
+      if (balance !== null) {
+        await saveBalance(accountId, balance, today());
       }
 
       showAddModal = false;
@@ -576,7 +571,7 @@
                   </span>
                 </div>
                 {#if account.balance !== null}
-                  <span class="row-balance" class:negative={isLiability}>{formatUserCurrency(isLiability ? Math.abs(account.balance) : account.balance)}</span>
+                  <span class="row-balance" class:negative={isLiability && account.balance <= 0}>{shownBalance(account.balance, account.classification)}</span>
                 {:else}
                   <span class="row-balance no-balance">—</span>
                 {/if}
@@ -607,7 +602,7 @@
 
           {#if selectedAccount.balance !== null}
             <div class="detail-balance">
-              {formatUserCurrency(Math.abs(selectedAccount.balance))}
+              {shownBalance(selectedAccount.balance, selectedAccount.classification)}
             </div>
           {:else}
             <div class="detail-balance no-balance">
@@ -726,6 +721,7 @@
       open={showSetBalanceModal}
       accountId={selectedAccount.account_id}
       accountName={getDisplayName(selectedAccount)}
+      classification={selectedAccount.classification}
       currentBalance={selectedAccount.balance}
       currentBalanceDate={selectedAccount.balance_as_of?.split("T")[0]}
       onclose={() => { showSetBalanceModal = false; }}
@@ -747,6 +743,7 @@
       open={showRecalculateModal}
       accountId={selectedAccount.account_id}
       accountName={getDisplayName(selectedAccount)}
+      classification={selectedAccount.classification}
       onclose={() => { showRecalculateModal = false; }}
       onsuccess={() => { showRecalculateModal = false; loadAccounts(); loadDetailData(selectedAccount.account_id); }}
     />

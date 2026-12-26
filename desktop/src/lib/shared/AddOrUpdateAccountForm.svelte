@@ -3,6 +3,7 @@
    * Shared form component for creating new accounts
    * Used by both AccountsView and ImportModal
    */
+  import { OWED_HINT } from "./balance";
 
   export type BalanceClassification = "asset" | "liability";
 
@@ -155,7 +156,7 @@
       />
       <span class="field-hint">
         {#if form.classification === "liability"}
-          Amount owed (will be stored as negative)
+          {OWED_HINT}
         {:else}
           Current balance as of today
         {/if}

@@ -88,3 +88,22 @@ fn a_statement_from_stdin_isnt_left_on_the_computer() {
         .collect();
     assert!(left.is_empty(), "{left:?}");
 }
+
+#[test]
+fn what_you_owe_on_a_card_can_be_typed_with_or_without_a_minus() {
+    for typed in ["425", "-425"] {
+        let tl = Treeline::new();
+        let args = [
+            "--account-type",
+            "credit",
+            "--anchor-balance",
+            typed,
+            "--anchor-date",
+            "2026-04-01",
+        ];
+        let out = import(&tl, "Date,Amount\n2026-04-01,-9.00\n", &args);
+        assert!(out.status.success(), "{out:?}");
+        let saved = tl.value("SELECT balance::DECIMAL(18,2)::VARCHAR FROM sys_balance_snapshots");
+        assert_eq!(saved, "-425.00", "typed as {typed}");
+    }
+}

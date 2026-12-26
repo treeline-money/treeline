@@ -127,6 +127,20 @@ impl Account {
         }
     }
 
+    pub fn is_liability(&self) -> bool {
+        self.classification.as_deref() == Some("liability")
+    }
+
+    /// A balance someone typed in, the way it's stored. For a credit card or
+    /// loan it's what they owe, which is negative with or without a minus.
+    pub fn stored_balance(&self, typed: Decimal) -> Decimal {
+        if self.is_liability() {
+            -typed.abs()
+        } else {
+            typed
+        }
+    }
+
     /// Normalize currency code to uppercase
     pub fn normalize_currency(currency: &str) -> String {
         currency.trim().to_uppercase()

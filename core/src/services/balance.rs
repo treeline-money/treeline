@@ -31,11 +31,13 @@ impl BalanceService {
         date: Option<NaiveDate>,
     ) -> Result<BalanceResult> {
         // Verify account exists
-        if self.repository.get_account_by_id(account_id)?.is_none() {
-            anyhow::bail!("Account not found: {}", account_id);
-        }
+        let account = self
+            .repository
+            .get_account_by_id(account_id)?
+            .ok_or_else(|| anyhow::anyhow!("Account not found: {}", account_id))?;
+        let balance = account.stored_balance(balance);
 
-        let account_uuid = Uuid::parse_str(account_id)?;
+        let account_uuid = account.id;
 
         // Use midnight for the snapshot time (matches Python behavior)
         let snapshot_time = date
@@ -101,9 +103,11 @@ impl BalanceService {
         end_date: Option<NaiveDate>,
     ) -> Result<Vec<BalanceSnapshotPreview>> {
         // Verify account exists
-        if self.repository.get_account_by_id(account_id)?.is_none() {
-            anyhow::bail!("Account not found: {}", account_id);
-        }
+        let account = self
+            .repository
+            .get_account_by_id(account_id)?
+            .ok_or_else(|| anyhow::anyhow!("Account not found: {}", account_id))?;
+        let known_balance = account.stored_balance(known_balance);
 
         // Determine date range for output (defaults to known_date as end)
         let range_end = end_date.unwrap_or(known_date);
@@ -231,6 +235,7 @@ impl BalanceService {
             .get_account_by_id(account_id)?
             .ok_or_else(|| anyhow::anyhow!("Account not found: {}", account_id))?;
         let account_uuid = account.id;
+        let known_balance = account.stored_balance(known_balance);
 
         // Determine date range for output (defaults to known_date as end)
         let range_end = end_date.unwrap_or(known_date);

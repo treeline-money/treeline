@@ -84,8 +84,9 @@ enum Commands {
         /// [default: us, or the profile's]
         #[arg(long, value_parser = ["us", "eu", "eu_space"])]
         number_format: Option<String>,
-        /// Known balance, to work out the balance of each day in the file
-        #[arg(long)]
+        /// Known balance, to work out the balance of each day in the file.
+        /// For a credit card or loan, what you owe
+        #[arg(long, allow_negative_numbers = true)]
         anchor_balance: Option<f64>,
         /// Date of anchor balance (YYYY-MM-DD, required with --anchor-balance)
         #[arg(long)]

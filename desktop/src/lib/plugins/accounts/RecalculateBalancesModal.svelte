@@ -7,7 +7,7 @@
    * 2. Preview calculated end-of-day balances
    * 3. Apply - replaces all existing snapshots in range
    */
-  import { Modal, formatUserCurrency, getUserCurrencySymbol } from "../../shared";
+  import { Modal, formatUserCurrency, getUserCurrencySymbol, OWED_HINT, type BalanceClassification } from "../../shared";
   import { backfillPreview, backfillExecute, type BalanceSnapshotPreview } from "../../sdk";
   import { today } from "../../shared/dates";
   import { formatSource } from "./types";
@@ -17,6 +17,7 @@
     open: boolean;
     accountId: string;
     accountName: string;
+    classification: BalanceClassification;
     onclose: () => void;
     onsuccess: () => void;
   }
@@ -25,6 +26,7 @@
     open,
     accountId,
     accountName,
+    classification,
     onclose,
     onsuccess,
   }: Props = $props();
@@ -209,7 +211,9 @@
             oninput={sanitizeBalanceInput}
           />
         </div>
-        <span class="form-hint">The balance at end of day on the selected date</span>
+        <span class="form-hint">
+          {classification === "liability" ? OWED_HINT : "The balance at end of day on the selected date"}
+        </span>
       </div>
 
       <div class="form-group">
