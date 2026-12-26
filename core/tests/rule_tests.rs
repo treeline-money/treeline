@@ -5,7 +5,7 @@ use std::sync::Arc;
 use serde_json::json;
 use tempfile::TempDir;
 use treeline_core::services::{
-    AccountMode, ImportService, QueryService, RuleFields, SyncService, TagService,
+    AccountFields, AccountMode, AccountService, QueryService, RuleFields, SyncService, TagService,
     TransactionFields, TransactionService,
 };
 use treeline_core::DuckDbRepository;
@@ -72,9 +72,9 @@ fn rules_are_saved_changed_and_deleted() {
 
 #[test]
 fn a_condition_can_tag_everything_there_is() {
-    let (dir, repo) = database();
-    let account = ImportService::new(repo.clone(), dir.path().to_path_buf())
-        .create_account("Checking", None, None)
+    let (_dir, repo) = database();
+    let account = AccountService::new(repo.clone())
+        .create(AccountFields::new("Checking", None), "USD", None)
         .unwrap();
     let transactions = TransactionService::new(repo.clone());
     let ids = ["SHOP", "CAFE", "PAY"].map(|description| {

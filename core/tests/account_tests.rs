@@ -42,7 +42,11 @@ fn an_account_is_added_with_its_balance() {
         ] {
             let typed = Some(typed.parse().unwrap());
             let id = service
-                .create(fields(" Mom's ", classification), "eur", typed, day())
+                .create(
+                    fields(" Mom's ", classification),
+                    "eur",
+                    typed.map(|typed| (typed, day())),
+                )
                 .unwrap();
             let account = repo.get_account_by_id(&id).unwrap().unwrap();
             assert_eq!(account.name, "Mom's");
@@ -56,7 +60,7 @@ fn an_account_is_added_with_its_balance() {
             assert_eq!(balances[0].balance.to_string(), stored);
             assert_eq!(balances[0].snapshot_time.date(), day());
         }
-        let id = service.create(fields("Empty", "asset"), "USD", None, day());
+        let id = service.create(fields("Empty", "asset"), "USD", None);
         let balances = repo.get_balance_snapshots(Some(&id.unwrap())).unwrap();
         assert!(balances.is_empty());
     }
@@ -67,7 +71,7 @@ fn whats_changed_is_checked_first() {
     let (_dir, repo) = database(None);
     let service = AccountService::new(repo.clone());
     let id = service
-        .create(fields("Visa", "asset"), "USD", None, day())
+        .create(fields("Visa", "asset"), "USD", None)
         .unwrap();
     let card = AccountFields {
         nickname: Some("Card".to_string()),
@@ -85,9 +89,7 @@ fn whats_changed_is_checked_first() {
     assert!(service.edit(&id, fields(" ", "asset")).is_err());
     assert!(service.edit(&id, fields("x", "debt")).is_err());
     assert!(service.edit("nothing", fields("x", "asset")).is_err());
-    assert!(service
-        .create(fields("", "asset"), "USD", None, day())
-        .is_err());
+    assert!(service.create(fields("", "asset"), "USD", None).is_err());
     assert_eq!(repo.get_accounts().unwrap().len(), 1);
     assert_eq!(repo.get_accounts().unwrap()[0].name, "Visa 2");
 

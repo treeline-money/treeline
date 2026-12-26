@@ -24,6 +24,17 @@ pub struct AccountFields {
 }
 
 impl AccountFields {
+    /// Only a name and a type, which tells whether it's an asset or a liability.
+    pub fn new(name: &str, account_type: Option<&str>) -> Self {
+        Self {
+            name: name.to_string(),
+            nickname: None,
+            institution_name: None,
+            account_type: account_type.map(String::from),
+            classification: Account::compute_classification(account_type),
+        }
+    }
+
     fn cleaned(self) -> Result<Self> {
         let filled_in = |text: Option<String>| {
             let text = text?.trim().to_string();
@@ -54,14 +65,13 @@ impl AccountService {
         Self { repository }
     }
 
-    /// Add an account, with what it had at the end of `day` if that's known.
+    /// Add an account, with what it had at the end of a day if that's known.
     /// For a card or loan that's what's owed, see `Account::stored_balance`.
     pub fn create(
         &self,
         fields: AccountFields,
         currency: &str,
-        balance: Option<Decimal>,
-        day: NaiveDate,
+        balance: Option<(Decimal, NaiveDate)>,
     ) -> Result<String> {
         let fields = fields.cleaned()?;
         let mut account = Account::new(Uuid::new_v4(), fields.name);
@@ -71,7 +81,7 @@ impl AccountService {
         account.classification = Some(fields.classification);
         account.currency = currency.to_uppercase();
         account.is_manual = true;
-        let balance = balance.map(|typed| typed_snapshot(&account, typed, day));
+        let balance = balance.map(|(typed, day)| typed_snapshot(&account, typed, day));
         self.repository.create_account(&account, balance.as_ref())?;
         Ok(account.id.to_string())
     }

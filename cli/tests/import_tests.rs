@@ -107,3 +107,16 @@ fn what_you_owe_on_a_card_can_be_typed_with_or_without_a_minus() {
         assert_eq!(saved, "-425.00", "typed as {typed}");
     }
 }
+
+#[test]
+fn a_new_account_is_like_one_added_in_the_app() {
+    let tl = Treeline::new();
+    let out = import(
+        &tl,
+        "Date,Amount\n2026-04-01,-9.00\n",
+        &["--currency", "eur"],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let saved = tl.value("SELECT currency || ' ' || is_manual FROM sys_accounts");
+    assert_eq!(saved, "EUR true");
+}
