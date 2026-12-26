@@ -320,15 +320,12 @@ impl SimpleFINClient {
                         .unwrap_or_else(Utc::now)
                         .naive_utc();
 
-                    balance_snapshots.push(BalanceSnapshot {
-                        id: Uuid::new_v4(),
-                        account_id: account.id,
+                    balance_snapshots.push(BalanceSnapshot::new(
+                        account.id,
                         balance,
                         snapshot_time,
-                        source: Some("sync".to_string()),
-                        created_at: Utc::now(),
-                        updated_at: Utc::now(),
-                    });
+                        "sync",
+                    ));
                 }
             }
 

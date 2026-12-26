@@ -4,11 +4,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::Result;
-use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::adapters::duckdb::DuckDbRepository;
 use crate::domain::{Account, BalanceSnapshot, Transaction};
@@ -85,14 +84,8 @@ impl BalanceService {
         let days = self.recalculate(&account, known_balance, known_date, start_date, end_date)?;
         let balances: Vec<BalanceSnapshot> = days
             .iter()
-            .map(|(date, day)| BalanceSnapshot {
-                id: Uuid::new_v4(),
-                account_id: account.id,
-                balance: day.balance,
-                snapshot_time: end_of_day(*date),
-                source: Some("backfill".to_string()),
-                created_at: Utc::now(),
-                updated_at: Utc::now(),
+            .map(|(date, day)| {
+                BalanceSnapshot::new(account.id, day.balance, end_of_day(*date), "backfill")
             })
             .collect();
         let replaced = match (days.last(), days.first()) {
@@ -165,16 +158,12 @@ impl Day {
 
 /// A balance someone typed in for the end of a day.
 pub(crate) fn typed_snapshot(account: &Account, typed: Decimal, day: NaiveDate) -> BalanceSnapshot {
-    let now = Utc::now();
-    BalanceSnapshot {
-        id: Uuid::new_v4(),
-        account_id: account.id,
-        balance: account.stored_balance(typed),
-        snapshot_time: day.and_hms_opt(23, 59, 59).unwrap(),
-        source: Some("manual".to_string()),
-        created_at: now,
-        updated_at: now,
-    }
+    BalanceSnapshot::new(
+        account.id,
+        account.stored_balance(typed),
+        day.and_hms_opt(23, 59, 59).unwrap(),
+        "manual",
+    )
 }
 
 pub(crate) fn end_of_day(date: NaiveDate) -> NaiveDateTime {

@@ -197,6 +197,7 @@ fn stale_manual_balances_lists_only_old_manual_accounts() {
             id,
             Decimal::new(100, 0),
             date.and_hms_opt(12, 0, 0).unwrap(),
+            "manual",
         ))
         .unwrap();
     };

@@ -50,7 +50,7 @@ fn create_test_transaction(account_id: Uuid, amount: i64, date: NaiveDate) -> Tr
 /// Create a balance snapshot with current time
 fn create_balance_snapshot(account_id: Uuid, balance: Decimal) -> BalanceSnapshot {
     let now = Utc::now().naive_utc();
-    BalanceSnapshot::new(account_id, balance, now)
+    BalanceSnapshot::new(account_id, balance, now, "sync")
 }
 
 // ============================================================================
@@ -656,7 +656,8 @@ fn test_balance_snapshot_ordering() {
     for i in 1i64..=5 {
         let base_time = chrono::DateTime::from_timestamp(1704067200 + i * 60, 0).unwrap();
         let snapshot_time = base_time.naive_utc();
-        let snapshot = BalanceSnapshot::new(account.id, Decimal::new(i * 1000, 2), snapshot_time);
+        let snapshot =
+            BalanceSnapshot::new(account.id, Decimal::new(i * 1000, 2), snapshot_time, "sync");
         repo.add_balance_snapshot(&snapshot).unwrap();
     }
 

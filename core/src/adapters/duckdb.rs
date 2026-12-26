@@ -1344,7 +1344,7 @@ impl DuckDbRepository {
     pub fn save_import(
         &self,
         transactions: &[Transaction],
-        old_balances: &[Uuid],
+        old_balances: &[String],
         new_balances: &[BalanceSnapshot],
     ) -> Result<()> {
         self.with_connection_write(|conn| {
@@ -1362,7 +1362,7 @@ impl DuckDbRepository {
     pub fn undo_import(
         &self,
         batch_id: &str,
-        added_balances: &[Uuid],
+        added_balances: &[String],
         replaced_balances: &[BalanceSnapshot],
     ) -> Result<()> {
         self.with_connection_write(|conn| {
@@ -1780,7 +1780,6 @@ impl DuckDbRepository {
     }
 
     fn row_to_balance_snapshot(row: &duckdb::Row) -> BalanceSnapshot {
-        let id_str: String = row.get(0).unwrap_or_default();
         let account_id_str: String = row.get(1).unwrap_or_default();
         let balance_str: String = row.get(2).unwrap_or_default();
         let snapshot_time_str: String = row.get(3).unwrap_or_default();
@@ -1789,7 +1788,7 @@ impl DuckDbRepository {
         let updated_str: String = row.get(6).unwrap_or_default();
 
         BalanceSnapshot {
-            id: Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::new_v4()),
+            id: row.get(0).unwrap_or_default(),
             account_id: Uuid::parse_str(&account_id_str).unwrap_or_else(|_| Uuid::new_v4()),
             balance: Decimal::from_str_exact(&balance_str).unwrap_or_default(),
             snapshot_time: parse_naive_datetime(&snapshot_time_str),
@@ -2884,7 +2883,7 @@ fn insert_balance_snapshot(conn: &Connection, snapshot: &BalanceSnapshot) -> Res
         "INSERT INTO sys_balance_snapshots (snapshot_id, account_id, balance, snapshot_time, source, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)",
         params![
-            snapshot.id.to_string(),
+            snapshot.id,
             snapshot.account_id.to_string(),
             snapshot.balance.to_string().parse::<f64>().unwrap_or(0.0),
             snapshot.snapshot_time.to_string(),
@@ -2906,11 +2905,11 @@ fn mark_deleted(conn: &Connection, ids: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn replace_snapshots(conn: &Connection, old: &[Uuid], new: &[BalanceSnapshot]) -> Result<()> {
+fn replace_snapshots(conn: &Connection, old: &[String], new: &[BalanceSnapshot]) -> Result<()> {
     for id in old {
         conn.execute(
             "DELETE FROM sys_balance_snapshots WHERE snapshot_id = ?",
-            params![id.to_string()],
+            params![id],
         )?;
     }
     for snapshot in new {

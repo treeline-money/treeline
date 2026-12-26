@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context, Result};
-use chrono::{NaiveDate, Utc};
+use chrono::NaiveDate;
 use regex::Regex;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -393,7 +393,7 @@ impl ImportService {
         if options.keep_balances {
             plan = BalancePlan::default();
         }
-        let old: Vec<Uuid> = plan.replaced.iter().map(|s| s.id).collect();
+        let old: Vec<String> = plan.replaced.iter().map(|s| s.id.clone()).collect();
         self.repository
             .save_import(&new_transactions, &old, &plan.new)?;
 
@@ -422,7 +422,7 @@ impl ImportService {
             balance_changes: plan.changes(),
             undo: Some(UndoImport {
                 batch_id,
-                balances_added: plan.new.iter().map(|s| s.id).collect(),
+                balances_added: plan.new.iter().map(|s| s.id.clone()).collect(),
                 balances_replaced: plan.replaced,
             }),
             preview: false,
@@ -523,14 +523,8 @@ impl ImportService {
         let new = balances
             .iter()
             .filter(|(date, _)| !has_one(**date))
-            .map(|(&date, &balance)| BalanceSnapshot {
-                id: Uuid::new_v4(),
-                account_id,
-                balance,
-                snapshot_time: end_of_day(date),
-                source: Some(source.to_string()),
-                created_at: Utc::now(),
-                updated_at: Utc::now(),
+            .map(|(&date, &balance)| {
+                BalanceSnapshot::new(account_id, balance, end_of_day(date), source)
             })
             .collect();
         Ok(BalancePlan { new, replaced })
@@ -1041,7 +1035,7 @@ impl BalancePlan {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UndoImport {
     pub batch_id: String,
-    pub balances_added: Vec<Uuid>,
+    pub balances_added: Vec<String>,
     pub balances_replaced: Vec<BalanceSnapshot>,
 }
 

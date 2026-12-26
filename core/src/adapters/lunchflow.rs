@@ -324,15 +324,12 @@ impl LunchflowClient {
             // Fetch balance separately for each account
             match self.fetch_account_balance(&lf_account.id) {
                 Ok((balance, currency)) => {
-                    balance_snapshots.push(BalanceSnapshot {
-                        id: Uuid::new_v4(),
-                        account_id: account.id,
+                    balance_snapshots.push(BalanceSnapshot::new(
+                        account.id,
                         balance,
-                        snapshot_time: Utc::now().naive_utc(),
-                        source: Some("sync".to_string()),
-                        created_at: Utc::now(),
-                        updated_at: Utc::now(),
-                    });
+                        Utc::now().naive_utc(),
+                        "sync",
+                    ));
                     // Update account with fetched balance and currency
                     let mut account = account;
                     account.balance = Some(balance);

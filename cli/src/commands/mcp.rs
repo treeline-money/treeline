@@ -147,7 +147,7 @@ pub fn tool_definitions() -> Value {
             },
             {
                 "name": "query_write",
-                "description": "Execute a SQL query with write access (INSERT, UPDATE, DELETE, CREATE TABLE). Use for modifying data like creating plugin tables or updating records. Always confirm with the user before running write queries. Pass a fresh idempotency_key with every write that must not run twice (INSERTs especially): if the call is retried with the same key and SQL, the write is not repeated and the original result comes back with replayed: true.",
+                "description": "Execute a SQL query with write access (INSERT, UPDATE, DELETE, CREATE TABLE). Use for modifying data like creating plugin tables or updating records. Always confirm with the user before running write queries. Transactions and accounts need a UUID as their id (uuid()::VARCHAR), or Treeline doesn't see them. Pass a fresh idempotency_key with every write that must not run twice (INSERTs especially): if the call is retried with the same key and SQL, the write is not repeated and the original result comes back with replayed: true.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {

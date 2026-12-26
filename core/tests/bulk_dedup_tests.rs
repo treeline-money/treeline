@@ -1051,15 +1051,13 @@ fn test_bulk_insert_balance_snapshots() {
             date,
             chrono::NaiveTime::from_hms_micro_opt(23, 59, 59, 999999).unwrap(),
         );
-        snapshots.push(BalanceSnapshot {
-            id: Uuid::new_v4(),
+        let balance = Decimal::new(100000 + i * 100, 2); // $1000 + $1/day
+        snapshots.push(BalanceSnapshot::new(
             account_id,
-            balance: Decimal::new(100000 + i * 100, 2), // $1000 + $1/day
+            balance,
             snapshot_time,
-            source: Some("csv_import".to_string()),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-        });
+            "csv_import",
+        ));
     }
 
     // Bulk insert

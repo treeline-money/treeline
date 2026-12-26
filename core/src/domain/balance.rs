@@ -10,7 +10,8 @@ use uuid::Uuid;
 /// Common values include "sync", "manual", "backfill" but any string is accepted.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BalanceSnapshot {
-    pub id: Uuid,
+    /// Not always a UUID: anything can be written with SQL.
+    pub id: String,
     pub account_id: Uuid,
     pub balance: Decimal,
     /// When the balance was captured (naive datetime, local time)
@@ -22,17 +23,21 @@ pub struct BalanceSnapshot {
 }
 
 impl BalanceSnapshot {
-    /// Create a new balance snapshot
-    pub fn new(account_id: Uuid, balance: Decimal, snapshot_time: NaiveDateTime) -> Self {
+    pub fn new(
+        account_id: Uuid,
+        balance: Decimal,
+        snapshot_time: NaiveDateTime,
+        source: &str,
+    ) -> Self {
         let now = Utc::now();
         Self {
-            id: Uuid::new_v4(),
+            id: Uuid::new_v4().to_string(),
             account_id,
             balance,
             snapshot_time,
             created_at: now,
             updated_at: now,
-            source: None,
+            source: Some(source.to_string()),
         }
     }
 }

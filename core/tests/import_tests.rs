@@ -364,15 +364,9 @@ fn importing_again_adds_only_whats_new() {
 }
 
 fn save_balance(bank: &Bank, day: &str, balance: &str, source: &str) {
-    let snapshot = BalanceSnapshot {
-        id: uuid::Uuid::new_v4(),
-        account_id: bank.account.parse().unwrap(),
-        balance: balance.parse().unwrap(),
-        snapshot_time: format!("{day}T23:59:59.999999").parse().unwrap(),
-        source: Some(source.to_string()),
-        created_at: chrono::Utc::now(),
-        updated_at: chrono::Utc::now(),
-    };
+    let time = format!("{day}T23:59:59.999999").parse().unwrap();
+    let account = bank.account.parse().unwrap();
+    let snapshot = BalanceSnapshot::new(account, balance.parse().unwrap(), time, source);
     bank.repo.add_balance_snapshot(&snapshot).unwrap();
 }
 
@@ -480,19 +474,28 @@ fn a_file_is_right_about_the_days_it_covers() {
 
 /// Two balances with the same id, which the database refuses
 fn impossible_balances(bank: &Bank) -> Vec<BalanceSnapshot> {
-    let mut balances = Vec::new();
-    for day in ["2026-04-01", "2026-04-02"] {
-        balances.push(BalanceSnapshot {
-            id: uuid::Uuid::from_u128(1),
-            account_id: bank.account.parse().unwrap(),
-            balance: 5.into(),
-            snapshot_time: format!("{day}T12:00:00").parse().unwrap(),
-            source: None,
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
-        });
-    }
-    balances
+    let time = "2026-04-01T12:00:00".parse().unwrap();
+    let account = bank.account.parse().unwrap();
+    vec![BalanceSnapshot::new(account, 5.into(), time, "sync"); 2]
+}
+
+#[test]
+fn balances_written_with_sql_are_replaced_and_put_back() {
+    // AI tools choose their own ids.
+    let bank = Bank::new("USD");
+    save_balance(&bank, "2026-04-02", "40", "manual");
+    let by_hand = "UPDATE sys_balance_snapshots SET snapshot_id = 'manual-2026-04-02'";
+    bank.repo.execute_sql(by_hand).unwrap();
+    let ids = || bank.rows("SELECT snapshot_id FROM sys_balance_snapshots");
+    let before = sources(&bank);
+
+    let csv = "Date,Amount,Description,Balance\n2026-04-02,-20.00,shop,580.00\n";
+    let result = bank.import(csv);
+    assert_eq!(sources(&bank), ["2026-04-02 580.00 csv_import"]);
+
+    bank.service.undo(&result.undo.unwrap()).unwrap();
+    assert_eq!(sources(&bank), before);
+    assert_eq!(ids(), ["manual-2026-04-02"]);
 }
 
 #[test]
@@ -535,10 +538,9 @@ fn nothing_changes_when_balances_cant_be_saved() {
 fn recalculating_shows_what_a_day_ended_on() {
     let bank = Bank::new("USD");
     for (time, balance) in [("08:00:00", 10), ("20:00:00", 30), ("12:00:00", 20)] {
-        let mut snapshot = impossible_balances(&bank).remove(0);
-        snapshot.id = uuid::Uuid::new_v4();
-        snapshot.balance = balance.into();
-        snapshot.snapshot_time = format!("2026-04-01T{time}").parse().unwrap();
+        let time = format!("2026-04-01T{time}").parse().unwrap();
+        let account = bank.account.parse().unwrap();
+        let snapshot = BalanceSnapshot::new(account, balance.into(), time, "sync");
         bank.repo.add_balance_snapshot(&snapshot).unwrap();
     }
     let service = treeline_core::services::BalanceService::new(bank.repo.clone());

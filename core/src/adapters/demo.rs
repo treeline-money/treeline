@@ -612,15 +612,12 @@ pub fn generate_demo_balance_snapshots() -> Vec<BalanceSnapshot> {
 
             // Create snapshot at end of day
             let snapshot_time = date.and_hms_opt(23, 59, 59).unwrap();
-            snapshots.push(BalanceSnapshot {
-                id: Uuid::new_v4(),
+            snapshots.push(BalanceSnapshot::new(
                 account_id,
-                balance: Decimal::new((balance * 100.0).round() as i64, 2),
+                Decimal::new((balance * 100.0).round() as i64, 2),
                 snapshot_time,
-                source: Some("sync".to_string()),
-                created_at: now,
-                updated_at: now,
-            });
+                "sync",
+            ));
         }
     }
 
