@@ -39,6 +39,7 @@
   import { getUserCurrencySymbol } from "../shared";
   import { dayToDate, today } from "../shared/dates";
   import { formatSource, loadAccountsWithClassification, type AccountBasicInfo } from "../plugins/accounts/types";
+  import { errorText } from "../shared/errors";
 
   interface Props {
     open: boolean;
@@ -159,12 +160,6 @@
     !!columnMapping.balanceColumn ||
     (preview?.preview?.some(txn => txn.balance != null) ?? false)
   );
-
-  // Errors from the Rust side are plain strings.
-  function errorText(e: unknown, fallback: string): string {
-    if (typeof e === "string") return e;
-    return e instanceof Error ? e.message : fallback;
-  }
 
   function formatDate(dateStr: string): string {
     return dayToDate(dateStr).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
@@ -330,7 +325,7 @@
       saveProfileName = "";
       saveAccountMapping = false;
     } catch (e) {
-      error = errorText(e, "Failed to save profile");
+      error = errorText(e);
     } finally {
       isSavingProfile = false;
     }
@@ -350,7 +345,7 @@
         await loadAndApplyAccountProfile();
       }
     } catch (e) {
-      error = errorText(e, "Failed to read CSV headers");
+      error = errorText(e);
     }
   }
 
@@ -409,7 +404,7 @@
         await proceedToFile();
       }
     } catch (e) {
-      error = errorText(e, "Failed to load accounts");
+      error = errorText(e);
     } finally {
       isLoadingAccounts = false;
     }
@@ -431,7 +426,7 @@
       selectedAccountId = accountId;
       showCreateAccount = false;
     } catch (e) {
-      error = errorText(e, "Failed to create account");
+      error = errorText(e);
     } finally {
       isCreatingAccount = false;
     }
@@ -528,7 +523,7 @@
           ? `None of the rows can be read. ${where(preview.first_unreadable)}`
           : null;
     } catch (e) {
-      const msg = errorText(e, "Failed to preview CSV");
+      const msg = errorText(e);
       error = msg;
       preview = null;
     } finally {
@@ -544,7 +539,7 @@
       columnMapping = autoDetectColumns(headers);
       useSplitAmounts = !!(columnMapping.debitColumn || columnMapping.creditColumn);
     } catch (e) {
-      error = errorText(e, "Failed to read CSV headers");
+      error = errorText(e);
     }
   }
 
@@ -562,7 +557,7 @@
       currentStep = "mapping";
       await loadAndApplyAccountProfile();
     } catch (e) {
-      error = errorText(e, "Failed to read CSV headers");
+      error = errorText(e);
     }
   }
 
@@ -672,7 +667,7 @@
         }
       }
     } catch (e) {
-      error = errorText(e, "Import failed");
+      error = errorText(e);
     } finally {
       isImporting = false;
     }
@@ -690,7 +685,7 @@
       // Reset and close
       onclose();
     } catch (e) {
-      error = errorText(e, "Failed to undo import");
+      error = errorText(e);
     } finally {
       isUndoing = false;
     }

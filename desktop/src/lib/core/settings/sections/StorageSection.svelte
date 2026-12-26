@@ -18,6 +18,7 @@
     type BackupMetadata,
   } from "../../../sdk";
   import "../settings-shared.css";
+  import { errorText } from "../../../shared/errors";
 
   interface Props {
     isDemoMode: boolean;
@@ -115,7 +116,7 @@
       closeEncryptModal();
       await Promise.all([loadEncryptionStatus(), loadBackups()]);
     } catch (e) {
-      encryptError = e instanceof Error ? e.message : String(e);
+      encryptError = errorText(e);
     } finally {
       isEncrypting = false;
     }
@@ -142,7 +143,7 @@
       closeDecryptModal();
       await loadEncryptionStatus();
     } catch (e) {
-      encryptError = e instanceof Error ? e.message : String(e);
+      encryptError = errorText(e);
     } finally {
       isDecrypting = false;
     }
@@ -155,7 +156,7 @@
       toast.success("Database locked", "Encryption key cleared from memory and keychain");
       await loadEncryptionStatus();
     } catch (e) {
-      toast.error(`Failed to lock database: ${e}`);
+      toast.error(`Failed to lock database: ${errorText(e)}`);
     } finally {
       isLocking = false;
     }
@@ -169,7 +170,7 @@
       toast.success(`Backup created: ${result.name}`);
       await loadBackups();
     } catch (e) {
-      toast.error(`Failed to create backup: ${e}`);
+      toast.error(`Failed to create backup: ${errorText(e)}`);
     } finally {
       isCreatingBackup = false;
     }
@@ -188,7 +189,7 @@
       await restoreBackup(backupName);
       toast.success("Backup restored! Please restart the app.");
     } catch (e) {
-      toast.error(`Failed to restore backup: ${e}`);
+      toast.error(`Failed to restore backup: ${errorText(e)}`);
     } finally {
       isRestoringBackup = null;
     }
@@ -208,7 +209,7 @@
       toast.success("Backup deleted");
       await loadBackups();
     } catch (e) {
-      toast.error(`Failed to delete backup: ${e}`);
+      toast.error(`Failed to delete backup: ${errorText(e)}`);
     } finally {
       isDeletingBackup = null;
     }
@@ -228,7 +229,7 @@
       toast.success(`Cleared ${result.deleted_count} backups`);
       await loadBackups();
     } catch (e) {
-      toast.error(`Failed to clear backups: ${e}`);
+      toast.error(`Failed to clear backups: ${errorText(e)}`);
     } finally {
       isClearingBackups = false;
     }
@@ -245,7 +246,7 @@
         toast.info(`Database already optimized (${formatBytes(result.compacted_size)})`);
       }
     } catch (e) {
-      toast.error(`Failed to compact database: ${e}`);
+      toast.error(`Failed to compact database: ${errorText(e)}`);
     } finally {
       isCompacting = false;
     }

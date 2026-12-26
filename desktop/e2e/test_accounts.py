@@ -96,3 +96,14 @@ def test_balances(app):
     wait_gone(driver, ".snapshot-row:nth-child(2)")
     _, balances = state(app, "delete balance")
     assert [b for n, b in balances if n == "Overdrawn"] == [-50]
+
+
+def test_an_error_says_why(app):
+    driver = app.driver
+    open_account(driver, "Plain")
+    click(driver, ".snapshots-btn", "Recalculate")
+    fill(driver, "#balance-input", "100")
+    app.tl("query", "--allow-writes", "DELETE FROM sys_accounts WHERE name = 'Plain'")
+    click_button(driver, "Preview", within=MODAL)
+    wait_text(driver, ".error-message", "Account not found")
+    click_button(driver, "Cancel", within=MODAL)

@@ -8,6 +8,7 @@
 
   import Modal from "../shared/Modal.svelte";
   import { unlockDatabase, toast } from "../sdk";
+  import { errorText } from "../shared/errors";
 
   interface Props {
     open: boolean;
@@ -51,7 +52,7 @@
       toast.success("Database unlocked");
       onunlock();
     } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
+      error = errorText(e);
       if (error.toLowerCase().includes("invalid password")) {
         error = "Invalid password. Please try again.";
       }

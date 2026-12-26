@@ -5,6 +5,7 @@
   import { toast, type AppSettings } from "../../../sdk";
   import { checkForUpdate, downloadAndInstall, restartApp, subscribeToUpdates, type UpdateState } from "../../../sdk/updater";
   import "../settings-shared.css";
+  import { errorText } from "../../../shared/errors";
 
   interface Props {
     appVersion: string;
@@ -68,7 +69,7 @@
       }
     } catch (e) {
       lastUpdateCheckResult = "Failed to check for updates";
-      toast.error("Update check failed", e instanceof Error ? e.message : String(e));
+      toast.error("Update check failed", errorText(e));
     } finally {
       isCheckingForUpdate = false;
     }
@@ -79,7 +80,7 @@
     try {
       await downloadAndInstall();
     } catch (e) {
-      toast.error("Update failed", e instanceof Error ? e.message : String(e));
+      toast.error("Update failed", errorText(e));
     } finally {
       isInstallingUpdate = false;
     }
@@ -90,7 +91,7 @@
     try {
       await restartApp();
     } catch (e) {
-      toast.error("Restart failed", e instanceof Error ? e.message : String(e));
+      toast.error("Restart failed", errorText(e));
       isRestartingApp = false;
     }
   }
