@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from selenium import webdriver
+from selenium.common.exceptions import NoSuchWindowException
 from selenium.webdriver.remote.webdriver import WebDriver
 
 WEBDRIVER_PORT = int(os.environ.get("TAURI_WEBDRIVER_PORT", "4445"))
@@ -215,9 +216,16 @@ class App:
             pytest.exit("Set TAURI_E2E_BINARY or TAURI_E2E_DEV=1.", returncode=1)
 
         wait_for_webdriver(timeout=120)
-        self.driver = webdriver.Remote(
-            command_executor=WEBDRIVER_URL, options=webdriver.ChromeOptions()
-        )
+        deadline = time.time() + 60
+        while not self.driver:
+            try:
+                self.driver = webdriver.Remote(
+                    command_executor=WEBDRIVER_URL, options=webdriver.ChromeOptions()
+                )
+            except NoSuchWindowException:  # The window comes a moment later
+                if time.time() > deadline:
+                    raise
+                time.sleep(0.5)
 
     def stop(self):
         if self.driver:
