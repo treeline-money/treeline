@@ -1,6 +1,21 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
-  import { executeQuery, executeQueryWithParams, type QueryParam, showToast, registry, modKey, getPluginSettings, updatePluginSettings } from "../../sdk";
+  import {
+    executeQuery,
+    executeQueryWithParams,
+    addTransaction,
+    editTransaction,
+    setTransactionTags,
+    deleteTransactions,
+    splitTransaction,
+    unsplitTransaction,
+    type QueryParam,
+    showToast,
+    registry,
+    modKey,
+    getPluginSettings,
+    updatePluginSettings,
+  } from "../../sdk";
   import { RowMenu, type RowMenuItem, Icon, CopyButton, formatUserCurrency, TagInput, Modal } from "../../shared";
   import { FrequencyBasedSuggester } from "./suggestions";
   import type { Transaction, TagSuggestion, SplitAmount, AccountInfo } from "./types";
@@ -1247,36 +1262,7 @@
     if (txns.length === 0) return;
 
     try {
-      // Use JS-computed timestamp to avoid ICU extension dependency
-      const now = new Date().toISOString();
-
-      // Escape a string for SQL (double up single quotes)
-      const escapeSql = (s: string) => s.replace(/'/g, "''");
-
-      // Build a single bulk UPDATE using UPDATE...FROM with VALUES
-      // This is much faster than one query per transaction
-      const valueRows = txns.map(txn => {
-        const tagList = txn.tags.length > 0
-          ? `list_value(${txn.tags.map(t => `'${escapeSql(t)}'`).join(', ')})`
-          : `[]::VARCHAR[]`;
-        return `('${escapeSql(txn.transaction_id)}', ${tagList})`;
-      }).join(',\n        ');
-
-      const ids = txns.map(t => `'${escapeSql(t.transaction_id)}'`).join(', ');
-
-      await executeQueryWithParams(
-        `UPDATE sys_transactions AS t
-         SET tags = v.new_tags,
-             tags_auto_applied = FALSE,
-             updated_at = ?::TIMESTAMP
-         FROM (VALUES
-           ${valueRows}
-         ) AS v(transaction_id, new_tags)
-         WHERE t.transaction_id = v.transaction_id
-           AND t.transaction_id IN (${ids})`,
-        [now],
-        { readonly: false }
-      );
+      await setTransactionTags(txns.map(({ transaction_id, tags }) => ({ transaction_id, tags })));
 
       // Update local state to clear auto-applied flag (manual tagging overrides)
       const txnIds = new Set(txns.map(t => t.transaction_id));
@@ -1705,22 +1691,7 @@
 
   async function persistTransactionChanges(txn: Transaction) {
     try {
-      // Build parameterized tag list
-      const tagListSql = txn.tags.length > 0
-        ? `list_value(${txn.tags.map(() => '?').join(', ')})`
-        : `[]::VARCHAR[]`;
-
-      await executeQueryWithParams(
-        `UPDATE sys_transactions SET
-          tags = ${tagListSql},
-          description = ?,
-          notes = ?,
-          amount = ?,
-          transaction_date = ?
-        WHERE transaction_id = ?`,
-        [...txn.tags, txn.description, txn.notes ?? null, txn.amount, txn.transaction_date, txn.transaction_id],
-        { readonly: false }
-      );
+      await editTransaction(txn.transaction_id, txn);
 
       // Refresh global stats after persisting
       await loadGlobalStats();
@@ -1744,12 +1715,7 @@
     if (!editingTransaction) return;
 
     try {
-      const now = new Date().toISOString();
-      await executeQueryWithParams(
-        `UPDATE sys_transactions SET deleted_at = ? WHERE transaction_id = ?`,
-        [now, editingTransaction.transaction_id],
-        { readonly: false }
-      );
+      await deleteTransactions([editingTransaction.transaction_id]);
 
       // Remove from local list
       transactions = transactions.filter(
@@ -1781,17 +1747,11 @@
     if (txnsToDelete.length === 0) return;
 
     try {
-      const now = new Date().toISOString();
-      for (const txn of txnsToDelete) {
-        await executeQueryWithParams(
-          `UPDATE sys_transactions SET deleted_at = ? WHERE transaction_id = ?`,
-          [now, txn.transaction_id],
-          { readonly: false }
-        );
-      }
+      const ids = txnsToDelete.map(t => t.transaction_id);
+      await deleteTransactions(ids);
 
       // Remove from local list
-      const idsToDelete = new Set(txnsToDelete.map(t => t.transaction_id));
+      const idsToDelete = new Set(ids);
       transactions = transactions.filter(t => !idsToDelete.has(t.transaction_id));
 
       // Clear selection
@@ -1819,83 +1779,28 @@
     containerEl?.focus();
   }
 
-  function generateUUID(): string {
-    return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
-      const r = (Math.random() * 16) | 0;
-      const v = c === "x" ? r : (r & 0x3) | 0x8;
-      return v.toString(16);
-    });
-  }
-
   async function handleSplit(splitAmounts: SplitAmount[]) {
     if (!editingTransaction) return;
 
     try {
-      const now = new Date().toISOString();
-      const parentId = editingTransaction.transaction_id;
-
-      // Soft-delete the parent transaction
-      await executeQueryWithParams(
-        `UPDATE sys_transactions SET deleted_at = ? WHERE transaction_id = ?`,
-        [now, parentId],
-        { readonly: false }
-      );
-
-      // Insert child transactions
-      const newTransactions: Transaction[] = [];
-      for (const split of splitAmounts) {
-        const amt = parseFloat(split.amount);
-        if (isNaN(amt) || amt === 0) continue;
-
-        const childId = generateUUID();
-
-        // Build parameterized tag list
-        const tagListSql = editingTransaction.tags.length > 0
-          ? `list_value(${editingTransaction.tags.map(() => '?').join(', ')})`
-          : `NULL`;
-
-        const params = [
-          childId,
-          editingTransaction.account_id,
-          amt,
-          split.description,
-          editingTransaction.transaction_date,
-          editingTransaction.transaction_date,
-          ...editingTransaction.tags,
-          parentId,
-          now,
-          now
-        ];
-
-        await executeQueryWithParams(
-          `INSERT INTO sys_transactions (
-            transaction_id, account_id, amount, description,
-            transaction_date, posted_date, tags, external_ids,
-            parent_transaction_id, created_at, updated_at
-          ) VALUES (
-            ?, ?, ?, ?, ?, ?,
-            ${tagListSql},
-            '{}', ?, ?, ?
-          )`,
-          params,
-          { readonly: false }
-        );
-
-        // Add to local list for display
-        newTransactions.push({
-          transaction_id: childId,
-          account_id: editingTransaction.account_id,
-          account_name: editingTransaction.account_name,
-          amount: amt,
-          description: split.description,
-          transaction_date: editingTransaction.transaction_date,
-          tags: [...editingTransaction.tags],
-          parent_transaction_id: parentId,
-        });
-      }
+      const parent = editingTransaction;
+      const parts = splitAmounts
+        .map(({ description, amount }) => ({ description, amount: parseFloat(amount) }))
+        .filter(({ amount }) => !isNaN(amount));
+      const saved = await splitTransaction(parent.transaction_id, parts);
+      const newTransactions: Transaction[] = saved.map((part) => ({
+        transaction_id: part.id,
+        account_id: parent.account_id,
+        account_name: parent.account_name,
+        amount: part.amount,
+        description: part.description ?? "",
+        transaction_date: parent.transaction_date,
+        tags: [...parent.tags],
+        parent_transaction_id: parent.transaction_id,
+      }));
 
       // Replace parent with children in local list
-      const parentIdx = transactions.findIndex(t => t.transaction_id === parentId);
+      const parentIdx = transactions.findIndex(t => t.transaction_id === parent.transaction_id);
       if (parentIdx >= 0) {
         transactions.splice(parentIdx, 1, ...newTransactions);
         transactions = [...transactions];
@@ -1920,27 +1825,11 @@
   // Add transaction modal
   let showAddModal = $state(false);
 
-  async function unsplitTransaction() {
-    if (!editingTransaction || !editingTransaction.parent_transaction_id) return;
-
-    const parentId = editingTransaction.parent_transaction_id;
+  async function handleUnsplit() {
+    if (!editingTransaction?.parent_transaction_id) return;
 
     try {
-      const now = new Date().toISOString();
-
-      // Delete all children of this parent (soft delete)
-      await executeQueryWithParams(
-        `UPDATE sys_transactions SET deleted_at = ? WHERE parent_transaction_id = ?`,
-        [now, parentId],
-        { readonly: false }
-      );
-
-      // Restore the parent (clear deleted_at)
-      await executeQueryWithParams(
-        `UPDATE sys_transactions SET deleted_at = NULL WHERE transaction_id = ?`,
-        [parentId],
-        { readonly: false }
-      );
+      await unsplitTransaction(editingTransaction.parent_transaction_id);
 
       // Reload transactions to get fresh data
       showUnsplitConfirm = false;
@@ -1971,45 +1860,15 @@
     tags: string[];
   }) {
     try {
-      const now = new Date().toISOString();
-      const txnId = generateUUID();
+      const txnId = await addTransaction(data.accountId, {
+        description: data.description,
+        amount: data.amount,
+        transaction_date: data.date,
+        tags: data.tags,
+      });
 
       // Find account name for the selected account
-      const selectedAccount = accountsWithIds.find(a => a.id === data.accountId);
-      const accountName = selectedAccount?.name || "";
-
-      // Build parameterized tag list
-      const tagListSql = data.tags.length > 0
-        ? `list_value(${data.tags.map(() => '?').join(', ')})`
-        : `NULL`;
-
-      const params = [
-        txnId,
-        data.accountId,
-        data.amount,
-        data.description,
-        data.date,
-        data.date,
-        ...data.tags,
-        now,
-        now
-      ];
-
-      await executeQueryWithParams(
-        `INSERT INTO sys_transactions (
-          transaction_id, account_id, amount, description,
-          transaction_date, posted_date, tags, external_ids,
-          is_manual, created_at, updated_at
-        ) VALUES (
-          ?, ?, ?, ?, ?, ?,
-          ${tagListSql},
-          '{}',
-          TRUE,
-          ?, ?
-        )`,
-        params,
-        { readonly: false }
-      );
+      const accountName = accountsWithIds.find(a => a.id === data.accountId)?.name || "";
 
       // Add to local list
       const newTxn: Transaction = {
@@ -2764,7 +2623,7 @@
 <UnsplitConfirmModal
   open={showUnsplitConfirm && !!editingTransaction}
   onclose={() => { showUnsplitConfirm = false; containerEl?.focus(); }}
-  onconfirm={unsplitTransaction}
+  onconfirm={handleUnsplit}
 />
 
 <DeleteConfirmModal

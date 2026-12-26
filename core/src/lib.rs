@@ -20,12 +20,11 @@ use std::sync::Arc;
 
 use anyhow::Result;
 
-use adapters::duckdb::DuckDbRepository;
 use config::Config;
 use services::*;
 
 // Re-export commonly used types at crate root
-pub use adapters::duckdb::QueryResult;
+pub use adapters::duckdb::{DuckDbRepository, QueryResult};
 pub use domain::result::Error;
 pub use domain::{
     Account, BackupMetadata, BalanceSnapshot, EncryptionMetadata, EncryptionStatus, Transaction,

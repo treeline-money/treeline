@@ -28,7 +28,18 @@ export type { PluginSDK, PluginTablePermissions } from "./public";
 export { registry } from "./registry";
 
 // API
-export { executeQuery, executeQueryWithParams, db, deleteAccount } from "./api";
+export {
+  executeQuery,
+  executeQueryWithParams,
+  db,
+  deleteAccount,
+  addTransaction,
+  editTransaction,
+  setTransactionTags,
+  deleteTransactions,
+  splitTransaction,
+  unsplitTransaction,
+} from "./api";
 export type { QueryResult, ExecuteQueryOptions, QueryParam } from "./api";
 
 // Theme

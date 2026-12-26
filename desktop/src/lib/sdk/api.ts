@@ -156,12 +156,60 @@ export const db = {
  * This is a cascading delete handled by rust-core
  */
 export async function deleteAccount(accountId: string): Promise<void> {
+  await inCore("delete_account", { accountId });
+}
+
+/** What people can fill in for a transaction. */
+export interface TransactionFields {
+  description: string | null;
+  notes?: string | null;
+  amount: number;
+  transaction_date: string;
+  tags: string[];
+}
+
+/** Add a transaction by hand. Returns its id. */
+export async function addTransaction(accountId: string, fields: TransactionFields): Promise<string> {
+  const { id } = await inCore<{ id: string }>("add_transaction", { accountId, fields });
+  return id;
+}
+
+export async function editTransaction(id: string, fields: TransactionFields): Promise<void> {
+  await inCore("edit_transaction", { id, fields });
+}
+
+export async function setTransactionTags(
+  changes: { transaction_id: string; tags: string[] }[]
+): Promise<void> {
+  await inCore("set_transaction_tags", { changes });
+}
+
+export async function deleteTransactions(ids: string[]): Promise<void> {
+  await inCore("delete_transactions", { ids });
+}
+
+/** Replace a transaction by parts that add up to it. Returns the parts. */
+export async function splitTransaction(
+  id: string,
+  parts: { description: string; amount: number }[]
+): Promise<{ id: string; description: string | null; amount: number }[]> {
+  const saved = await inCore<{ id: string; description: string | null; amount: string }[]>(
+    "split_transaction",
+    { id, parts }
+  );
+  return saved.map((part) => ({ ...part, amount: Number(part.amount) }));
+}
+
+/** Bring back a transaction that was split, instead of its parts. */
+export async function unsplitTransaction(id: string): Promise<void> {
+  await inCore("unsplit_transaction", { id });
+}
+
+/** Call a command. Its errors are plain text: turn them into real ones. */
+async function inCore<T = void>(command: string, args: Record<string, unknown>): Promise<T> {
   try {
-    await invoke("delete_account", { accountId });
+    return await invoke<T>(command, args);
   } catch (e) {
-    if (typeof e === 'string') {
-      throw new Error(e);
-    }
-    throw e;
+    throw typeof e === "string" ? new Error(e) : e;
   }
 }

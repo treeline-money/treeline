@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::domain::{
     Account, AllocationPart, AutoTagRule, BalanceSnapshot, Holding, HoldingsSnapshot, Transaction,
 };
-use crate::services::MigrationService;
+use crate::services::{MigrationService, TagChange, TransactionFields};
 
 /// What `row_to_transaction` reads, in this order
 const TRANSACTION_COLUMNS: &str =
@@ -1485,73 +1485,98 @@ impl DuckDbRepository {
         if transactions.is_empty() {
             return Ok(0);
         }
+        self.with_connection_write(|conn| insert_transactions(conn, transactions))
+    }
 
+    pub fn edit_transaction(&self, id: &str, fields: &TransactionFields) -> Result<()> {
         self.with_connection_write(|conn| {
-            // One INSERT for all of them, by way of a temporary table. A row at
-            // a time takes 2 ms each, and can stop halfway. In a transaction
-            // that also takes about 600 KB of memory per row.
-            conn.execute_batch(
-                "CREATE OR REPLACE TEMP TABLE new_transactions (
-                    transaction_id VARCHAR, account_id VARCHAR, amount DOUBLE, description VARCHAR,
-                    notes VARCHAR, transaction_date VARCHAR, posted_date VARCHAR, tags VARCHAR,
-                    parent_transaction_id VARCHAR, created_at VARCHAR, updated_at VARCHAR,
-                    csv_fingerprint VARCHAR, csv_batch_id VARCHAR, is_manual BOOLEAN,
-                    tags_auto_applied BOOLEAN, sf_id VARCHAR, sf_posted BIGINT, sf_amount VARCHAR,
-                    sf_description VARCHAR, sf_transacted_at BIGINT, sf_pending BOOLEAN,
-                    sf_extra VARCHAR, lf_id VARCHAR, lf_account_id VARCHAR, lf_amount DOUBLE,
-                    lf_currency VARCHAR, lf_date VARCHAR, lf_merchant VARCHAR,
-                    lf_description VARCHAR, lf_is_pending BOOLEAN)",
+            let sql = format!(
+                "UPDATE sys_transactions SET tags = {}, description = ?, notes = ?,
+                        amount = CAST(? AS DECIMAL(15,2)), transaction_date = ?
+                 WHERE transaction_id = ?",
+                format_tags_array(&fields.tags)
+            );
+            let changed = conn.execute(
+                &sql,
+                params![
+                    fields.description,
+                    fields.notes,
+                    fields.amount.to_string(),
+                    fields.transaction_date.to_string(),
+                    id,
+                ],
             )?;
-            let mut rows = conn.appender_to_catalog_and_db("new_transactions", "temp", "main")?;
-            for tx in transactions {
-                rows.append_row(params![
-                    tx.id.to_string(),
-                    tx.account_id.to_string(),
-                    tx.amount.to_string().parse::<f64>().unwrap_or(0.0),
-                    tx.description,
-                    tx.notes,
-                    tx.transaction_date.to_string(),
-                    tx.posted_date.to_string(),
-                    serde_json::to_string(&tx.tags)?,
-                    tx.parent_transaction_id.map(|id| id.to_string()),
-                    tx.created_at.to_rfc3339(),
-                    tx.updated_at.to_rfc3339(),
-                    tx.csv_fingerprint,
-                    tx.csv_batch_id,
-                    tx.is_manual,
-                    tx.tags_auto_applied,
-                    tx.sf_id,
-                    tx.sf_posted,
-                    tx.sf_amount,
-                    tx.sf_description,
-                    tx.sf_transacted_at,
-                    tx.sf_pending,
-                    tx.sf_extra.as_ref().map(|v| v.to_string()),
-                    tx.lf_id,
-                    tx.lf_account_id,
-                    tx.lf_amount
-                        .map(|d| d.to_string().parse::<f64>().unwrap_or(0.0)),
-                    tx.lf_currency,
-                    tx.lf_date.map(|d| d.to_string()),
-                    tx.lf_merchant,
-                    tx.lf_description,
-                    tx.lf_is_pending,
-                ])?;
-            }
-            rows.flush()?;
-            drop(rows);
-
-            // external_ids isn't used anymore, but older versions read it.
-            let count = conn.execute(
-                "INSERT INTO sys_transactions BY NAME
-                 SELECT * REPLACE (tags::JSON::VARCHAR[] AS tags), '{}' AS external_ids
-                 FROM new_transactions
-                 ON CONFLICT (transaction_id) DO NOTHING",
-                [],
-            )?;
-            Ok(count)
+            anyhow::ensure!(changed == 1, "This transaction doesn't exist anymore");
+            Ok(())
         })
-        // Single checkpoint happens here when with_connection_write completes
+    }
+
+    /// Set the tags of each of these, as chosen by hand.
+    pub fn set_transaction_tags(&self, changes: &[TagChange]) -> Result<()> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        self.with_connection_write(|conn| {
+            let changes: Vec<String> = changes
+                .iter()
+                .map(|c| {
+                    let tags = format_tags_array(&c.tags);
+                    format!("({}, {tags}::VARCHAR[])", quote(&c.transaction_id))
+                })
+                .collect();
+            conn.execute(
+                &format!(
+                    "UPDATE sys_transactions AS t
+                     SET tags = c.tags, tags_auto_applied = FALSE, updated_at = ?
+                     FROM (VALUES {}) AS c(transaction_id, tags)
+                     WHERE t.transaction_id = c.transaction_id",
+                    changes.join(", ")
+                ),
+                params![Utc::now().to_rfc3339()],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Hide these. They stay in the database, so a sync doesn't add them again.
+    pub fn delete_transactions(&self, ids: &[String]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        self.with_connection_write(|conn| mark_deleted(conn, ids))
+    }
+
+    /// Hide a transaction and add its parts.
+    pub fn split_transaction(&self, id: &str, parts: &[Transaction]) -> Result<()> {
+        self.with_connection_write(|conn| {
+            // Rolled back when it's dropped before the commit
+            let conn = conn.unchecked_transaction()?;
+            mark_deleted(&conn, &[id.to_string()])?;
+            insert_transactions(&conn, parts)?;
+            conn.commit()?;
+            Ok(())
+        })
+    }
+
+    /// Hide the parts of a transaction and show it again.
+    pub fn unsplit_transaction(&self, id: &str) -> Result<()> {
+        self.with_connection_write(|conn| {
+            let conn = conn.unchecked_transaction()?;
+            conn.execute(
+                "UPDATE sys_transactions SET deleted_at = ? WHERE parent_transaction_id = ?",
+                params![Utc::now().to_rfc3339(), id],
+            )?;
+            let restored = conn.execute(
+                "UPDATE sys_transactions SET deleted_at = NULL WHERE transaction_id = ?",
+                params![id],
+            )?;
+            anyhow::ensure!(
+                restored == 1,
+                "The original transaction doesn't exist anymore"
+            );
+            conn.commit()?;
+            Ok(())
+        })
     }
 
     /// Check for duplicate SimpleFIN IDs in the database
@@ -2723,20 +2748,13 @@ fn parse_naive_datetime(s: &str) -> NaiveDateTime {
 
 /// Format tags as a DuckDB array literal: ['tag1', 'tag2']
 fn format_tags_array(tags: &[String]) -> String {
-    if tags.is_empty() {
-        return "[]".to_string();
-    }
+    let tags: Vec<String> = tags.iter().map(|t| quote(t)).collect();
+    format!("[{}]", tags.join(", "))
+}
 
-    let escaped: Vec<String> = tags
-        .iter()
-        .map(|t| {
-            // Escape single quotes by doubling them
-            let escaped = t.replace('\'', "''");
-            format!("'{}'", escaped)
-        })
-        .collect();
-
-    format!("[{}]", escaped.join(", "))
+/// Text as part of a statement
+fn quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
 }
 
 /// Read an amount of money. `row.get::<f64>()` rounds decimals to whole numbers.
@@ -2749,6 +2767,83 @@ fn read_decimal(row: &duckdb::Row, index: usize) -> duckdb::Result<Decimal> {
             other.data_type(),
         )),
     }
+}
+
+fn mark_deleted(conn: &Connection, ids: &[String]) -> Result<()> {
+    let ids: Vec<String> = ids.iter().map(|id| quote(id)).collect();
+    let sql = format!(
+        "UPDATE sys_transactions SET deleted_at = ? WHERE transaction_id IN ({})",
+        ids.join(", ")
+    );
+    conn.execute(&sql, params![Utc::now().to_rfc3339()])?;
+    Ok(())
+}
+
+/// Returns how many were added. Those that were there already are left alone.
+fn insert_transactions(conn: &Connection, transactions: &[Transaction]) -> Result<usize> {
+    // One INSERT for all of them, by way of a temporary table. A row at
+    // a time takes 2 ms each, and can stop halfway. In a transaction
+    // that also takes about 600 KB of memory per row.
+    conn.execute_batch(
+        "CREATE OR REPLACE TEMP TABLE new_transactions (
+                    transaction_id VARCHAR, account_id VARCHAR, amount DOUBLE, description VARCHAR,
+                    notes VARCHAR, transaction_date VARCHAR, posted_date VARCHAR, tags VARCHAR,
+                    parent_transaction_id VARCHAR, created_at VARCHAR, updated_at VARCHAR,
+                    csv_fingerprint VARCHAR, csv_batch_id VARCHAR, is_manual BOOLEAN,
+                    tags_auto_applied BOOLEAN, sf_id VARCHAR, sf_posted BIGINT, sf_amount VARCHAR,
+                    sf_description VARCHAR, sf_transacted_at BIGINT, sf_pending BOOLEAN,
+                    sf_extra VARCHAR, lf_id VARCHAR, lf_account_id VARCHAR, lf_amount DOUBLE,
+                    lf_currency VARCHAR, lf_date VARCHAR, lf_merchant VARCHAR,
+                    lf_description VARCHAR, lf_is_pending BOOLEAN)",
+    )?;
+    let mut rows = conn.appender_to_catalog_and_db("new_transactions", "temp", "main")?;
+    for tx in transactions {
+        rows.append_row(params![
+            tx.id.to_string(),
+            tx.account_id.to_string(),
+            tx.amount.to_string().parse::<f64>().unwrap_or(0.0),
+            tx.description,
+            tx.notes,
+            tx.transaction_date.to_string(),
+            tx.posted_date.to_string(),
+            serde_json::to_string(&tx.tags)?,
+            tx.parent_transaction_id.map(|id| id.to_string()),
+            tx.created_at.to_rfc3339(),
+            tx.updated_at.to_rfc3339(),
+            tx.csv_fingerprint,
+            tx.csv_batch_id,
+            tx.is_manual,
+            tx.tags_auto_applied,
+            tx.sf_id,
+            tx.sf_posted,
+            tx.sf_amount,
+            tx.sf_description,
+            tx.sf_transacted_at,
+            tx.sf_pending,
+            tx.sf_extra.as_ref().map(|v| v.to_string()),
+            tx.lf_id,
+            tx.lf_account_id,
+            tx.lf_amount
+                .map(|d| d.to_string().parse::<f64>().unwrap_or(0.0)),
+            tx.lf_currency,
+            tx.lf_date.map(|d| d.to_string()),
+            tx.lf_merchant,
+            tx.lf_description,
+            tx.lf_is_pending,
+        ])?;
+    }
+    rows.flush()?;
+    drop(rows);
+
+    // external_ids isn't used anymore, but older versions read it.
+    let count = conn.execute(
+        "INSERT INTO sys_transactions BY NAME
+                 SELECT * REPLACE (tags::JSON::VARCHAR[] AS tags), '{}' AS external_ids
+                 FROM new_transactions
+                 ON CONFLICT (transaction_id) DO NOTHING",
+        [],
+    )?;
+    Ok(count)
 }
 
 /// Tags selected as `to_json(tags)::VARCHAR`. duckdb-rs can't read a VARCHAR[],

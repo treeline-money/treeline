@@ -22,6 +22,7 @@ mod query;
 mod status;
 mod sync;
 mod tag;
+mod transaction;
 
 pub use backup::BackupService;
 pub use balance::{BackfillExecuteResult, BalanceService, BalanceSnapshotPreview};
@@ -46,3 +47,4 @@ pub use status::{
 };
 pub use sync::{HoldingsSyncSummary, SyncIssue, SyncService};
 pub use tag::{AutoTagResult, RuleFailure, TagResult, TagResultEntry, TagService};
+pub use transaction::{SplitPart, TagChange, TransactionFields, TransactionService};

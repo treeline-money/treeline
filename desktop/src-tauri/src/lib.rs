@@ -20,9 +20,10 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use treeline_core::config::ColumnMappings;
 use treeline_core::services::{
     BackfillExecuteResult, BackupService, BalanceSnapshotPreview, DemoService, EncryptionService,
-    ImportOptions, KeychainService, NumberFormat, PluginService,
+    ImportOptions, KeychainService, NumberFormat, PluginService, SplitPart, TagChange,
+    TransactionFields, TransactionService,
 };
-use treeline_core::TreelineContext;
+use treeline_core::{DuckDbRepository, Transaction, TreelineContext};
 
 mod permissions;
 use permissions::PluginContext;
@@ -276,17 +277,7 @@ async fn execute_query(
 ) -> Result<String, String> {
     let _ = readonly; // Suppress unused warning - treeline-core handles read/write internally
 
-    let key = get_encryption_key(&encryption_state)?;
-
-    // Clone the shared repository Arc - drop the mutex guard before spawning
-    let repository = {
-        let ctx_guard = get_or_create_context(&context_state, key)?;
-        let ctx = ctx_guard.as_ref().unwrap();
-        ctx.repository.clone()
-    };
-    // Mutex guard dropped here - UI thread is free
-
-    tauri::async_runtime::spawn_blocking(move || {
+    in_core(&encryption_state, &context_state, move |repository| {
         let query_service = treeline_core::services::QueryService::new(repository);
         let result = query_service
             .execute_sql(&query)
@@ -294,7 +285,6 @@ async fn execute_query(
         serde_json::to_string(&result).map_err(|e| format!("Failed to serialize result: {}", e))
     })
     .await
-    .map_err(|e| format!("Task failed: {}", e))?
 }
 
 /// Execute a parameterized SQL query using treeline-core - SAFE from SQL injection
@@ -317,17 +307,7 @@ async fn execute_query_with_params(
         permissions::validate_query_permissions(&query, pctx)?;
     }
 
-    let key = get_encryption_key(&encryption_state)?;
-
-    // Clone the shared repository Arc - drop the mutex guard before spawning
-    let repository = {
-        let ctx_guard = get_or_create_context(&context_state, key)?;
-        let ctx = ctx_guard.as_ref().unwrap();
-        ctx.repository.clone()
-    };
-    // Mutex guard dropped here - UI thread is free
-
-    tauri::async_runtime::spawn_blocking(move || {
+    in_core(&encryption_state, &context_state, move |repository| {
         let query_service = treeline_core::services::QueryService::new(repository);
         let result = query_service
             .execute_sql_with_params(&query, &params)
@@ -335,7 +315,6 @@ async fn execute_query_with_params(
         serde_json::to_string(&result).map_err(|e| format!("Failed to serialize result: {}", e))
     })
     .await
-    .map_err(|e| format!("Task failed: {}", e))?
 }
 
 #[tauri::command]
@@ -553,6 +532,28 @@ fn get_or_create_context<'a>(
     }
 
     Ok(ctx_guard)
+}
+
+/// Run work on the database, off the UI thread. The lock on the shared context
+/// is only held to get at the database, not while the work runs.
+async fn in_core<T, E>(
+    encryption_state: &EncryptionState,
+    context_state: &TreelineContextState,
+    work: impl FnOnce(std::sync::Arc<DuckDbRepository>) -> Result<T, E> + Send + 'static,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+    E: std::fmt::Display + Send + 'static,
+{
+    let key = get_encryption_key(encryption_state)?;
+    let repository = {
+        let context = get_or_create_context(context_state, key)?;
+        context.as_ref().unwrap().repository.clone()
+    };
+    tauri::async_runtime::spawn_blocking(move || work(repository))
+        .await
+        .map_err(|e| format!("Task failed: {}", e))?
+        .map_err(|e| format!("{:#}", e))
 }
 
 /// Read the unified settings.json file
@@ -926,22 +927,12 @@ async fn run_sync(
     encryption_state: State<'_, EncryptionState>,
     context_state: State<'_, TreelineContextState>,
 ) -> Result<String, String> {
-    let key = get_encryption_key(&encryption_state)?;
     let dry_run = dry_run.unwrap_or(false);
     let balances_only = balances_only.unwrap_or(false);
 
-    // Clone the shared repository Arc - this allows sync to use the same
-    // database connection without holding the file lock during network I/O.
-    // The repository's internal Mutex is only held during actual DB operations.
-    let (repository, treeline_dir) = {
-        let ctx_guard = get_or_create_context(&context_state, key)?;
-        let ctx = ctx_guard.as_ref().unwrap();
-        (ctx.repository.clone(), get_treeline_dir()?)
-    };
-    // Mutex guard dropped here - other operations can proceed
+    let treeline_dir = get_treeline_dir()?;
 
-    // Run blocking treeline-core operation in a background thread
-    let result = tauri::async_runtime::spawn_blocking(move || {
+    in_core(&encryption_state, &context_state, move |repository| {
         // Create backup before sync (skip for dry runs)
         if !dry_run {
             let demo_mode = get_demo_mode();
@@ -967,9 +958,6 @@ async fn run_sync(
         serde_json::to_string(&sync_result).map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| format!("Task failed: {}", e))??;
-
-    Ok(result)
 }
 
 /// Enable demo mode (sets up demo integration and syncs demo data)
@@ -1142,18 +1130,9 @@ async fn import_csv_preview(
     encryption_state: State<'_, EncryptionState>,
     context_state: State<'_, TreelineContextState>,
 ) -> Result<String, String> {
-    let key = get_encryption_key(&encryption_state)?;
-
-    // Clone the shared repository Arc - drop the mutex guard before spawning
-    let repository = {
-        let ctx_guard = get_or_create_context(&context_state, key)?;
-        let ctx = ctx_guard.as_ref().unwrap();
-        ctx.repository.clone()
-    };
-    // Mutex guard dropped here - UI thread is free
     let treeline_dir = get_treeline_dir()?;
 
-    let result = tauri::async_runtime::spawn_blocking(move || {
+    in_core(&encryption_state, &context_state, move |repository| {
         let import_service = treeline_core::services::ImportService::new(repository, treeline_dir);
 
         let mappings = ColumnMappings {
@@ -1237,9 +1216,6 @@ async fn import_csv_preview(
         serde_json::to_string(&preview_result).map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| format!("Task failed: {}", e))??;
-
-    Ok(result)
 }
 
 /// Execute CSV import using treeline-core ImportService
@@ -1264,18 +1240,9 @@ async fn import_csv_execute(
     encryption_state: State<'_, EncryptionState>,
     context_state: State<'_, TreelineContextState>,
 ) -> Result<String, String> {
-    let key = get_encryption_key(&encryption_state)?;
-
-    // Clone the shared repository Arc - drop the mutex guard before spawning
-    let repository = {
-        let ctx_guard = get_or_create_context(&context_state, key)?;
-        let ctx = ctx_guard.as_ref().unwrap();
-        ctx.repository.clone()
-    };
-    // Mutex guard dropped here - UI thread is free
     let treeline_dir = get_treeline_dir()?;
 
-    let result = tauri::async_runtime::spawn_blocking(move || {
+    in_core(&encryption_state, &context_state, move |repository| {
         let import_service = treeline_core::services::ImportService::new(repository, treeline_dir);
 
         let mappings = ColumnMappings {
@@ -1315,9 +1282,6 @@ async fn import_csv_execute(
         serde_json::to_string(&result).map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| format!("Task failed: {}", e))??;
-
-    Ok(result)
 }
 
 /// Put everything back to how it was before an import
@@ -1327,19 +1291,89 @@ async fn undo_import(
     encryption_state: State<'_, EncryptionState>,
     context_state: State<'_, TreelineContextState>,
 ) -> Result<(), String> {
-    let key = get_encryption_key(&encryption_state)?;
-    let repository = {
-        let ctx_guard = get_or_create_context(&context_state, key)?;
-        ctx_guard.as_ref().unwrap().repository.clone()
-    };
     let treeline_dir = get_treeline_dir()?;
-    tauri::async_runtime::spawn_blocking(move || {
+    in_core(&encryption_state, &context_state, move |repository| {
         treeline_core::services::ImportService::new(repository, treeline_dir)
             .undo(&undo)
             .map_err(|e| format!("{:#}", e))
     })
     .await
-    .map_err(|e| format!("Task failed: {}", e))?
+}
+
+/// Changes to transactions, see treeline_core's TransactionService
+#[tauri::command]
+async fn add_transaction(
+    account_id: String,
+    fields: TransactionFields,
+    encryption_state: State<'_, EncryptionState>,
+    context_state: State<'_, TreelineContextState>,
+) -> Result<Transaction, String> {
+    in_core(&encryption_state, &context_state, move |repository| {
+        TransactionService::new(repository).add(&account_id, fields)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn edit_transaction(
+    id: String,
+    fields: TransactionFields,
+    encryption_state: State<'_, EncryptionState>,
+    context_state: State<'_, TreelineContextState>,
+) -> Result<(), String> {
+    in_core(&encryption_state, &context_state, move |repository| {
+        TransactionService::new(repository).edit(&id, &fields)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_transaction_tags(
+    changes: Vec<TagChange>,
+    encryption_state: State<'_, EncryptionState>,
+    context_state: State<'_, TreelineContextState>,
+) -> Result<(), String> {
+    in_core(&encryption_state, &context_state, move |repository| {
+        TransactionService::new(repository).set_tags(&changes)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn delete_transactions(
+    ids: Vec<String>,
+    encryption_state: State<'_, EncryptionState>,
+    context_state: State<'_, TreelineContextState>,
+) -> Result<(), String> {
+    in_core(&encryption_state, &context_state, move |repository| {
+        TransactionService::new(repository).delete(&ids)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn split_transaction(
+    id: String,
+    parts: Vec<SplitPart>,
+    encryption_state: State<'_, EncryptionState>,
+    context_state: State<'_, TreelineContextState>,
+) -> Result<Vec<Transaction>, String> {
+    in_core(&encryption_state, &context_state, move |repository| {
+        TransactionService::new(repository).split(&id, &parts)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn unsplit_transaction(
+    id: String,
+    encryption_state: State<'_, EncryptionState>,
+    context_state: State<'_, TreelineContextState>,
+) -> Result<(), String> {
+    in_core(&encryption_state, &context_state, move |repository| {
+        TransactionService::new(repository).unsplit(&id)
+    })
+    .await
 }
 
 /// Open file picker dialog for CSV files
@@ -1493,16 +1527,6 @@ async fn backfill_preview(
     use chrono::NaiveDate;
     use rust_decimal::Decimal;
 
-    let key = get_encryption_key(&encryption_state)?;
-
-    // Clone the shared repository Arc - drop the mutex guard before spawning
-    let repository = {
-        let ctx_guard = get_or_create_context(&context_state, key)?;
-        let ctx = ctx_guard.as_ref().unwrap();
-        ctx.repository.clone()
-    };
-    // Mutex guard dropped here - UI thread is free
-
     // Parse parameters before spawning (cheap, no I/O)
     let date = NaiveDate::parse_from_str(&known_date, "%Y-%m-%d")
         .map_err(|e| format!("Invalid date format: {}", e))?;
@@ -1517,14 +1541,13 @@ async fn backfill_preview(
     let balance =
         Decimal::try_from(known_balance).map_err(|e| format!("Invalid balance: {}", e))?;
 
-    tauri::async_runtime::spawn_blocking(move || {
+    in_core(&encryption_state, &context_state, move |repository| {
         let balance_service = treeline_core::services::BalanceService::new(repository);
         balance_service
             .backfill_preview(&account_id, balance, date, start, end)
             .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| format!("Task failed: {}", e))?
 }
 
 /// Execute balance backfill - creates/updates balance snapshots
@@ -1543,16 +1566,6 @@ async fn backfill_execute(
     use chrono::NaiveDate;
     use rust_decimal::Decimal;
 
-    let key = get_encryption_key(&encryption_state)?;
-
-    // Clone the shared repository Arc - drop the mutex guard before spawning
-    let repository = {
-        let ctx_guard = get_or_create_context(&context_state, key)?;
-        let ctx = ctx_guard.as_ref().unwrap();
-        ctx.repository.clone()
-    };
-    // Mutex guard dropped here - UI thread is free
-
     // Parse parameters before spawning (cheap, no I/O)
     let date = NaiveDate::parse_from_str(&known_date, "%Y-%m-%d")
         .map_err(|e| format!("Invalid date format: {}", e))?;
@@ -1567,14 +1580,13 @@ async fn backfill_execute(
     let balance =
         Decimal::try_from(known_balance).map_err(|e| format!("Invalid balance: {}", e))?;
 
-    tauri::async_runtime::spawn_blocking(move || {
+    in_core(&encryption_state, &context_state, move |repository| {
         let balance_service = treeline_core::services::BalanceService::new(repository);
         balance_service
             .backfill_execute(&account_id, balance, date, start, end)
             .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| format!("Task failed: {}", e))?
 }
 
 /// Setup SimpleFIN integration using treeline-core SyncService
@@ -1584,26 +1596,18 @@ async fn setup_simplefin(
     encryption_state: State<'_, EncryptionState>,
     context_state: State<'_, TreelineContextState>,
 ) -> Result<String, String> {
-    let key = get_encryption_key(&encryption_state)?;
+    let treeline_dir = get_treeline_dir()?;
 
-    // Clone the shared repository Arc for setup
-    let (repository, treeline_dir) = {
-        let ctx_guard = get_or_create_context(&context_state, key)?;
-        let ctx = ctx_guard.as_ref().unwrap();
-        (ctx.repository.clone(), get_treeline_dir()?)
-    };
-
-    tauri::async_runtime::spawn_blocking(move || {
+    in_core(&encryption_state, &context_state, move |repository| {
         let sync_service =
             treeline_core::services::SyncService::new(repository, treeline_dir.into());
         sync_service
             .setup_simplefin(&token)
             .map_err(|e| e.to_string())?;
 
-        Ok("SimpleFIN integration configured successfully".to_string())
+        Ok::<_, String>("SimpleFIN integration configured successfully".to_string())
     })
     .await
-    .map_err(|e| format!("Task failed: {}", e))?
 }
 
 /// Setup Lunchflow integration using treeline-core SyncService
@@ -1617,26 +1621,18 @@ async fn setup_lunchflow(
     encryption_state: State<'_, EncryptionState>,
     context_state: State<'_, TreelineContextState>,
 ) -> Result<String, String> {
-    let key = get_encryption_key(&encryption_state)?;
+    let treeline_dir = get_treeline_dir()?;
 
-    // Clone the shared repository Arc for setup
-    let (repository, treeline_dir) = {
-        let ctx_guard = get_or_create_context(&context_state, key)?;
-        let ctx = ctx_guard.as_ref().unwrap();
-        (ctx.repository.clone(), get_treeline_dir()?)
-    };
-
-    tauri::async_runtime::spawn_blocking(move || {
+    in_core(&encryption_state, &context_state, move |repository| {
         let sync_service =
             treeline_core::services::SyncService::new(repository, treeline_dir.into());
         sync_service
             .setup_lunchflow(&api_key, base_url.as_deref())
             .map_err(|e| e.to_string())?;
 
-        Ok("Lunchflow integration configured successfully".to_string())
+        Ok::<_, String>("Lunchflow integration configured successfully".to_string())
     })
     .await
-    .map_err(|e| format!("Task failed: {}", e))?
 }
 
 // ============================================================================
@@ -3454,6 +3450,12 @@ pub fn run() {
             import_csv_preview,
             import_csv_execute,
             undo_import,
+            add_transaction,
+            edit_transaction,
+            set_transaction_tags,
+            delete_transactions,
+            split_transaction,
+            unsplit_transaction,
             pick_csv_file,
             get_csv_headers,
             list_pending_imports,
