@@ -9,7 +9,7 @@
     formatUserCurrency,
     AddOrUpdateAccountForm,
     OWED_HINT,
-    parseBalance,
+    parseOptionalAmount,
     typedBalance,
     type AddAccountFormData,
   } from "../shared";
@@ -422,7 +422,7 @@
     try {
       const accountId = await createAccount(
         formData,
-        parseBalance(formData.initial_balance),
+        parseOptionalAmount(formData.initial_balance),
         today()
       );
 

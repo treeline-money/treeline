@@ -2,7 +2,7 @@
   /**
    * AddTransactionModal - Modal for manually adding a new transaction
    */
-  import { Modal } from "../../shared";
+  import { Modal, parseAmount } from "../../shared";
   import { today } from "../../shared/dates";
   import type { AccountInfo } from "./types";
 
@@ -55,8 +55,8 @@
       return;
     }
 
-    const rawAmount = parseFloat(amountInput);
-    if (isNaN(rawAmount) || rawAmount < 0) {
+    const rawAmount = parseAmount(amountInput);
+    if (rawAmount === null || rawAmount < 0) {
       error = "Invalid amount (enter a positive number)";
       return;
     }

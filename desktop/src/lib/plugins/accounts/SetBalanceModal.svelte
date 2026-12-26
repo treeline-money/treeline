@@ -8,7 +8,7 @@
     getUserCurrencySymbol,
     OWED_HINT,
     shownBalance,
-    parseBalance,
+    parseAmount,
     typedBalance,
     type BalanceClassification,
   } from "../../shared";
@@ -61,14 +61,14 @@
 
   // Derived: is the form valid?
   let isValid = $derived(() => {
-    return parseBalance(balanceInput) !== null && dateInput.length === 10;
+    return parseAmount(balanceInput) !== null && dateInput.length === 10;
   });
 
   // Derived: has existing balance?
   let hasExistingBalance = $derived(currentBalance !== null && currentBalance !== undefined);
 
   async function handleSave() {
-    const balance = parseBalance(balanceInput);
+    const balance = parseAmount(balanceInput);
     if (balance === null) {
       error = "Please enter a valid balance";
       return;

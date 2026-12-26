@@ -54,6 +54,17 @@ def test_adding(app):
     wait_text(driver, ".snapshot-date", date.today().isoformat())
 
 
+def test_a_balance_that_isnt_clear_is_refused(app):
+    driver = app.driver
+    click_button(driver, "+ Add Account")
+    fill_form(driver, name="Euro", balance="12,50")
+    click(driver, ".form-actions .btn-primary")
+    wait_text(driver, "body", "isn't an amount")
+    click(driver, ".form-actions .btn-secondary")
+    accounts, _ = state(app, "unclear balance")
+    assert "Euro" not in accounts
+
+
 def test_adding_without_a_balance(app):
     driver = app.driver
     click_button(driver, "+ Add Account")

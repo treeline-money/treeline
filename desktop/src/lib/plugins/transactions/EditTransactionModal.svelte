@@ -2,7 +2,7 @@
   /**
    * EditTransactionModal - Modal for editing transaction details and tags
    */
-  import { Modal } from "../../shared";
+  import { Modal, parseAmount } from "../../shared";
   import type { Transaction, TagSuggestion } from "./types";
 
   interface Props {
@@ -52,12 +52,12 @@
       .map((t) => t.trim())
       .filter((t) => t);
     const newDesc = descInput.trim();
-    const newAmount = parseFloat(amountInput);
+    const newAmount = parseAmount(amountInput);
     const newDate = dateInput.trim();
     const newNotes = notesInput.trim();
 
     // Validate amount
-    if (isNaN(newAmount)) {
+    if (newAmount === null) {
       error = "Invalid amount";
       return;
     }

@@ -143,3 +143,37 @@ def test_deleting_several_at_once(app):
     after = state(app, "delete several")
     assert after[("Target", -67.80)]["deleted"] and after[("Costco", -128.45)]["deleted"]
     assert total(app) == round(before + 67.80 + 128.45, 2)
+
+
+def test_typing_an_amount_with_a_comma(app):
+    driver = app.driver
+    click(driver, ".overflow-menu-btn, .overflow-btn, [title='More actions']")
+    click(driver, ".overflow-menu-item", "Add")
+    fill(driver, "#add-desc", "Rent")
+    driver.execute_script(
+        """const account = document.querySelector('#add-account');
+        account.selectedIndex = 1; account.dispatchEvent(new Event('change', {bubbles: true}));"""
+    )
+    # Not 12, and not 1250
+    fill(driver, "#add-amount", "12,50")
+    click_button(driver, "Add Transaction", within=".modal-actions")
+    wait_text(driver, ".form-error", "Invalid amount")
+    fill(driver, "#add-amount", "$1,234.56")
+    click_button(driver, "Add Transaction", within=".modal-actions")
+    wait_text(driver, '[role="option"]', "Rent")
+    assert ("Rent", -1234.56) in state(app, "add with comma")
+
+    menu(driver, "Rent", "Edit")
+    fill(driver, "#modal-amount", "-2,000")
+    click_button(driver, "Save", within=MODAL)
+    wait_gone(driver, "#modal-desc")
+    assert ("Rent", -2000.0) in state(app, "edit with comma")
+
+    menu(driver, "Rent", "Split")
+    fill(driver, ".split-row:nth-child(1) .split-amount", "-1,500.50")
+    fill(driver, ".split-row:nth-child(2) .split-amount", "-499.50")
+    fill(driver, ".split-row:nth-child(2) .split-desc", "Parking")
+    click_button(driver, "Split", within=".modal-actions")
+    wait_text(driver, '[role="option"]', "Parking")
+    after = state(app, "split with comma")
+    assert after[("Rent", -1500.5)]["part_of"] == "Rent" and ("Parking", -499.5) in after

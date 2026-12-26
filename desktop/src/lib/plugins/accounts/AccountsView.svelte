@@ -17,7 +17,7 @@
     LineAreaChart,
     formatUserCurrency,
     shownBalance,
-    parseBalance,
+    parseOptionalAmount,
     type RowMenuItem,
     type ActionItem,
     type DataPoint,
@@ -287,7 +287,7 @@
   async function handleAddAccount(data: AddAccountFormData) {
     isSaving = true;
     try {
-      const accountId = await createAccount(data, parseBalance(data.initial_balance), today());
+      const accountId = await createAccount(data, parseOptionalAmount(data.initial_balance), today());
 
       showAddModal = false;
       showToast({ type: "success", title: "Account created" });
