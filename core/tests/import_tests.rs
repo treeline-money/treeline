@@ -6,6 +6,7 @@ use rust_decimal::Decimal;
 use tempfile::TempDir;
 use treeline_core::adapters::duckdb::DuckDbRepository;
 use treeline_core::config::ColumnMappings;
+use treeline_core::domain::BalanceSnapshot;
 use treeline_core::services::import::ImportResult;
 use treeline_core::services::{ImportOptions, ImportService, NumberFormat};
 
@@ -363,7 +364,7 @@ fn importing_again_adds_only_whats_new() {
 }
 
 fn save_balance(bank: &Bank, day: &str, balance: &str, source: &str) {
-    let snapshot = treeline_core::domain::BalanceSnapshot {
+    let snapshot = BalanceSnapshot {
         id: uuid::Uuid::new_v4(),
         account_id: bank.account.parse().unwrap(),
         balance: balance.parse().unwrap(),
@@ -475,6 +476,84 @@ fn a_file_is_right_about_the_days_it_covers() {
         assert_eq!(sources(&bank), before);
         assert!(bank.transactions().is_empty());
     }
+}
+
+/// Two balances with the same id, which the database refuses
+fn impossible_balances(bank: &Bank) -> Vec<BalanceSnapshot> {
+    let mut balances = Vec::new();
+    for day in ["2026-04-01", "2026-04-02"] {
+        balances.push(BalanceSnapshot {
+            id: uuid::Uuid::from_u128(1),
+            account_id: bank.account.parse().unwrap(),
+            balance: 5.into(),
+            snapshot_time: format!("{day}T12:00:00").parse().unwrap(),
+            source: None,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        });
+    }
+    balances
+}
+
+#[test]
+fn nothing_changes_when_balances_cant_be_saved() {
+    let bank = Bank::new("USD");
+    save_balance(&bank, "2026-04-02", "40", "sync");
+    let result = bank.import(OLDEST_FIRST);
+    let undo = result.undo.unwrap();
+    let before = (bank.transactions(), sources(&bank));
+    let impossible = impossible_balances(&bank);
+
+    // Undoing an import
+    bank.repo
+        .undo_import(&undo.batch_id, &undo.balances_added, &impossible)
+        .unwrap_err();
+    assert_eq!((bank.transactions(), sources(&bank)), before);
+
+    // Recalculate
+    let (first, last) = ("2026-04-01".parse(), "2026-04-30".parse());
+    bank.repo
+        .replace_balances_between(&bank.account, first.unwrap(), last.unwrap(), &impossible)
+        .unwrap_err();
+    assert_eq!((bank.transactions(), sources(&bank)), before);
+
+    // Importing
+    let mut transactions = bank
+        .repo
+        .get_transactions_by_account(&bank.account)
+        .unwrap();
+    for tx in &mut transactions {
+        tx.id = uuid::Uuid::new_v4();
+    }
+    bank.repo
+        .save_import(&transactions, &undo.balances_added, &impossible)
+        .unwrap_err();
+    assert_eq!((bank.transactions(), sources(&bank)), before);
+}
+
+#[test]
+fn recalculating_shows_what_a_day_ended_on() {
+    let bank = Bank::new("USD");
+    for (time, balance) in [("08:00:00", 10), ("20:00:00", 30), ("12:00:00", 20)] {
+        let mut snapshot = impossible_balances(&bank).remove(0);
+        snapshot.id = uuid::Uuid::new_v4();
+        snapshot.balance = balance.into();
+        snapshot.snapshot_time = format!("2026-04-01T{time}").parse().unwrap();
+        bank.repo.add_balance_snapshot(&snapshot).unwrap();
+    }
+    let service = treeline_core::services::BalanceService::new(bank.repo.clone());
+    let day = "2026-04-01".parse().unwrap();
+    let preview = service
+        .backfill_preview(&bank.account, 50.into(), day, None, None)
+        .unwrap();
+    assert_eq!(preview.len(), 1);
+    assert_eq!(preview[0].existing_balance, Some(30.0));
+
+    let result = service
+        .backfill_execute(&bank.account, 50.into(), day, None, None)
+        .unwrap();
+    assert_eq!((result.snapshots_created, result.snapshots_updated), (1, 3));
+    assert_eq!(bank.balances(), ["2026-04-01 50.00"]);
 }
 
 #[test]

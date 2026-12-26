@@ -1339,13 +1339,41 @@ impl DuckDbRepository {
         })
     }
 
-    /// Delete the transactions of an import
-    pub fn delete_import(&self, batch_id: &str) -> Result<usize> {
+    /// Add the transactions of an import, and correct the balances. Either all of
+    /// it happens, or nothing.
+    pub fn save_import(
+        &self,
+        transactions: &[Transaction],
+        old_balances: &[Uuid],
+        new_balances: &[BalanceSnapshot],
+    ) -> Result<()> {
         self.with_connection_write(|conn| {
-            Ok(conn.execute(
+            // Rolled back when it's dropped before the commit
+            let conn = conn.unchecked_transaction()?;
+            insert_transactions(&conn, transactions)?;
+            replace_snapshots(&conn, old_balances, new_balances)?;
+            conn.commit()?;
+            Ok(())
+        })
+    }
+
+    /// Delete the transactions of an import, and put the balances back. Either all
+    /// of it happens, or nothing.
+    pub fn undo_import(
+        &self,
+        batch_id: &str,
+        added_balances: &[Uuid],
+        replaced_balances: &[BalanceSnapshot],
+    ) -> Result<()> {
+        self.with_connection_write(|conn| {
+            let conn = conn.unchecked_transaction()?;
+            conn.execute(
                 "DELETE FROM sys_transactions WHERE csv_batch_id = ?",
                 params![batch_id],
-            )?)
+            )?;
+            replace_snapshots(&conn, added_balances, replaced_balances)?;
+            conn.commit()?;
+            Ok(())
         })
     }
 
@@ -1688,38 +1716,16 @@ impl DuckDbRepository {
         })
     }
 
-    /// Bulk insert balance snapshots in a single connection+checkpoint.
-    ///
-    /// Returns the number of snapshots inserted.
+    /// Add balances. Either all of them, or none. Returns how many.
     pub fn bulk_insert_balance_snapshots(&self, snapshots: &[BalanceSnapshot]) -> Result<usize> {
-        self.replace_balance_snapshots(&[], snapshots)
-    }
-
-    /// Delete some balance snapshots and add others. Either all of it happens, or
-    /// nothing. Returns the number of snapshots inserted.
-    pub fn replace_balance_snapshots(
-        &self,
-        old: &[Uuid],
-        new: &[BalanceSnapshot],
-    ) -> Result<usize> {
-        if old.is_empty() && new.is_empty() {
+        if snapshots.is_empty() {
             return Ok(0);
         }
-
         self.with_connection_write(|conn| {
-            // Rolled back when it's dropped before the commit
             let conn = conn.unchecked_transaction()?;
-            for id in old {
-                conn.execute(
-                    "DELETE FROM sys_balance_snapshots WHERE snapshot_id = ?",
-                    params![id.to_string()],
-                )?;
-            }
-            for snapshot in new {
-                insert_balance_snapshot(&conn, snapshot)?;
-            }
+            replace_snapshots(&conn, &[], snapshots)?;
             conn.commit()?;
-            Ok(new.len())
+            Ok(snapshots.len())
         })
     }
 
@@ -1750,22 +1756,25 @@ impl DuckDbRepository {
         })
     }
 
-    /// Delete all balance snapshots for an account within a date range
-    pub fn delete_balance_snapshots_in_range(
+    /// Replace all balances an account has from one day up to another. Either all
+    /// of it happens, or nothing. Returns how many there were.
+    pub fn replace_balances_between(
         &self,
         account_id: &str,
-        start_date: NaiveDate,
-        end_date: NaiveDate,
+        first: NaiveDate,
+        last: NaiveDate,
+        new: &[BalanceSnapshot],
     ) -> Result<usize> {
         self.with_connection_write(|conn| {
-            // Delete snapshots where the date part of snapshot_time falls within the range
+            // Rolled back when it's dropped before the commit
+            let conn = conn.unchecked_transaction()?;
             let deleted = conn.execute(
                 "DELETE FROM sys_balance_snapshots
-                 WHERE account_id = ?
-                 AND CAST(snapshot_time AS DATE) >= ?
-                 AND CAST(snapshot_time AS DATE) <= ?",
-                params![account_id, start_date.to_string(), end_date.to_string(),],
+                 WHERE account_id = ? AND CAST(snapshot_time AS DATE) BETWEEN ? AND ?",
+                params![account_id, first.to_string(), last.to_string()],
             )?;
+            replace_snapshots(&conn, &[], new)?;
+            conn.commit()?;
             Ok(deleted)
         })
     }
@@ -2894,6 +2903,19 @@ fn mark_deleted(conn: &Connection, ids: &[String]) -> Result<()> {
         ids.join(", ")
     );
     conn.execute(&sql, params![Utc::now().to_rfc3339()])?;
+    Ok(())
+}
+
+fn replace_snapshots(conn: &Connection, old: &[Uuid], new: &[BalanceSnapshot]) -> Result<()> {
+    for id in old {
+        conn.execute(
+            "DELETE FROM sys_balance_snapshots WHERE snapshot_id = ?",
+            params![id.to_string()],
+        )?;
+    }
+    for snapshot in new {
+        insert_balance_snapshot(conn, snapshot)?;
+    }
     Ok(())
 }
 

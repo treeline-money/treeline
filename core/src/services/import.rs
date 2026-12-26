@@ -389,22 +389,19 @@ impl ImportService {
         // Collect IDs for auto-tagging
         let new_tx_ids: Vec<Uuid> = new_transactions.iter().map(|tx| tx.id).collect();
 
-        // Bulk insert all new transactions (single connection, single checkpoint)
+        // A preview still shows what they would become.
+        if options.keep_balances {
+            plan = BalancePlan::default();
+        }
+        let old: Vec<Uuid> = plan.replaced.iter().map(|s| s.id).collect();
         self.repository
-            .bulk_insert_transactions(&new_transactions)?;
+            .save_import(&new_transactions, &old, &plan.new)?;
 
         // Apply auto-tag rules to newly imported transactions
         if !new_tx_ids.is_empty() {
             // Best-effort tagging - don't fail import if rules fail
             let _ = self.tag_service.apply_auto_tag_rules(&new_tx_ids);
         }
-
-        // A preview still shows what they would become.
-        if options.keep_balances {
-            plan = BalancePlan::default();
-        }
-        let old: Vec<Uuid> = plan.replaced.iter().map(|s| s.id).collect();
-        self.repository.replace_balance_snapshots(&old, &plan.new)?;
 
         // Best-effort auto-compact after a real import. Failures here shouldn't
         // bubble up and fail the import itself.
@@ -568,10 +565,11 @@ impl ImportService {
 
     /// Put everything back to how it was before an import.
     pub fn undo(&self, undo: &UndoImport) -> Result<()> {
-        self.repository.delete_import(&undo.batch_id)?;
-        self.repository
-            .replace_balance_snapshots(&undo.balances_added, &undo.balances_replaced)?;
-        Ok(())
+        self.repository.undo_import(
+            &undo.batch_id,
+            &undo.balances_added,
+            &undo.balances_replaced,
+        )
     }
 
     /// Save an import profile
