@@ -132,7 +132,7 @@ pub fn get_context() -> Result<TreelineContext> {
     };
 
     TreelineContext::new(&treeline_dir, encryption_key.as_deref())
-        .context("Failed to initialize treeline context")
+        .map_err(|e| anyhow::anyhow!("Failed to open the database: {e:#}"))
 }
 
 /// Try to get the encryption key via interactive prompt, or error if not a TTY.

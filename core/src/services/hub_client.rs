@@ -22,8 +22,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::HubConfig;
 use crate::services::hub::{
-    acquire_db_lock, atomic_write, compute_bytes_hash, compute_file_hash, SyncBundle,
-    NO_HUB_DATABASE,
+    acquire_db_lock, acquire_db_lock_shared, atomic_write, compute_bytes_hash, compute_file_hash,
+    SyncBundle, NO_HUB_DATABASE,
 };
 use crate::services::merge::Merge;
 use crate::TreelineContext;
@@ -775,7 +775,7 @@ impl HubClient {
                     // A missing base means we've never synced — the device is
                     // the source of truth and must not be clobbered by a pull.
                     let local_clean = match hub_cfg.base_hash.as_deref() {
-                        Some(base) => compute_file_hash(&db_path)
+                        Some(base) => local_db_hash(&self.treeline_dir)
                             .map(|h| h == base)
                             .unwrap_or(false),
                         None => false,
@@ -834,7 +834,7 @@ impl HubClient {
                     continue; // Unlinked meanwhile
                 };
                 if let Some(ref base_hash) = hub_cfg.base_hash {
-                    if let Ok(current_hash) = compute_file_hash(&db_path) {
+                    if let Ok(current_hash) = local_db_hash(&self.treeline_dir) {
                         if &current_hash == base_hash {
                             last_mtime = db_path.metadata().and_then(|m| m.modified()).ok();
                             continue;
@@ -886,7 +886,7 @@ impl HubClient {
                 }
 
                 let has_local_changes = match hub_cfg.base_hash.as_deref() {
-                    Some(base) => compute_file_hash(&db_path)
+                    Some(base) => local_db_hash(&self.treeline_dir)
                         .map(|h| h.as_str() != base)
                         .unwrap_or(false),
                     // No base means we've never synced (e.g. just linked). The
@@ -1524,10 +1524,17 @@ fn rearm_after_sync(db_path: &Path, treeline_dir: &Path) -> Option<SystemTime> {
         .ok()
         .flatten()
         .and_then(|c| c.base_hash);
-    match (compute_file_hash(db_path), base_hash) {
+    match (local_db_hash(treeline_dir), base_hash) {
         (Ok(h), Some(base)) if h == base => mtime,
         _ => None,
     }
+}
+
+/// What's in the database file right now. Holds the lock, because Windows doesn't let
+/// anybody open the database while its file is being read.
+fn local_db_hash(treeline_dir: &Path) -> Result<String> {
+    let _lock = acquire_db_lock_shared(treeline_dir)?;
+    compute_file_hash(&treeline_dir.join("treeline.duckdb"))
 }
 
 /// Persist `.treeline.base.duckdb` from the exact DB bytes that were pushed

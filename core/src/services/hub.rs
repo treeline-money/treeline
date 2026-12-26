@@ -338,7 +338,7 @@ pub(crate) fn acquire_db_lock(treeline_dir: &Path) -> Result<fs::File> {
 
 /// Shared variant — blocks while a DuckDB op holds the lock exclusively,
 /// but doesn't exclude other readers.
-fn acquire_db_lock_shared(treeline_dir: &Path) -> Result<fs::File> {
+pub(crate) fn acquire_db_lock_shared(treeline_dir: &Path) -> Result<fs::File> {
     let lock_file = open_db_lock_file(treeline_dir)?;
     fs2::FileExt::lock_shared(&lock_file)
         .context("Failed to acquire treeline.duckdb.lock for bundle create")?;
