@@ -1,34 +1,17 @@
 """
-Interactive harness for driving the desktop app via WebDriver.
+Drive the desktop app while working on how it looks: launch it once, then change
+Svelte or CSS and run a few steps against the running app.
 
-Intended for UI polish work: launch the app once, then iterate on CSS/Svelte
-changes while poking the running instance for screenshots and DOM state.
-
-Usage:
-    # Start once (backgrounds the app, writes PID file)
     uv run python explore.py launch
-
-    # Take a screenshot (saves PNG you can then read with the Read tool)
-    uv run python explore.py screenshot /tmp/ui.png
-
-    # Click an element
-    uv run python explore.py click '[data-testid="sidebar-budget"]'
-
-    # Run arbitrary JS (return values are printed)
-    uv run python explore.py eval 'return document.title'
-
-    # Dump outerHTML of an element (or document.body if no selector)
-    uv run python explore.py html 'aside.sidebar'
-
-    # Wait for an element (optionally containing text) before screenshotting
-    uv run python explore.py wait '.row-balance' --text 'R$'
-
-    # Stop
+    uv run python explore.py do "navigate_to(d, 'accounts'); screenshot(d, 'accounts')"
     uv run python explore.py kill
 
-Sandbox TREELINE_DIR defaults to ~/.treeline-e2e-sandbox. It's seeded on first
-launch and reused after that. Pass `launch --fresh --seed <name>` to wipe it and
-reseed from seeds/<name>.json (default, net-worth, multi-currency).
+`do` runs Python with everything from helpers.py, which the tests use too, so the
+steps can go into a test as they are. `d` is the app. See the ui-dev skill.
+
+The app's data is in ~/.treeline-e2e-sandbox. It's seeded on the first launch and
+reused after that. `launch --fresh --seed <name>` starts over from
+seeds/<name>.json (default, net-worth, multi-currency).
 """
 
 from __future__ import annotations
@@ -43,15 +26,14 @@ import time
 from pathlib import Path
 
 from selenium import webdriver
-from selenium.common.exceptions import TimeoutException
-from selenium.webdriver.common.by import By
-from selenium.webdriver.support.ui import WebDriverWait
 
+import helpers
 from conftest import (
     DESKTOP_DIR,
     NPX,
     WEBDRIVER_URL,
     load_named_seed,
+    run_tl,
     seed_from_config,
     stop_app,
     wait_for_webdriver,
@@ -126,6 +108,9 @@ def cmd_launch(args) -> None:
         **os.environ,
         "TREELINE_DIR": str(SANDBOX_DIR),
         "TREELINE_DISABLE_UPDATE_CHECKS": "1",
+        # As for the tests: without optimizations, DuckDB is very slow.
+        "CARGO_PROFILE_DEV_OPT_LEVEL": "1",
+        "CARGO_PROFILE_DEV_DEBUG": "0",
     }
 
     log = open(LOG_FILE, "w")
@@ -173,85 +158,23 @@ def cmd_status(args) -> None:
     print(f"Logs:      {LOG_FILE}")
 
 
-def with_driver():
+def cmd_do(args) -> None:
     if not webdriver_is_up():
-        print("App isn't running. Launch it first: explore.py launch", file=sys.stderr)
-        sys.exit(1)
-    options = webdriver.ChromeOptions()
-    drv = webdriver.Remote(command_executor=WEBDRIVER_URL, options=options)
-    drv.implicitly_wait(3)
-    return drv
-
-
-def cmd_screenshot(args) -> None:
-    drv = with_driver()
+        sys.exit("App isn't running. Launch it first: explore.py launch")
+    d = webdriver.Remote(command_executor=WEBDRIVER_URL, options=webdriver.ChromeOptions())
+    known = {
+        **vars(helpers),
+        "d": d,
+        "js": d.execute_script,
+        "tl": lambda *args: run_tl(str(SANDBOX_DIR), *args),
+    }
     try:
-        out = Path(args.path).expanduser().resolve()
-        out.parent.mkdir(parents=True, exist_ok=True)
-        drv.save_screenshot(str(out))
-        print(out)
+        exec(args.steps or sys.stdin.read(), known)
+    except Exception as e:
+        helpers.screenshot(d, "do-failed")
+        sys.exit(f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}")
     finally:
-        drv.quit()
-
-
-def cmd_click(args) -> None:
-    drv = with_driver()
-    try:
-        elem = drv.find_element(By.CSS_SELECTOR, args.selector)
-        elem.click()
-        print(f"Clicked {args.selector}")
-    finally:
-        drv.quit()
-
-
-def cmd_wait(args) -> None:
-    drv = with_driver()
-    drv.implicitly_wait(0)
-    js = """
-        const [selector, text, gone] = arguments;
-        const matches = [...document.querySelectorAll(selector)]
-            .filter(e => !text || e.textContent.includes(text));
-        return gone ? matches.length === 0 : matches.length > 0;
-    """
-    try:
-        WebDriverWait(drv, args.timeout, poll_frequency=0.2).until(
-            lambda d: d.execute_script(js, args.selector, args.text, args.gone)
-        )
-        what = f"{args.selector}" + (f" containing {args.text!r}" if args.text else "")
-        print(f"{'Gone' if args.gone else 'Found'}: {what}")
-    except TimeoutException:
-        state = "still present" if args.gone else "not found"
-        print(f"Timed out after {args.timeout}s: {args.selector} {state}", file=sys.stderr)
-        sys.exit(1)
-    finally:
-        drv.quit()
-
-
-def cmd_eval(args) -> None:
-    drv = with_driver()
-    try:
-        result = drv.execute_script(args.js)
-        if result is None:
-            print("(undefined / no return value)")
-        else:
-            try:
-                print(json.dumps(result, indent=2, default=str))
-            except TypeError:
-                print(repr(result))
-    finally:
-        drv.quit()
-
-
-def cmd_html(args) -> None:
-    drv = with_driver()
-    try:
-        if args.selector:
-            elem = drv.find_element(By.CSS_SELECTOR, args.selector)
-            print(elem.get_attribute("outerHTML"))
-        else:
-            print(drv.find_element(By.TAG_NAME, "body").get_attribute("outerHTML"))
-    finally:
-        drv.quit()
+        d.quit()
 
 
 def main() -> None:
@@ -264,37 +187,12 @@ def main() -> None:
     sub.add_parser("kill", help="Stop the running app")
     sub.add_parser("status", help="Show app + sandbox status")
 
-    p_screenshot = sub.add_parser("screenshot", help="Save a PNG screenshot")
-    p_screenshot.add_argument("path", help="Output PNG path")
-
-    p_click = sub.add_parser("click", help="Click an element by CSS selector")
-    p_click.add_argument("selector")
-
-    p_wait = sub.add_parser("wait", help="Wait until an element (optionally containing text) appears")
-    p_wait.add_argument("selector")
-    p_wait.add_argument("--text", help="Only match elements whose text includes this")
-    p_wait.add_argument("--gone", action="store_true", help="Wait for the element to disappear instead")
-    p_wait.add_argument("--timeout", type=float, default=10)
-
-    p_eval = sub.add_parser("eval", help="Run JS in the webview (use `return` to get a value)")
-    p_eval.add_argument("js")
-
-    p_html = sub.add_parser("html", help="Dump outerHTML of an element (or body)")
-    p_html.add_argument("selector", nargs="?", default=None)
+    p_do = sub.add_parser("do", help="Run steps against the app, in Python")
+    p_do.add_argument("steps", nargs="?", help="The steps. Read from stdin if left out")
 
     args = parser.parse_args()
 
-    dispatch = {
-        "launch": cmd_launch,
-        "kill": cmd_kill,
-        "status": cmd_status,
-        "screenshot": cmd_screenshot,
-        "click": cmd_click,
-        "wait": cmd_wait,
-        "eval": cmd_eval,
-        "html": cmd_html,
-    }
-    dispatch[args.cmd](args)
+    {"launch": cmd_launch, "kill": cmd_kill, "status": cmd_status, "do": cmd_do}[args.cmd](args)
 
 
 if __name__ == "__main__":

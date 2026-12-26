@@ -6,32 +6,35 @@ allowed-tools: Bash, Read, Glob, Grep, Edit, Write
 
 # UI Development
 
-The Treeline desktop app is Tauri + Svelte 5. Vite's HMR reloads the frontend on save, so after `launch` you can iterate without relaunching.
-
-## Commands
+The whole app runs, with the core and a database, and shows Svelte and CSS changes right after saving. Launch it once and keep it running: the first launch compiles for a few minutes, later ones take seconds.
 
 All from `desktop/e2e/`:
 
 ```bash
-uv run python explore.py launch                           # Start (once), reusing the sandbox
-uv run python explore.py launch --fresh --seed multi-currency  # Wipe + reseed from seeds/<name>.json
-uv run python explore.py wait '.row-balance' --text 'R$'  # Wait for render before screenshotting
-uv run python explore.py screenshot /tmp/ui.png           # Save PNG, then Read it
-uv run python explore.py click '[data-testid="sidebar-budget"]'
-uv run python explore.py eval 'return document.title'    # Arbitrary JS
-uv run python explore.py html 'aside.sidebar'            # outerHTML
-uv run python explore.py kill                             # Stop
+uv run python explore.py launch                                # Start, with the data from last time
+uv run python explore.py launch --fresh --seed multi-currency  # Start over from seeds/<name>.json
+uv run python explore.py do <<'STEPS'                          # Run steps, in Python
+navigate_to(d, "accounts")
+click(d, ".row", "Chase Checking")
+click(d, ".snapshots-btn", "Recalculate")
+fill(d, "#balance-input", "100")
+screenshot(d, "recalculate")
+STEPS
+uv run python explore.py kill                                  # Stop
 ```
 
-Sandbox at `~/.treeline-e2e-sandbox`, seeded on first launch and reused after. Named seeds in `seeds/*.json`: `default` (2 CSV accounts), `net-worth` (7 USD accounts with balance history), `multi-currency` (net-worth + BRL and EUR accounts). `explore.py status` shows which seed is loaded. Seeding uses `target/debug/tl` (`cargo build -p treeline-cli`). Launch turns demo mode off — demo mode swaps in `demo.duckdb`, so checks would silently run against demo data.
+Put everything up to the next thing you need to look at in one `do`. It prints where the screenshot is; Read it. If a step fails, it stops there and takes a screenshot too.
 
-Cross-check UI numbers against the CLI on the same data: `TREELINE_DIR=~/.treeline-e2e-sandbox target/debug/tl query "..."` works while the app is running.
+**In `do`:** `d` is the app, and everything in `helpers.py` is there: `click`, `click_button`, `fill`, `press`, `wait_for`, `wait_text`, `wait_gone`, `open_settings`, `screenshot` and more. They wait by themselves, so don't sleep. Also:
+- `print(js("return document.title"))` runs JavaScript in the app.
+- `print(tl("query", "SELECT ..."))` runs `tl` on the same data, to compare what's shown with what's stored.
+
+**Seeds:** `default` (2 CSV accounts), `net-worth` (7 USD accounts with balance history), `multi-currency` (net-worth plus BRL and EUR accounts). They need `cargo build -p treeline-cli` first.
 
 ## Rules
 
-- Screenshot before/after any visual change, Read the PNG. Don't claim done without looking.
-- Use `wait` after `click` instead of `sleep`, so screenshots never catch a half-rendered page.
-- Start verification of a change with `launch --fresh --seed <name>` so results don't depend on leftover sandbox state.
-- Keep the app running across prompts in the same session — cold launch is slow.
+- Screenshot before and after any visual change, and look at both. Don't claim done without looking.
+- Start checking a change with `launch --fresh --seed <name>`, so leftover data doesn't matter.
 - Stable selectors: `[data-testid="sidebar-<viewId>"]`, `[data-testid="tab-<viewId>"]`, `.tab-content.active`.
-- To force a conditional state (banners, modals), use `eval` for quick checks or add an env-guarded dev mechanism — never ship it.
+- Clicking an option in a dropdown does nothing. Set its value with `js` and dispatch a `change` event.
+- When the steps show something that should keep working, move them into a `test_*.py`. They work there as they are, with `app.driver` for `d`.

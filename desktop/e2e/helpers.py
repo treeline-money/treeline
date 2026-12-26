@@ -19,8 +19,13 @@ def screenshot(driver: WebDriver, name: str, delay_seconds: float = 0):
     """Save a screenshot with the given name."""
     SCREENSHOT_DIR.mkdir(exist_ok=True)
     filepath = SCREENSHOT_DIR / f"{name}.png"
-    
+
     time.sleep(delay_seconds)
+    # The app pauses animations while its window is in the background, which
+    # leaves messages that fade in invisible.
+    driver.execute_script(
+        "document.getAnimations().forEach((a) => { try { a.finish() } catch { /* endless */ } })"
+    )
     driver.save_screenshot(str(filepath))
     print(f"  Screenshot: {filepath}")
 
