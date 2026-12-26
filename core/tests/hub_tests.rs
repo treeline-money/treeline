@@ -34,6 +34,7 @@ fn create_hub_service(temp_dir: &TempDir) -> HubService {
 
 #[test]
 fn test_token_generated_on_first_call() {
+    let _g = ENV_GUARD.lock().unwrap();
     let temp_dir = TempDir::new().unwrap();
     let token = HubService::load_or_create_token(temp_dir.path()).unwrap();
 
@@ -50,6 +51,7 @@ fn token_mode(path: &std::path::Path) -> u32 {
 #[cfg(unix)]
 #[test]
 fn test_token_file_is_owner_only() {
+    let _g = ENV_GUARD.lock().unwrap();
     let temp_dir = TempDir::new().unwrap();
     HubService::load_or_create_token(temp_dir.path()).unwrap();
     assert_eq!(
@@ -103,6 +105,7 @@ fn test_token_source_generated_then_file_then_env() {
 
 #[test]
 fn test_token_persisted_across_calls() {
+    let _g = ENV_GUARD.lock().unwrap();
     let temp_dir = TempDir::new().unwrap();
     let token1 = HubService::load_or_create_token(temp_dir.path()).unwrap();
     let token2 = HubService::load_or_create_token(temp_dir.path()).unwrap();
@@ -112,6 +115,7 @@ fn test_token_persisted_across_calls() {
 
 #[test]
 fn test_token_validation_correct() {
+    let _g = ENV_GUARD.lock().unwrap();
     let temp_dir = TempDir::new().unwrap();
     let token = HubService::load_or_create_token(temp_dir.path()).unwrap();
 
@@ -120,6 +124,7 @@ fn test_token_validation_correct() {
 
 #[test]
 fn test_token_validation_incorrect() {
+    let _g = ENV_GUARD.lock().unwrap();
     let temp_dir = TempDir::new().unwrap();
     let _token = HubService::load_or_create_token(temp_dir.path()).unwrap();
 
@@ -132,8 +137,8 @@ fn test_token_validation_no_token_file() {
     assert!(!HubService::validate_token(temp_dir.path(), "any-token").unwrap());
 }
 
-// Env-var tests mutate process-global state. Hold this mutex so they
-// can't race each other when cargo runs tests in parallel.
+// Some tests set TL_HUB_TOKEN, which is the same for the whole process. Everything
+// that asks for a token holds this, or it can get another test's.
 static ENV_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
