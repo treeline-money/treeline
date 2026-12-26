@@ -188,7 +188,7 @@ fn sync_with_bank(device: &Treeline, sf_id: &str, day: &str) {
         "--allow-writes",
         &format!(
             "INSERT INTO sys_transactions (transaction_id, account_id, amount, description, transaction_date, posted_date, tags, sf_id, created_at, updated_at)
-             SELECT uuid()::VARCHAR, account_id, -12.5, 'Bakery', '{day}', '{day}', [], '{sf_id}', now()::TIMESTAMP, now()::TIMESTAMP
+             SELECT uuid()::VARCHAR, account_id, -12.5, 'Bakery {sf_id}', '{day}', '{day}', [], '{sf_id}', now()::TIMESTAMP, now()::TIMESTAMP
              FROM sys_accounts LIMIT 1"
         ),
     ]);
@@ -201,7 +201,7 @@ fn a_transaction_both_devices_got_from_the_bank_is_there_once() {
         sync_with_bank(device, "TRN-1", "2026-05-04");
     }
     sync_with_bank(&desktop, "TRN-2", "2026-05-05");
-    tag(&laptop, "Bakery", "food");
+    tag(&laptop, "Bakery TRN-1", "food");
 
     laptop.tl(&["hub", "push"]);
     desktop.tl(&["hub", "push"]);
@@ -212,7 +212,7 @@ fn a_transaction_both_devices_got_from_the_bank_is_there_once() {
             1
         );
         assert_eq!(device.number("SELECT count(*) FROM sys_transactions"), 5);
-        assert_eq!(tags(device, "Bakery"), "food");
+        assert_eq!(tags(device, "Bakery TRN-1"), "food");
     }
 }
 
@@ -361,4 +361,24 @@ fn an_empty_computer_starts_from_the_hubs_data() {
     wait_until("the hub's data arrives", || transactions(&new) == 3);
     laptop.tl(&["hub", "pull"]);
     assert_eq!(transactions(&laptop), 3);
+}
+
+/// The desktop app does this when it opens, before it asks the bank for anything.
+#[test]
+fn watching_starts_with_the_changes_from_both() {
+    let (_hub, laptop, desktop) = hub_with_two_devices();
+    tag(&laptop, "Whole Foods Market", "groceries");
+    laptop.tl(&["hub", "push"]);
+    // Changed too, while nothing was watching
+    tag(&desktop, "Netflix Subscription", "streaming");
+
+    // It looks for changes on the hub only after an hour, except at the start.
+    let watch = desktop.command(&["hub", "watch", "--poll", "3600"]).spawn();
+    let _watch = Running(watch.unwrap());
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while tags(&desktop, "Whole Foods Market") != "groceries" {
+        assert!(Instant::now() < deadline, "nothing came from the hub");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    assert_eq!(tags(&desktop, "Netflix Subscription"), "streaming");
 }

@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result};
-use diffy_duck::{DatabaseConfig, Diff3ChangeOrigin, Diff3RowChange, DiffOptions, Merge3Strategy};
+use diffy_duck::{Diff3ChangeOrigin, Diff3RowChange, Diff3Side};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +25,7 @@ use crate::services::hub::{
     acquire_db_lock, atomic_write, compute_bytes_hash, compute_file_hash, SyncBundle,
     NO_HUB_DATABASE,
 };
+use crate::services::merge::Merge;
 use crate::TreelineContext;
 
 /// Max attempts for the conflict-merge loop. Each attempt re-downloads the
@@ -762,8 +763,8 @@ impl HubClient {
         let mut last_poll = Instant::now();
         let mut last_polled_hub_hash: Option<String> = None;
 
-        // Initial reconcile: fast-forward pull if the hub moved while this
-        // device was away and the local DB is clean, then signal Ready.
+        // Initial reconcile: if the hub moved while this device was away, pull,
+        // or merge if the local DB changed too, then signal Ready.
         // Poll failures fall through to Ready — an unreachable hub must
         // never block startup.
         if let Ok(hub_hash) = self.poll_hub_hash() {
@@ -790,6 +791,9 @@ impl HubClient {
                                 message: e.to_string(),
                             }),
                         }
+                        last_mtime = db_path.metadata().and_then(|m| m.modified()).ok();
+                    } else if hub_moved && hub_cfg.base_hash.is_some() {
+                        self.watch_sync(ctx, observer);
                         last_mtime = db_path.metadata().and_then(|m| m.modified()).ok();
                     }
                 }
@@ -1010,12 +1014,11 @@ impl HubClient {
         hub: &mut HubConfig,
         hub_hash: String,
     ) -> Result<PushOutcome> {
-        self.merge_with_retry(ctx, hub, hub_hash, Merge3Strategy::FailOnConflict)
+        self.merge_with_retry(ctx, hub, hub_hash, None)
     }
 
     /// Resolve an outstanding conflict by choosing which side wins the
-    /// conflicting values. Runs the same CAS'd merge as the watcher, but
-    /// with `AcceptA`/`AcceptB` instead of `FailOnConflict` — so both
+    /// conflicting values. Runs the same CAS'd merge as the watcher, so both
     /// sides' non-conflicting changes are preserved and only the truly
     /// conflicting values take the chosen side. With no history in common,
     /// everything is in conflict: the chosen side replaces the other.
@@ -1045,10 +1048,9 @@ impl HubClient {
             };
         }
 
-        // Diff order is diff3(base, local, hub): A = local, B = hub.
-        let strategy = match resolution {
-            ConflictResolution::KeepLocal => Merge3Strategy::AcceptA,
-            ConflictResolution::KeepHub => Merge3Strategy::AcceptB,
+        let winner = match resolution {
+            ConflictResolution::KeepLocal => Diff3Side::A,
+            ConflictResolution::KeepHub => Diff3Side::B,
         };
 
         // Same pre-flight as push(): ship the smallest, most-consistent file.
@@ -1056,7 +1058,7 @@ impl HubClient {
         ctx.repository.checkpoint()?;
 
         let hub_hash = self.poll_hub_hash()?.unwrap_or_default();
-        self.merge_with_retry(ctx, &mut hub, hub_hash, strategy)
+        self.merge_with_retry(ctx, &mut hub, hub_hash, Some(winner))
     }
 
     /// Compute the row/column-level conflict detail between local and hub
@@ -1087,9 +1089,9 @@ impl HubClient {
             });
         };
         let local_snap = self.snapshot_local_db()?;
-        let report =
-            self.diff_against_hub(ctx, &base_db_path, &local_snap.db_path, &hub_snap.db_path)?;
-        Ok(build_conflict_report(&report, hub_snap.db_hash))
+        let key = ctx.repository.encryption_key();
+        let merge = Merge::new(&base_db_path, &local_snap.db_path, &hub_snap.db_path, key)?;
+        Ok(build_conflict_report(merge.report(), hub_snap.db_hash))
     }
 
     fn merge_with_retry(
@@ -1097,7 +1099,7 @@ impl HubClient {
         ctx: &TreelineContext,
         hub: &mut HubConfig,
         hub_hash: String,
-        strategy: Merge3Strategy,
+        winner: Option<Diff3Side>,
     ) -> Result<PushOutcome> {
         let Some(base_db_path) = self.base_snapshot(hub) else {
             return Ok(PushOutcome::NoBaseSnapshot { hub_hash });
@@ -1109,7 +1111,7 @@ impl HubClient {
                 // go quiet before downloading and merging again.
                 std::thread::sleep(Duration::from_secs(1 << attempt.min(3)));
             }
-            match self.merge_and_push(ctx, hub, &base_db_path, &strategy)? {
+            match self.merge_and_push(ctx, hub, &base_db_path, winner)? {
                 MergeAttempt::Done(outcome) => return Ok(outcome),
                 MergeAttempt::HubMoved | MergeAttempt::LocalMoved => {}
             }
@@ -1129,7 +1131,7 @@ impl HubClient {
         ctx: &TreelineContext,
         hub: &mut HubConfig,
         base_db_path: &Path,
-        strategy: &Merge3Strategy,
+        winner: Option<Diff3Side>,
     ) -> Result<MergeAttempt> {
         // The CAS base for the merged push is the hash of the *downloaded*
         // DB bytes, not the hash from the 409 — the hub may have moved
@@ -1140,15 +1142,11 @@ impl HubClient {
         let local_snap = self.snapshot_local_db()?;
         let local_hash_at_merge = local_snap.hash.clone();
 
-        let diff3_report =
-            self.diff_against_hub(ctx, base_db_path, &local_snap.db_path, &hub_snap.db_path)?;
+        let key = ctx.repository.encryption_key();
+        let merge = Merge::new(base_db_path, &local_snap.db_path, &hub_snap.db_path, key)?;
+        let report = merge.report();
 
-        let total_changes =
-            diff3_report.summary.total_non_conflicting + diff3_report.summary.total_conflicts;
-        let has_new_tables =
-            !diff3_report.a_only_tables.is_empty() || !diff3_report.b_only_tables.is_empty();
-
-        if total_changes == 0 && !has_new_tables {
+        if !merge.has_changes() {
             // Logically identical to the hub even though the file bytes
             // differ (DuckDB layout isn't deterministic). Adopt the hub's
             // state as the new base so the watcher stops seeing a phantom
@@ -1160,34 +1158,15 @@ impl HubClient {
             return Ok(MergeAttempt::Done(PushOutcome::NoChanges));
         }
 
-        if matches!(strategy, Merge3Strategy::FailOnConflict)
-            && diff3_report.summary.total_conflicts > 0
-        {
-            let conflicts = collect_conflicts(&diff3_report);
+        if winner.is_none() && report.summary.total_conflicts > 0 {
+            let conflicts = collect_conflicts(report);
             return Ok(MergeAttempt::Done(PushOutcome::Conflict {
                 hub_hash: hub_snap.db_hash,
                 conflicts,
             }));
         }
 
-        // Merge against a copy of the base. With AcceptA/AcceptB, conflicts
-        // take the chosen side; non-conflicting changes merge from both.
-        let encryption_key = ctx.repository.encryption_key().map(|s| s.to_string());
-        let merge_temp = tempfile::TempDir::new()?;
-        let merge_db_path = merge_temp.path().join("merged.duckdb");
-        std::fs::copy(base_db_path, &merge_db_path)?;
-
-        let mut merge_ancestor = DatabaseConfig::new(merge_db_path.to_string_lossy());
-        let mut local_config = DatabaseConfig::new(local_snap.db_path.to_string_lossy());
-        let mut hub_config = DatabaseConfig::new(hub_snap.db_path.to_string_lossy());
-        if let Some(ref key) = encryption_key {
-            merge_ancestor = merge_ancestor.with_key(key);
-            local_config = local_config.with_key(key);
-            hub_config = hub_config.with_key(key);
-        }
-
-        diffy_duck::merge3(&merge_ancestor, &local_config, &hub_config, strategy)
-            .map_err(|e| anyhow::anyhow!("Failed to merge: {}", e))?;
+        let merged = merge.finish(winner)?;
         let hub_bundle_hash = hub_snap.db_hash;
 
         // Apply the merged DB to the live file under the DB lock, atomically
@@ -1195,13 +1174,12 @@ impl HubClient {
         // If a local write landed while we were merging, don't clobber it;
         // retry the merge against the new local state instead.
         let local_db_path = self.treeline_dir.join("treeline.duckdb");
-        let merged_bytes = std::fs::read(&merge_db_path)?;
         {
             let _lock = acquire_db_lock(&self.treeline_dir)?;
             if compute_file_hash(&local_db_path)? != local_hash_at_merge {
                 return Ok(MergeAttempt::LocalMoved);
             }
-            atomic_write(&local_db_path, &merged_bytes)?;
+            atomic_write(&local_db_path, &merged)?;
         }
 
         let merged_bundle = SyncBundle::create(&self.treeline_dir)?;
@@ -1303,34 +1281,6 @@ impl HubClient {
             hash,
             _temp: temp,
         })
-    }
-
-    /// Three-way diff: base (ancestor) vs local (A) vs hub (B).
-    fn diff_against_hub(
-        &self,
-        ctx: &TreelineContext,
-        base_db_path: &Path,
-        local_db_path: &Path,
-        hub_db_path: &Path,
-    ) -> Result<diffy_duck::Diff3Report> {
-        let encryption_key = ctx.repository.encryption_key().map(|s| s.to_string());
-
-        let mut ancestor_config = DatabaseConfig::new(base_db_path.to_string_lossy());
-        let mut local_config = DatabaseConfig::new(local_db_path.to_string_lossy());
-        let mut hub_config = DatabaseConfig::new(hub_db_path.to_string_lossy());
-        if let Some(ref key) = encryption_key {
-            ancestor_config = ancestor_config.with_key(key);
-            local_config = local_config.with_key(key);
-            hub_config = hub_config.with_key(key);
-        }
-
-        diffy_duck::diff3(
-            &ancestor_config,
-            &local_config,
-            &hub_config,
-            &DiffOptions::default(),
-        )
-        .map_err(|e| anyhow::anyhow!("Failed to diff databases: {}", e))
     }
 }
 
@@ -1461,8 +1411,8 @@ fn build_conflict_report(report: &diffy_duck::Diff3Report, hub_hash: String) -> 
                 } => {
                     conflicts.push(RowConflict::DeleteVsModify {
                         deleted_by: removed_by.map(|s| match s {
-                            diffy_duck::Diff3Side::A => SyncSide::Local,
-                            diffy_duck::Diff3Side::B => SyncSide::Hub,
+                            Diff3Side::A => SyncSide::Local,
+                            Diff3Side::B => SyncSide::Hub,
                         }),
                         deleted_row: to_value(row),
                         modified_row: modified_row
@@ -1621,6 +1571,7 @@ impl WatchLock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use diffy_duck::{DatabaseConfig, DiffOptions, Merge3Strategy};
 
     #[test]
     fn watch_lock_blocks_second_acquire() {

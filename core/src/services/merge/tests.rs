@@ -1,0 +1,820 @@
+//! Two devices that start with the same data and change it separately.
+
+use std::sync::Arc;
+
+use chrono::{NaiveDate, Utc};
+use rust_decimal::Decimal;
+
+use super::*;
+use crate::domain::{Account, BalanceSnapshot, Transaction};
+use crate::services::{
+    AccountFields, AccountService, SplitPart, TagChange, TransactionFields, TransactionService,
+};
+
+struct Device {
+    dir: tempfile::TempDir,
+    repo: Arc<DuckDbRepository>,
+    key: Option<&'static str>,
+}
+
+impl Device {
+    fn new(key: Option<&'static str>) -> Self {
+        let device = Self::of(None, key);
+        device.repo.ensure_schema().unwrap();
+        device
+    }
+
+    fn of(database: Option<&[u8]>, key: Option<&'static str>) -> Self {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("treeline.duckdb");
+        if let Some(database) = database {
+            std::fs::write(&path, database).unwrap();
+        }
+        let repo = Arc::new(DuckDbRepository::new(&path, key).unwrap());
+        Self { dir, repo, key }
+    }
+
+    fn path(&self) -> PathBuf {
+        self.dir.path().join("treeline.duckdb")
+    }
+
+    fn copy(&self) -> Self {
+        Self::of(Some(&std::fs::read(self.path()).unwrap()), self.key)
+    }
+
+    fn sql(&self, sql: &str) {
+        self.repo.execute_sql(sql).unwrap();
+    }
+
+    fn rows(&self, sql: &str) -> Vec<String> {
+        let result = self.repo.execute_query(sql).unwrap();
+        let text = |v: &serde_json::Value| match v.as_str() {
+            Some(text) => text.to_string(),
+            None => v.to_string(),
+        };
+        let rows = result.rows.iter();
+        rows.map(|row| row.iter().map(text).collect::<Vec<_>>().join(" "))
+            .collect()
+    }
+
+    /// The account this bank account is, added if it isn't there yet
+    fn bank_account(&self, bank_id: &str) -> String {
+        let known = self.rows(&format!(
+            "SELECT account_id FROM sys_accounts WHERE sf_id = '{bank_id}'"
+        ));
+        let mut account = Account::new(format!("Bank {bank_id}"));
+        if let Some(id) = known.first() {
+            account.id = id.clone();
+        }
+        account.sf_id = Some(bank_id.to_string());
+        account.sf_name = Some(account.name.clone());
+        account.sf_balance_date = Some(Utc::now().timestamp_micros());
+        self.repo.upsert_account(&account).unwrap();
+        account.id
+    }
+
+    /// What a bank sync does: update the account, add what's new, save the balance.
+    fn sync(&self, bank_account: &str, transactions: &[(&str, i64, &str)]) {
+        let account = self.bank_account(bank_account);
+        let known = self.rows("SELECT sf_id FROM sys_transactions WHERE sf_id IS NOT NULL");
+        let new: Vec<Transaction> = transactions
+            .iter()
+            .filter(|(id, ..)| !known.contains(&id.to_string()))
+            .map(|(id, amount, description)| {
+                let mut tx = Transaction::new(&account, (*amount).into(), day());
+                tx.sf_id = Some(id.to_string());
+                tx.sf_amount = Some(amount.to_string());
+                tx.sf_description = Some(description.to_string());
+                tx.description = Some(description.to_string());
+                if description.contains("Bakery") {
+                    tx.tags = vec!["food".to_string()];
+                    tx.tags_auto_applied = true;
+                }
+                tx
+            })
+            .collect();
+        self.repo.bulk_insert_transactions(&new).unwrap();
+        let time = Utc::now().naive_utc();
+        let balance = BalanceSnapshot::new(&account, 100.into(), time, "sync");
+        self.repo.add_balance_snapshot(&balance).unwrap();
+        self.sql(&format!(
+            "INSERT INTO sys_integrations (integration_name, integration_settings, last_synced_at)
+             VALUES ('simplefin', '{{}}', '{time}')
+             ON CONFLICT DO UPDATE SET last_synced_at = excluded.last_synced_at"
+        ));
+        self.sql(&format!(
+            "INSERT OR REPLACE INTO sys_holding_snapshots
+                 (account_id, as_of, position_count, source, positions, created_at)
+             VALUES ('{account}', '2026-05-04', 0, 'lunchflow', [], '{time}')"
+        ));
+    }
+
+    fn id(&self, description: &str) -> String {
+        let ids = self.rows(&format!(
+            "SELECT transaction_id FROM sys_transactions
+             WHERE description = '{description}' ORDER BY deleted_at NULLS FIRST LIMIT 1"
+        ));
+        ids.into_iter().next().unwrap()
+    }
+
+    fn transactions(&self) -> TransactionService {
+        TransactionService::new(self.repo.clone())
+    }
+
+    fn tag(&self, description: &str, tags: &[&str]) {
+        let change = TagChange {
+            transaction_id: self.id(description),
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+        };
+        self.transactions().set_tags(&[change]).unwrap();
+    }
+
+    fn split(&self, description: &str, parts: &[(&str, i64)]) {
+        let parts: Vec<SplitPart> = parts
+            .iter()
+            .map(|(description, amount)| SplitPart {
+                description: Some(description.to_string()),
+                amount: (*amount).into(),
+            })
+            .collect();
+        let id = self.id(description);
+        self.transactions().split(&id, &parts).unwrap();
+    }
+
+    /// What people see
+    fn seen(&self) -> Vec<String> {
+        self.rows(
+            "SELECT description, amount::INTEGER, list_sort(coalesce(tags, []))::VARCHAR
+             FROM transactions ORDER BY ALL",
+        )
+    }
+}
+
+fn day() -> NaiveDate {
+    NaiveDate::from_ymd_opt(2026, 5, 4).unwrap()
+}
+
+/// A comparison, and the copies it works with
+struct Comparison {
+    merge: Merge,
+    key: Option<&'static str>,
+    _copies: [Device; 2],
+}
+
+impl Comparison {
+    fn conflicts(&self) -> usize {
+        self.merge.report().summary.total_conflicts
+    }
+
+    fn finish(self, winner: Option<Side>) -> Result<Device> {
+        let merged = self.merge.finish(winner)?;
+        Ok(Device::of(Some(&merged), self.key))
+    }
+}
+
+fn compare(base: &Device, local: &Device, hub: &Device) -> Comparison {
+    let copies = [local.copy(), hub.copy()];
+    let [local, hub] = &copies;
+    let merge = Merge::new(&base.path(), &local.path(), &hub.path(), base.key).unwrap();
+    Comparison {
+        merge,
+        key: base.key,
+        _copies: copies,
+    }
+}
+
+/// Merge without asking anything.
+fn merged(base: &Device, local: &Device, hub: &Device) -> Device {
+    let merge = compare(base, local, hub);
+    assert_eq!(merge.conflicts(), 0, "{:#?}", questions(&merge));
+    merge.finish(None).unwrap()
+}
+
+/// Merge with a question that has to come up, and this answer.
+fn decided(base: &Device, local: &Device, hub: &Device, winner: Side) -> Device {
+    let merge = compare(base, local, hub);
+    assert!(merge.conflicts() > 0, "nothing was asked");
+    merge.finish(Some(winner)).unwrap()
+}
+
+fn questions(comparison: &Comparison) -> Vec<String> {
+    let mut questions = Vec::new();
+    for table in &comparison.merge.report().tables {
+        for change in &table.changes {
+            let what = match change {
+                Diff3RowChange::Modified { column_changes, .. } => {
+                    let columns = column_changes.iter();
+                    let columns = columns.filter(|c| c.origin == Origin::Conflict);
+                    columns.map(|c| c.column.clone()).collect::<Vec<_>>()
+                }
+                Diff3RowChange::Added { origin, .. } if *origin == Origin::Conflict => {
+                    vec!["added".to_string()]
+                }
+                Diff3RowChange::Removed { origin, .. } if *origin == Origin::Conflict => {
+                    vec!["removed".to_string()]
+                }
+                _ => continue,
+            };
+            if !what.is_empty() {
+                questions.push(format!("{}: {}", table.table.name, what.join(", ")));
+            }
+        }
+    }
+    questions
+}
+
+/// Both devices have a bank account with two transactions.
+fn start() -> (Device, Device, Device) {
+    start_with(None)
+}
+
+fn start_with(key: Option<&'static str>) -> (Device, Device, Device) {
+    let base = Device::new(key);
+    base.sync("ACT", &[("1", -20, "Bakery"), ("2", -50, "Shop")]);
+    let (local, hub) = (base.copy(), base.copy());
+    (base, local, hub)
+}
+
+const NEW: [(&str, i64, &str); 2] = [("3", -7, "Bakery 2"), ("4", -9, "Kiosk")];
+
+#[test]
+fn both_syncing_with_the_bank_is_no_question_and_no_duplicate() {
+    let (base, local, hub) = start();
+    local.sync("ACT", &NEW);
+    hub.sync("ACT", &NEW[..1]);
+    let result = merged(&base, &local, &hub);
+    assert_eq!(
+        result.seen(),
+        [
+            "Bakery -20 [food]",
+            "Bakery 2 -7 [food]",
+            "Kiosk -9 []",
+            "Shop -50 []"
+        ]
+    );
+    // Everybody else already knows the hub's id.
+    assert_eq!(result.id("Bakery 2"), hub.id("Bakery 2"));
+    assert_eq!(result.id("Kiosk"), local.id("Kiosk"));
+    // Both balances are from the bank, so both stay.
+    let balances = "SELECT count(*) FROM sys_balance_snapshots";
+    assert_eq!(result.rows(balances), ["3"]);
+}
+
+#[test]
+fn what_both_did_with_a_new_transaction_comes_together() {
+    let (base, local, hub) = start();
+    for device in [&local, &hub] {
+        device.sync("ACT", &NEW);
+    }
+    local.sql("UPDATE sys_transactions SET notes = 'cash' WHERE description = 'Kiosk'");
+    hub.tag("Kiosk", &["it's fun", "a, b"]);
+    local.tag("Bakery 2", &["food", "breakfast"]);
+    let result = merged(&base, &local, &hub);
+    assert_eq!(result.seen().len(), 4);
+    let kiosk = "SELECT notes, tags[1], tags[2] FROM transactions WHERE description = 'Kiosk'";
+    assert_eq!(result.rows(kiosk), ["cash it's fun a, b"]);
+    assert!(result
+        .seen()
+        .contains(&"Bakery 2 -7 [breakfast, food]".to_string()));
+}
+
+#[test]
+fn a_new_transaction_tagged_differently_is_a_question() {
+    let (base, local, hub) = start();
+    for (device, tag) in [(&local, "mine"), (&hub, "theirs")] {
+        device.sync("ACT", &NEW);
+        device.tag("Kiosk", &[tag]);
+    }
+    assert_eq!(
+        questions(&compare(&base, &local, &hub)),
+        ["sys_transactions: tags"]
+    );
+    for (winner, expected) in [(Side::A, "Kiosk -9 [mine]"), (Side::B, "Kiosk -9 [theirs]")] {
+        let result = decided(&base, &local, &hub, winner);
+        assert_eq!(result.seen().len(), 4);
+        assert!(result.seen().contains(&expected.to_string()));
+    }
+}
+
+#[test]
+fn an_account_both_found_at_the_bank_is_there_once() {
+    let (base, local, hub) = start();
+    for device in [&local, &hub] {
+        device.sync("NEW", &NEW);
+    }
+    local.sql("UPDATE sys_accounts SET nickname = 'Holidays' WHERE sf_id = 'NEW'");
+    // Plugins save account ids too.
+    let old_id = local.bank_account("NEW");
+    local.sql("CREATE SCHEMA plugin_x");
+    local.sql("CREATE TABLE plugin_x.goals (goal_id VARCHAR PRIMARY KEY, account_id VARCHAR)");
+    local.sql(&format!(
+        "INSERT INTO plugin_x.goals VALUES ('g', '{old_id}')"
+    ));
+
+    let result = merged(&base, &local, &hub);
+    let accounts = "SELECT sf_id, nickname FROM sys_accounts ORDER BY sf_id";
+    assert_eq!(result.rows(accounts), ["ACT null", "NEW Holidays"]);
+    assert_eq!(result.seen().len(), 4);
+    let goal = "SELECT nickname FROM plugin_x.goals JOIN sys_accounts USING (account_id)";
+    assert_eq!(result.rows(goal), ["Holidays"]);
+}
+
+#[test]
+fn different_changes_to_one_transaction_are_no_question() {
+    let (base, local, hub) = start();
+    local.tag("Shop", &["home"]);
+    hub.sql("UPDATE sys_transactions SET notes = 'sofa', updated_at = now()::TIMESTAMP WHERE description = 'Shop'");
+    let result = merged(&base, &local, &hub);
+    let shop = "SELECT notes, tags::VARCHAR FROM transactions WHERE description = 'Shop'";
+    assert_eq!(result.rows(shop), ["sofa [home]"]);
+}
+
+#[test]
+fn deleting_on_both_is_no_question() {
+    let (base, local, hub) = start();
+    for device in [&local, &hub] {
+        let id = device.id("Shop");
+        device.transactions().delete(&[id]).unwrap();
+    }
+    assert_eq!(merged(&base, &local, &hub).seen(), ["Bakery -20 [food]"]);
+}
+
+#[test]
+fn splitting_on_both_keeps_one_of_the_splits() {
+    let (base, local, hub) = start();
+    local.split("Shop", &[("a1", -10), ("a2", -40)]);
+    hub.split("Shop", &[("b1", -25), ("b2", -25)]);
+    let mine = decided(&base, &local, &hub, Side::A);
+    assert_eq!(mine.seen(), ["Bakery -20 [food]", "a1 -10 []", "a2 -40 []"]);
+    let theirs = decided(&base, &local, &hub, Side::B);
+    assert_eq!(
+        theirs.seen(),
+        ["Bakery -20 [food]", "b1 -25 []", "b2 -25 []"]
+    );
+}
+
+#[test]
+fn deleting_or_splitting_what_the_other_changed_is_a_question() {
+    for split in [true, false] {
+        let (base, local, hub) = start();
+        if split {
+            local.split("Shop", &[("a1", -10), ("a2", -40)]);
+        } else {
+            let id = local.id("Shop");
+            local.transactions().delete(&[id]).unwrap();
+        }
+        hub.tag("Shop", &["home"]);
+        let mine = decided(&base, &local, &hub, Side::A);
+        assert_eq!(mine.seen(), local.seen());
+        let theirs = decided(&base, &local, &hub, Side::B);
+        assert_eq!(theirs.seen(), ["Bakery -20 [food]", "Shop -50 [home]"]);
+    }
+}
+
+#[test]
+fn a_removed_account_takes_what_the_bank_added_with_it() {
+    let (base, local, hub) = start();
+    let account = local.bank_account("ACT");
+    local.repo.delete_account(&account).unwrap();
+    hub.sync("ACT", &NEW);
+    let result = merged(&base, &local, &hub);
+    assert!(result.seen().is_empty());
+    assert!(result.rows("SELECT 1 FROM sys_accounts").is_empty());
+}
+
+#[test]
+fn removing_an_account_the_other_still_uses_is_a_question() {
+    let (base, local, hub) = start();
+    let account = local.bank_account("ACT");
+    local.repo.delete_account(&account).unwrap();
+    let fields = TransactionFields {
+        description: Some("By hand".to_string()),
+        notes: None,
+        amount: Decimal::from(-3),
+        transaction_date: day(),
+        tags: vec![],
+    };
+    hub.transactions().add(&account, fields).unwrap();
+    assert_eq!(
+        questions(&compare(&base, &local, &hub)),
+        ["sys_accounts: removed"]
+    );
+    let removed = decided(&base, &local, &hub, Side::A);
+    assert!(removed.rows("SELECT 1 FROM sys_accounts").is_empty());
+    // The account is back with everything that was in it.
+    let kept = decided(&base, &local, &hub, Side::B);
+    assert_eq!(kept.seen(), hub.seen());
+    let balances = "SELECT count(*) FROM sys_balance_snapshots";
+    assert_eq!(kept.rows(balances), hub.rows(balances));
+}
+
+#[test]
+fn a_tag_in_an_account_the_other_removed_is_a_question() {
+    let (base, local, hub) = start();
+    let account = local.bank_account("ACT");
+    local.repo.delete_account(&account).unwrap();
+    hub.sync("ACT", &NEW);
+    hub.tag("Kiosk", &["snack"]);
+    assert!(decided(&base, &local, &hub, Side::A).seen().is_empty());
+    let kept = decided(&base, &local, &hub, Side::B);
+    assert_eq!(kept.seen(), hub.seen());
+}
+
+#[test]
+fn an_account_renamed_on_both_is_a_question_but_its_balance_isnt() {
+    let (base, local, hub) = start();
+    let account = base.bank_account("ACT");
+    let service = |device: &Device| AccountService::new(device.repo.clone());
+    for (device, name) in [(&local, "Mine"), (&hub, "Theirs")] {
+        device.sync("ACT", &NEW);
+        service(device)
+            .edit(&account, AccountFields::new(name, None))
+            .unwrap();
+    }
+    assert_eq!(
+        questions(&compare(&base, &local, &hub)),
+        ["sys_accounts: name"]
+    );
+}
+
+#[test]
+fn a_duplicate_from_before_stays_as_it_is() {
+    let (base, local, hub) = start();
+    let twice = "INSERT INTO sys_transactions
+                 SELECT * REPLACE ('copy' AS transaction_id) FROM sys_transactions WHERE sf_id = '2'";
+    for device in [&base, &local, &hub] {
+        device.sql(twice);
+    }
+    local.sync("ACT", &NEW);
+    hub.sync("ACT", &NEW);
+    let result = merged(&base, &local, &hub);
+    let count = "SELECT count(*) FROM sys_transactions";
+    assert_eq!(result.rows(count), ["5"]);
+}
+
+#[test]
+fn encrypted_databases_are_merged_too() {
+    let key = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    let (base, local, hub) = start_with(Some(key));
+    local.sync("ACT", &NEW);
+    hub.sync("ACT", &NEW);
+    hub.tag("Kiosk", &["snack"]);
+    let result = merged(&base, &local, &hub);
+    assert!(crate::adapters::duckdb::is_encrypted_file(&result.path()));
+    assert_eq!(result.seen().len(), 4);
+    assert!(result.seen().contains(&"Kiosk -9 [snack]".to_string()));
+    // Not without the key
+    let (local, hub) = (local.copy(), hub.copy());
+    assert!(Merge::new(&base.path(), &local.path(), &hub.path(), None).is_err());
+}
+
+/// Numbers that look random but are the same every time
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 = (self.0)
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.0 >> 33) % n
+    }
+
+    fn pick<'a, T>(&mut self, from: &'a [T]) -> Option<&'a T> {
+        (!from.is_empty()).then(|| &from[self.below(from.len() as u64) as usize])
+    }
+}
+
+const BANK: [&str; 3] = ["ACT", "NEW", "LATE"];
+
+/// Everything the bank knows: 12 transactions in 3 accounts
+fn bank_knows(account: &str, until: u64) -> Vec<(String, i64, String)> {
+    let first = BANK.iter().position(|a| *a == account).unwrap() as u64;
+    (0..until.min(12))
+        .filter(|i| i % 3 == first)
+        .map(|i| {
+            let what = if i % 2 == 0 { "Bakery" } else { "Shop" };
+            (i.to_string(), -10 - i as i64, format!("{what} {i}"))
+        })
+        .collect()
+}
+
+fn sync_all(device: &Device, accounts: &[&str], until: u64) {
+    for account in accounts {
+        let known = bank_knows(account, until);
+        let known: Vec<_> = known.iter().map(|t| (&*t.0, t.1, &*t.2)).collect();
+        device.sync(account, &known);
+    }
+}
+
+/// Something somebody does. Returns what they did it to: a transaction with
+/// everything it was split into, or an account.
+fn do_something(device: &Device, who: &str, random: &mut Random) -> Option<String> {
+    // By the bank's id if there is one, because that's the same on every device
+    let name = "coalesce(p.sf_id, p.transaction_id, t.sf_id, t.transaction_id)";
+    let visible = device.rows(&format!(
+        "SELECT t.transaction_id || ' ' || {name} || ' ' || t.account_id
+         FROM sys_transactions t LEFT JOIN sys_transactions p ON p.transaction_id = t.parent_transaction_id
+         WHERE t.deleted_at IS NULL ORDER BY {name}, t.amount, t.description"
+    ));
+    let what = random.below(12);
+    if what == 0 {
+        let fields = TransactionFields {
+            description: Some(format!("By {who} {}", random.below(1000))),
+            notes: None,
+            amount: Decimal::from(-3),
+            transaction_date: day(),
+            tags: vec![],
+        };
+        let accounts = device.rows("SELECT account_id FROM sys_accounts ORDER BY sf_id");
+        let account = random.pick(&accounts)?;
+        device.transactions().add(account, fields).unwrap();
+        return Some(format!("account {}", bank_id_of(device, account)));
+    }
+    if what <= 2 {
+        let accounts = device.rows("SELECT account_id FROM sys_accounts ORDER BY sf_id");
+        let account = random.pick(&accounts)?;
+        let bank_id = bank_id_of(device, account);
+        if what == 1 && random.below(3) == 0 {
+            device.repo.delete_account(account).unwrap();
+        } else {
+            let nickname = format!("{who} {}", random.below(3));
+            device.sql(&format!(
+                "UPDATE sys_accounts SET nickname = '{nickname}', updated_at = now()::TIMESTAMP
+                 WHERE account_id = '{account}'"
+            ));
+        }
+        return Some(format!("account {bank_id}"));
+    }
+    let row = random.pick(&visible)?.clone();
+    let mut row = row.split(' ');
+    let (id, name) = (row.next()?.to_string(), row.next()?.to_string());
+    let service = device.transactions();
+    match what {
+        3..=5 => {
+            let tag = ["kid's stuff", "a, b", "home"][random.below(3) as usize];
+            let tags = vec![format!("{tag} {who}")];
+            let transaction_id = id;
+            service
+                .set_tags(&[TagChange {
+                    transaction_id,
+                    tags,
+                }])
+                .unwrap();
+        }
+        6 | 7 => device.sql(&format!(
+            "UPDATE sys_transactions SET notes = 'by {who}', updated_at = now()::TIMESTAMP
+             WHERE transaction_id = '{id}'"
+        )),
+        8 => service.delete(&[id]).unwrap(),
+        9 | 10 => {
+            let whole = device.repo.get_transaction_by_id(&id).unwrap().unwrap();
+            let first = Decimal::from(-1 - random.below(2) as i64);
+            let part = |n: u32, amount| SplitPart {
+                description: Some(format!("{name}/{who}{n}")),
+                amount,
+            };
+            // A part can't be split again.
+            let _ = service.split(&id, &[part(1, first), part(2, whole.amount - first)]);
+        }
+        _ => {
+            let parent = device
+                .repo
+                .get_transaction_by_id(&id)
+                .unwrap()
+                .unwrap()
+                .parent_transaction_id;
+            if let Some(parent) = parent {
+                service.unsplit(&parent).unwrap();
+            }
+        }
+    }
+    Some(format!("transaction {name}"))
+}
+
+fn bank_id_of(device: &Device, account: &str) -> String {
+    let sql = format!("SELECT sf_id FROM sys_accounts WHERE account_id = '{account}'");
+    device.rows(&sql).remove(0)
+}
+
+/// What each transaction looks like to people, with its parts if it's split. By the
+/// bank's id, or by its own if it's not from the bank.
+fn looks(device: &Device) -> HashMap<String, Vec<String>> {
+    let rows = device.rows(
+        "SELECT coalesce(p.sf_id, p.transaction_id, t.sf_id, t.transaction_id),
+                string_agg(concat_ws('|', a.sf_id, t.description, t.amount::INTEGER,
+                                     list_sort(coalesce(t.tags, []))::VARCHAR, t.notes),
+                           '; ' ORDER BY t.description, t.amount)
+         FROM sys_transactions t
+         JOIN sys_accounts a USING (account_id)
+         LEFT JOIN sys_transactions p ON p.transaction_id = t.parent_transaction_id
+         WHERE t.deleted_at IS NULL GROUP BY 1",
+    );
+    rows.into_iter()
+        .map(|row| {
+            let (id, looks) = row.split_once(' ').unwrap();
+            let looks = looks.split("; ").map(str::to_string).collect();
+            (id.to_string(), looks)
+        })
+        .collect()
+}
+
+fn accounts(device: &Device) -> HashMap<String, Option<String>> {
+    let rows = device.rows("SELECT sf_id, coalesce(nickname, '') FROM sys_accounts");
+    rows.into_iter()
+        .map(|row| {
+            let (id, nickname) = row.split_once(' ').unwrap();
+            (id.to_string(), Some(nickname.to_string()))
+        })
+        .collect()
+}
+
+/// One situation: both sides sync with the bank and do things, then it's merged.
+/// Returns whether somebody had to decide.
+fn check(seed: u64) -> bool {
+    let random = &mut Random(seed);
+    let base = Device::new(None);
+    let mut until = random.below(7);
+    let mut known = vec!["ACT"];
+    sync_all(&base, &known, until);
+    for _ in 0..random.below(3) {
+        do_something(&base, "before", random);
+    }
+    if random.below(2) == 0 {
+        known.push("NEW");
+    }
+    if random.below(3) == 0 {
+        known.push("LATE");
+    }
+    until += random.below(6);
+
+    let devices = [("mine", base.copy()), ("hub", base.copy())];
+    let mut touched: Vec<HashSet<String>> = Vec::new();
+    for (who, device) in &devices {
+        let mut did = HashSet::new();
+        for _ in 0..random.below(3) {
+            did.extend(do_something(device, who, random));
+        }
+        if random.below(4) > 0 {
+            // Not everybody is as far.
+            let until = until - random.below(2).min(until);
+            let gone = |id: &&str| {
+                accounts(&base).contains_key(*id) && !accounts(device).contains_key(*id)
+            };
+            let syncs: Vec<&str> = known.iter().filter(|a| !gone(a)).copied().collect();
+            sync_all(device, &syncs, until);
+        }
+        for _ in 0..random.below(4) {
+            did.extend(do_something(device, who, random));
+        }
+        touched.push(did);
+    }
+    let [(_, mine), (_, hub)] = devices;
+
+    let merge = compare(&base, &mine, &hub);
+    let asked = questions(&merge);
+    let account_of = |id: &str| {
+        let row = |d: &Device| {
+            d.rows(&format!(
+                "SELECT a.sf_id FROM sys_transactions t JOIN sys_accounts a USING (account_id)
+                 WHERE t.sf_id = '{id}' OR t.transaction_id = '{id}'"
+            ))
+        };
+        [&base, &mine, &hub].iter().flat_map(|d| row(d)).next()
+    };
+    let same_thing = touched[0].iter().any(|a| {
+        touched[1].iter().any(|b| {
+            let account = |what: &str| match what.split_once(' ').unwrap() {
+                ("account", id) => (true, Some(id.to_string())),
+                (_, id) => (false, account_of(id)),
+            };
+            a == b || ((account(a).0 || account(b).0) && account(a).1 == account(b).1)
+        })
+    });
+    if !asked.is_empty() {
+        assert!(
+            same_thing,
+            "seed {seed} asked for no reason: {asked:?} {touched:?}"
+        );
+    }
+
+    let winner = match (asked.is_empty(), random.below(2)) {
+        (true, _) => None,
+        (_, 0) => Some(Side::A),
+        _ => Some(Side::B),
+    };
+    let context = format!("seed {seed}, {winner:?} for {asked:?}, {touched:?}");
+    if std::env::var("MERGE_SHOW").is_ok() {
+        println!("{context}\n{:#?}", merge.merge.report().tables);
+    }
+    let result = merge.finish(winner);
+    let result = result.unwrap_or_else(|e| panic!("{e:#}, {context}"));
+
+    // Nothing is there twice
+    for table in ["sys_transactions", "sys_accounts"] {
+        let twice = format!(
+            "SELECT sf_id FROM {table} WHERE sf_id IS NOT NULL GROUP BY 1 HAVING count(*) > 1"
+        );
+        assert!(
+            result.rows(&twice).is_empty(),
+            "duplicates in {table}, {context}"
+        );
+    }
+
+    // An account nobody disagrees about is as whoever changed it last had it
+    let (was, a, b, now) = (
+        accounts(&base),
+        accounts(&mine),
+        accounts(&hub),
+        accounts(&result),
+    );
+    for id in BANK {
+        let get = |of: &HashMap<String, Option<String>>| of.get(id).cloned();
+        let (was, a, b, now) = (get(&was), get(&a), get(&b), get(&now));
+        let start = was
+            .clone()
+            .or(a.clone().and(b.clone()).map(|_| Some(String::new())));
+        match winner {
+            None if a == start => assert_eq!(now, b, "account {id}, {context}"),
+            None if b == start => assert_eq!(now, a, "account {id}, {context}"),
+            _ => assert!(now == a || now == b, "account {id}: {now:?}, {context}"),
+        }
+    }
+
+    // A transaction looks like it does on one of the sides, and with the changes from
+    // both if they're different things. In any case it's worth the same.
+    let (was, a, b, now) = (looks(&base), looks(&mine), looks(&hub), looks(&result));
+    let worth = |looks: Option<&Vec<String>>| {
+        let amount = |part: &String| part.split('|').nth(2).unwrap().parse::<i64>().unwrap();
+        looks.map(|parts| parts.iter().map(amount).sum::<i64>())
+    };
+    let ids: HashSet<&String> = [&was, &a, &b, &now].iter().flat_map(|l| l.keys()).collect();
+    for id in ids {
+        let (was, a, b, now) = (was.get(id), a.get(id), b.get(id), now.get(id));
+        let told = |device: &Device| {
+            let sql = format!(
+                "SELECT 1 FROM sys_transactions WHERE sf_id = '{id}' OR transaction_id = '{id}'"
+            );
+            !device.rows(&sql).is_empty()
+        };
+        let context = format!("transaction {id}: {was:?} {a:?} {b:?} -> {now:?}, {context}");
+        // Unless each side deleted another part of a split. Then both are gone.
+        let part = |of: &String| of.split('|').nth(1).unwrap().to_string();
+        let parts = |of: Option<&Vec<String>>| -> HashSet<String> {
+            of.into_iter().flatten().map(part).collect()
+        };
+        let (start, left) = (parts(was), &parts(a) & &parts(b));
+        let deleted_some = parts(a).is_subset(&start) && parts(b).is_subset(&start);
+        assert!(
+            worth(now) == worth(a)
+                || worth(now) == worth(b)
+                || (deleted_some && parts(now) == left),
+            "worth something else, {context}"
+        );
+        // Each tag and note on its own, for one that's still in one piece
+        if let (Some([was]), Some([a]), Some([b]), Some([now])) = (
+            was.map(Vec::as_slice),
+            a.map(Vec::as_slice),
+            b.map(Vec::as_slice),
+            now.map(Vec::as_slice),
+        ) {
+            let part = [was, a, b, now].iter().any(|looks| looks.contains('/'));
+            for field in (0..5).filter(|_| !part) {
+                let get = |of: &String| of.split('|').nth(field).map(str::to_string);
+                let (was, a, b, now) = (get(was), get(a), get(b), get(now));
+                let expected = match winner {
+                    _ if a == was => b,
+                    _ if b == was || winner != Some(Side::B) => a,
+                    _ => b,
+                };
+                assert_eq!(now, expected, "field {field}, {context}");
+            }
+        }
+        let account = account_of(id).unwrap();
+        let untouched = |did: &HashSet<String>| {
+            !did.contains(&format!("transaction {id}"))
+                && !did.contains(&format!("account {account}"))
+        };
+        match (untouched(&touched[0]), untouched(&touched[1])) {
+            // Not lost, wherever it came from
+            (true, true) => assert_eq!(now, if told(&hub) { b } else { a }, "{context}"),
+            (true, false) if told(&hub) => assert_eq!(now, b, "{context}"),
+            (false, true) if told(&mine) => assert_eq!(now, a, "{context}"),
+            _ => {}
+        }
+    }
+
+    // It's settled now
+    let again = compare(&result, &result, &result);
+    assert!(!again.merge.has_changes(), "{context}");
+    !asked.is_empty()
+}
+
+/// After changing how things are merged, try many more: MERGE_SEEDS=2000. One that
+/// fails says its number. MERGE_SEED=<number> MERGE_SEEDS=1 MERGE_SHOW=1 shows it.
+#[test]
+fn whatever_two_devices_do_nothing_is_lost_or_there_twice() {
+    let from = std::env::var("MERGE_SEED").map_or(0, |s| s.parse().unwrap());
+    let count = std::env::var("MERGE_SEEDS").map_or(20, |s| s.parse().unwrap());
+    let asked = (from..from + count).filter(|seed| check(*seed)).count();
+    println!("{asked} of {count} needed a decision");
+}

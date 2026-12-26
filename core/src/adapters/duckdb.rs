@@ -62,7 +62,7 @@ pub const MEMORY_LIMIT_ENV: &str = "TL_DUCKDB_MEMORY_LIMIT";
 /// IMPORTANT: extension autoloading stays disabled to avoid macOS code
 /// signing issues (cached extensions in ~/.duckdb/extensions may have
 /// different Team IDs).
-fn base_config() -> Result<duckdb::Config> {
+pub(crate) fn base_config() -> Result<duckdb::Config> {
     let mut config = duckdb::Config::default().enable_autoload_extension(false)?;
     if let Ok(limit) = std::env::var(MEMORY_LIMIT_ENV) {
         let limit = limit.trim();

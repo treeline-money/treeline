@@ -16,6 +16,7 @@ pub mod hub;
 pub mod hub_client;
 pub mod import;
 pub mod keychain;
+mod merge;
 pub mod migration;
 pub mod oauth;
 pub mod plugin;

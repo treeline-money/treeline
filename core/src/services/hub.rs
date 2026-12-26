@@ -42,7 +42,6 @@ const SYNC_DIRS: &[&str] = &["plugins"];
 const SHARED_SETTING_PATHS: &[&str] = &[
     "app.currency",
     "app.experimentalFeatures",
-    "app.lastSyncDate",
     "plugins",
     "disabledPlugins",
     "importProfiles",
