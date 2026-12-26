@@ -10,6 +10,7 @@
   import { Modal, formatUserCurrency, getUserCurrencySymbol } from "../../shared";
   import { backfillPreview, backfillExecute, type BalanceSnapshotPreview } from "../../sdk";
   import { today } from "../../shared/dates";
+  import { formatSource } from "./types";
   import { showToast } from "../../sdk";
 
   interface Props {
@@ -175,17 +176,6 @@
   function handleBack() {
     step = "input";
     error = null;
-  }
-
-  function formatSource(source: string | null): string {
-    if (!source) return "";
-    const labels: Record<string, string> = {
-      sync: "sync",
-      manual: "manual",
-      backfill: "calculated",
-      import: "imported",
-    };
-    return labels[source] || source;
   }
 </script>
 

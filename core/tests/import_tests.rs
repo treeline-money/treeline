@@ -409,8 +409,34 @@ fn a_file_is_right_about_the_days_it_covers() {
             anchor_date: "2026-04-05".parse().ok(),
             ..Default::default()
         };
+        // The preview says what's going to happen, and doesn't do it.
+        let preview = bank.try_import(csv, options(), true).unwrap();
+        let shown: Vec<String> = preview
+            .balance_changes
+            .iter()
+            .map(|c| {
+                let new = c.balance.as_deref().unwrap_or("removed");
+                format!("{} {} {new}", c.date, c.existing)
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "2026-04-05 80.00 574.50",
+                "2026-04-04 75.00 removed",
+                "2026-04-02 40.00 580.00"
+            ]
+        );
+        assert_eq!(sources(&bank), before);
+        assert!(bank.transactions().is_empty());
+
         let result = bank.try_import(csv, options(), false).unwrap();
         assert_eq!(result.balances_replaced, 3);
+        assert_eq!(result.balance_changes, preview.balance_changes);
+        assert_eq!(
+            result.balance_snapshots_created,
+            preview.balance_snapshots_created
+        );
         let after = [
             "2026-01-15 5000.00 manual".to_string(),
             "2026-04-01 600.00 sync".to_string(),

@@ -228,6 +228,19 @@ pub fn run(
             result.discovered, result.unreadable
         );
         print_first_unreadable(&result);
+        if !result.balance_changes.is_empty() {
+            println!();
+            println!("  Balances that don't agree with the file:");
+            for change in &result.balance_changes {
+                println!(
+                    "    {}  {} ({}) → {}",
+                    change.date,
+                    change.existing,
+                    change.existing_source.as_deref().unwrap_or("no source"),
+                    change.balance.as_deref().unwrap_or("removed")
+                );
+            }
+        }
         println!();
         println!("{}", "  Dry run — no changes applied.".yellow());
     } else {

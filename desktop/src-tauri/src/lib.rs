@@ -1223,6 +1223,13 @@ async fn import_csv_preview(
             "number_format": number_format_val,
             "unreadable": result.unreadable,
             "first_unreadable": result.first_unreadable,
+            "new_balances": result.balance_snapshots_created,
+            "balance_changes": result.balance_changes.iter().map(|c| serde_json::json!({
+                "date": c.date,
+                "existing": c.existing.parse::<f64>().unwrap_or(0.0),
+                "existing_source": c.existing_source,
+                "balance": c.balance.as_ref().and_then(|b| b.parse::<f64>().ok()),
+            })).collect::<Vec<_>>(),
             "preview": preview_transactions
         });
 

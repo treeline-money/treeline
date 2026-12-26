@@ -102,3 +102,16 @@ export async function loadAccountsWithClassification(): Promise<AccountBasicInfo
     classification: (row[4] as BalanceClassification) || "asset",
   }));
 }
+
+/** Where a balance came from */
+export function formatSource(source: string | null): string {
+  if (!source) return "";
+  const labels: Record<string, string> = {
+    sync: "sync",
+    manual: "manual",
+    backfill: "calculated",
+    import: "imported",
+    csv_import: "imported",
+  };
+  return labels[source] || source;
+}

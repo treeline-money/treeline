@@ -504,6 +504,14 @@ export interface ImportPreviewResult {
   /** Rows that can't be read, and won't be imported */
   unreadable: number;
   first_unreadable?: UnreadableRow;
+  new_balances: number;
+  /** Balances that don't agree with the file. Without a new one, they're only removed. */
+  balance_changes: Array<{
+    date: string;
+    existing: number;
+    existing_source: string | null;
+    balance: number | null;
+  }>;
   preview: Array<{
     date: string;
     description: string | null;

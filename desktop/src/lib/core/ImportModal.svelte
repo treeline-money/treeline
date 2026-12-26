@@ -29,7 +29,7 @@
   import { getUserCurrencySymbol } from "../shared";
   import { dayToDate } from "../shared/dates";
   import { applyRulesToBatch } from "../plugins/transactions/rules";
-  import { loadAccountsWithClassification, type AccountBasicInfo } from "../plugins/accounts/types";
+  import { formatSource, loadAccountsWithClassification, type AccountBasicInfo } from "../plugins/accounts/types";
 
   interface Props {
     open: boolean;
@@ -1074,6 +1074,44 @@
                   <span class="preview-count">Showing 100 of {preview.preview.length}</span>
                 {/if}
               </div>
+              {#if preview.balance_changes.length > 0}
+                <div class="balance-changes">
+                  <p class="balance-changes-title">
+                    {preview.balance_changes.length === 1
+                      ? "1 balance you already have doesn't agree with the file"
+                      : `${preview.balance_changes.length} balances you already have don't agree with the file`}
+                  </p>
+                  <div class="balance-changes-table">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Date</th>
+                          <th class="amount">{columnMapping.balanceColumn ? "In the file" : "Calculated"}</th>
+                          <th class="amount">Existing</th>
+                          <th></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {#each preview.balance_changes as change}
+                          <tr>
+                            <td class="date">{change.date}</td>
+                            <td class="amount">{change.balance === null ? "—" : formatUserCurrency(change.balance)}</td>
+                            <td class="amount existing">
+                              {formatUserCurrency(change.existing)}
+                              {#if change.existing_source}
+                                <span class="source">({formatSource(change.existing_source)})</span>
+                              {/if}
+                            </td>
+                            <td class="status">
+                              <span class="badge">{change.balance === null ? "Remove" : "Replace"}</span>
+                            </td>
+                          </tr>
+                        {/each}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              {/if}
             {:else if !isLoadingPreview}
               <div class="preview-empty">
                 {preview?.unreadable ? "Nothing to preview" : "Select columns to see preview"}
@@ -1893,6 +1931,85 @@
   .preview-legend .preview-count {
     margin-left: auto;
     color: var(--text-muted);
+  }
+
+  .balance-changes {
+    margin-top: var(--spacing-md);
+  }
+
+  .balance-changes-title {
+    margin: 0 0 var(--spacing-sm) 0;
+    font-size: 13px;
+    color: var(--text-primary);
+  }
+
+  .balance-changes-table {
+    max-height: 200px;
+    overflow-y: auto;
+    border: 1px solid var(--border-primary);
+    border-radius: 4px;
+  }
+
+  .balance-changes-table table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+
+  .balance-changes-table th {
+    position: sticky;
+    top: 0;
+    background: var(--bg-tertiary);
+    text-align: left;
+    padding: var(--spacing-sm) var(--spacing-md);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    text-transform: uppercase;
+  }
+
+  .balance-changes-table td {
+    padding: var(--spacing-xs) var(--spacing-md);
+    border-top: 1px solid var(--border-primary);
+    background: color-mix(in srgb, var(--accent-warning) 8%, transparent);
+  }
+
+  .balance-changes-table .date {
+    font-family: var(--font-mono);
+    color: var(--text-secondary);
+  }
+
+  .balance-changes-table .amount {
+    text-align: right;
+  }
+
+  .balance-changes-table td.amount {
+    font-family: var(--font-mono);
+    font-weight: 500;
+  }
+
+  .balance-changes-table td.existing {
+    color: var(--text-muted);
+    font-weight: 400;
+  }
+
+  .balance-changes-table .source {
+    font-family: var(--font-sans);
+    font-size: 11px;
+  }
+
+  .balance-changes-table .status {
+    text-align: right;
+  }
+
+  .balance-changes-table .badge {
+    padding: 2px 6px;
+    border-radius: 3px;
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    background: color-mix(in srgb, var(--accent-warning) 15%, transparent);
+    color: color-mix(in srgb, var(--accent-warning) 60%, var(--text-primary));
   }
 
   .preview-empty {
