@@ -12,6 +12,7 @@
   } from "../../sdk";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import "./settings-shared.css";
+  import { errorText } from "../../shared/errors";
 
   interface Props {
     isOpen: boolean;
@@ -66,7 +67,7 @@
       );
       schedulePoll(result.interval);
     } catch (e) {
-      errorMessage = String(e);
+      errorMessage = errorText(e);
       phase = "error";
     }
   }
@@ -100,7 +101,7 @@
         }
       } catch (e) {
         stopPolling();
-        errorMessage = String(e);
+        errorMessage = errorText(e);
         phase = "error";
       }
     }, intervalSeconds * 1000);
@@ -117,7 +118,7 @@
       conflict = status === "conflict";
       if (!conflict) toast.success(`Linked as "${name}"`);
     } catch (e) {
-      toast.warning(`Linked as "${name}", but the first sync failed`, String(e));
+      toast.warning(`Linked as "${name}", but the first sync failed`, errorText(e));
     }
     await hubWatch.start();
     onLinked();

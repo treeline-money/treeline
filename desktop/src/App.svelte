@@ -7,6 +7,7 @@
   import { initializePlugins } from "./lib/plugins";
   import { themeManager, isSyncNeeded, runSync, toast, getAppSetting, registry, activityStore, tryAutoUnlock, getEncryptionStatus, hubWatch } from "./lib/sdk";
   import { loadCurrency } from "./lib/shared";
+  import { errorText } from "./lib/shared/errors";
 
   let isLoading = $state(true);
   let loadingStatus = $state("Initializing...");
@@ -34,7 +35,7 @@
       await continueInitialization();
     } catch (error) {
       console.error("Initialization error:", error);
-      loadingStatus = `Error: ${error}`;
+      loadingStatus = `Error: ${errorText(error)}`;
     }
   });
 
@@ -84,7 +85,7 @@
       }
     } catch (error) {
       console.error("Initialization error:", error);
-      loadingStatus = `Error: ${error}`;
+      loadingStatus = `Error: ${errorText(error)}`;
     }
   }
 

@@ -11,6 +11,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { relaunch, exit } from "@tauri-apps/plugin-process";
 import { getAppSetting, setAppSetting } from "./settings";
+import { errorText } from "../shared/errors";
 
 /** Update info returned from Rust check_for_app_update command */
 interface AppUpdateInfo {
@@ -116,7 +117,7 @@ export async function checkForUpdate(force = false): Promise<Update | null> {
 
     // Provide a user-friendly error message
     // Check failures often happen when release assets aren't ready yet (~30 min after release)
-    const rawError = error instanceof Error ? error.message : String(error);
+    const rawError = errorText(error);
     const isReleaseNotReady =
       rawError.includes("404") ||
       rawError.includes("fetch") ||
@@ -169,7 +170,7 @@ export async function downloadAndInstall(): Promise<void> {
 
     // Provide a user-friendly error message
     // Download failures often happen when release assets aren't ready yet (~30 min after release)
-    const rawError = error instanceof Error ? error.message : String(error);
+    const rawError = errorText(error);
     const isDownloadError =
       rawError.includes("404") ||
       rawError.includes("network") ||

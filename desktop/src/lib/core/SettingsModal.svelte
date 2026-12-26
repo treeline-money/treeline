@@ -53,6 +53,7 @@
   } from "./settings/sections";
   import SimplefinSetupModal from "./settings/SimplefinSetupModal.svelte";
   import LunchflowSetupModal from "./settings/LunchflowSetupModal.svelte";
+  import { errorText } from "../shared/errors";
 
   type Section = "general" | "appearance" | "integrations" | "hub" | "plugins" | "storage" | "advanced" | "about";
 
@@ -449,7 +450,7 @@
         toast.success("Sync complete", `${totalAccounts} accounts, ${totalTransactions} new transactions`);
       }
     } catch (e) {
-      toast.error("Sync failed", e instanceof Error ? e.message : String(e));
+      toast.error("Sync failed", errorText(e));
     } finally {
       // Always refresh data after sync attempt so the UI updates even if sync failed
       await loadSettings();
@@ -558,7 +559,7 @@
       onClose();
       registry.emit("demo:exitPending");
     } catch (e) {
-      toast.error("Failed to exit demo mode", e instanceof Error ? e.message : String(e));
+      toast.error("Failed to exit demo mode", errorText(e));
     } finally {
       isExitingDemo = false;
     }
@@ -579,7 +580,7 @@
       }
       connectionCheckSuccess = connectionWarnings.length === 0;
     } catch (e) {
-      connectionWarnings = [e instanceof Error ? e.message : String(e)];
+      connectionWarnings = [errorText(e)];
       connectionCheckSuccess = false;
     } finally {
       isCheckingConnection = false;
@@ -605,7 +606,7 @@
       // Reload accounts to pick up any newly discovered ones
       await loadLunchflowAccounts();
     } catch (e) {
-      lunchflowConnectionWarnings = [e instanceof Error ? e.message : String(e)];
+      lunchflowConnectionWarnings = [errorText(e)];
       lunchflowConnectionCheckSuccess = false;
     } finally {
       isCheckingLunchflowConnection = false;
@@ -619,7 +620,7 @@
       simplefinAccounts = [...simplefinAccounts];
     } catch (e) {
       console.error("Failed to update sync mode:", e);
-      toast.error("Failed to update setting", e instanceof Error ? e.message : String(e));
+      toast.error("Failed to update setting", errorText(e));
     }
   }
 
@@ -638,7 +639,7 @@
         `${integrationName} will ${newPaused ? "not" : "now"} sync`
       );
     } catch (e) {
-      toast.error("Failed to update", e instanceof Error ? e.message : String(e));
+      toast.error("Failed to update", errorText(e));
     }
   }
 
@@ -648,7 +649,7 @@
       toast.success("Disconnected", `${integrationName} integration removed`);
       await loadIntegrations();
     } catch (e) {
-      toast.error("Failed to disconnect", e instanceof Error ? e.message : String(e));
+      toast.error("Failed to disconnect", errorText(e));
     }
   }
 
@@ -663,7 +664,7 @@
       pluginsNeedReload = true;
     } catch (e) {
       console.error("Failed to toggle plugin:", e);
-      toast.error("Failed to update plugin", e instanceof Error ? e.message : String(e));
+      toast.error("Failed to update plugin", errorText(e));
     }
   }
 
@@ -738,7 +739,7 @@
         isFetchingAccounts = false;
       }
     } catch (e) {
-      setupError = e instanceof Error ? e.message : String(e);
+      setupError = errorText(e);
       setupSuccess = false;
     } finally {
       isSettingUp = false;
@@ -818,7 +819,7 @@
         isFetchingLunchflowAccounts = false;
       }
     } catch (e) {
-      lunchflowSetupError = e instanceof Error ? e.message : String(e);
+      lunchflowSetupError = errorText(e);
       lunchflowSetupSuccess = false;
     } finally {
       isSettingUpLunchflow = false;
@@ -851,7 +852,7 @@
       lunchflowAccounts = [...lunchflowAccounts];
     } catch (e) {
       console.error("Failed to update sync mode:", e);
-      toast.error("Failed to update setting", e instanceof Error ? e.message : String(e));
+      toast.error("Failed to update setting", errorText(e));
     }
   }
 

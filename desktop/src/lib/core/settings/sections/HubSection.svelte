@@ -13,6 +13,7 @@
   import HubLinkModal from "../HubLinkModal.svelte";
   import HubConflictModal from "../../HubConflictModal.svelte";
   import "../settings-shared.css";
+  import { errorText } from "../../../shared/errors";
 
   let status = $state<HubLinkStatus | null>(null);
   let loading = $state(true);
@@ -62,7 +63,7 @@
       await refreshStatus();
       toast.success("Unlinked");
     } catch (e) {
-      toast.error(`Unlink failed: ${e}`);
+      toast.error(`Unlink failed: ${errorText(e)}`);
     } finally {
       unlinking = false;
     }

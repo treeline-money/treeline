@@ -10,6 +10,7 @@
   import { sql } from "@codemirror/lang-sql";
   import { oneDark } from "@codemirror/theme-one-dark";
   import { themeManager } from "../../sdk";
+  import { errorText } from "../../shared/errors";
 
   // Plugin context for permission validation - query plugin has read/write access to all tables
   const PLUGIN_ID = "query";
@@ -357,7 +358,7 @@
       await addToHistory(currentQuery, true);
     } catch (e) {
       executionTime = performance.now() - startTime;
-      error = e instanceof Error ? e.message : "Failed to execute query";
+      error = errorText(e);
       await addToHistory(currentQuery, false);
       console.error("Query error:", e);
     } finally {
@@ -721,7 +722,7 @@
       toast.success("Backup created", result.name);
     } catch (e) {
       console.error("Failed to create backup:", e);
-      toast.error("Backup failed", e instanceof Error ? e.message : "Unknown error");
+      toast.error("Backup failed", errorText(e));
     } finally {
       isCreatingBackup = false;
     }
