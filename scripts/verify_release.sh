@@ -69,9 +69,10 @@ echo "== 4. CLI upgrade path"
 LATEST="$(gh release view --repo "$REPO" --json tagName -q .tagName)"
 if [ "$LATEST" != "$VERSION" ]; then
   # Held back until it's promoted, so there's nothing to upgrade to yet.
-  OFFERED="$(curl -fsSL "https://github.com/$REPO/releases/latest/download/cli.json" \
-    | python3 -I -c "import json,sys;print(json.load(sys.stdin)['version'])")"
-  [ "$OFFERED" = "$LATEST" ] && pass "held back: everyone still gets $LATEST" || fail "tl update offers $OFFERED"
+  # Only where the address leads: downloads of cli.json, hub.json and latest.json
+  # are how we count who uses Treeline.
+  OFFERED="$(curl -fsS -o /dev/null -w '%{redirect_url}' "https://github.com/$REPO/releases/latest/download/cli.json")"
+  [ "$OFFERED" = "$DL/$LATEST/cli.json" ] && pass "held back: everyone still gets $LATEST" || fail "tl update offers $OFFERED"
   echo "  Run this again after promoting, to check the upgrade."
   echo
   if [ "$FAILED" = 0 ]; then echo "RELEASE $VERSION READY TO PROMOTE"; else echo "RELEASE $VERSION FAILED VERIFICATION"; exit 1; fi
