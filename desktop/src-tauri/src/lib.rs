@@ -614,7 +614,7 @@ fn list_backups() -> Result<String, String> {
     };
 
     let backup_service = BackupService::new(treeline_dir, db_filename.to_string());
-    let backups = backup_service.list().map_err(|e| e.to_string())?;
+    let backups = backup_service.list().map_err(|e| format!("{:#}", e))?;
 
     serde_json::to_string(&backups).map_err(|e| e.to_string())
 }
@@ -634,7 +634,7 @@ async fn create_backup(max_backups: Option<usize>) -> Result<String, String> {
         let backup_service = BackupService::new(treeline_dir, db_filename.to_string());
         let result = backup_service
             .create(max_backups)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| format!("{:#}", e))?;
 
         serde_json::to_string(&result).map_err(|e| e.to_string())
     })
@@ -664,7 +664,7 @@ async fn restore_backup(
         let backup_service = BackupService::new(treeline_dir, db_filename.to_string());
         backup_service
             .restore(&backup_name)
-            .map_err(|e| e.to_string())
+            .map_err(|e| format!("{:#}", e))
     })
     .await
     .map_err(|e| format!("Task failed: {}", e))?
@@ -701,7 +701,7 @@ async fn clear_backups() -> Result<String, String> {
         };
 
         let backup_service = BackupService::new(treeline_dir, db_filename.to_string());
-        let result = backup_service.clear().map_err(|e| e.to_string())?;
+        let result = backup_service.clear().map_err(|e| format!("{:#}", e))?;
 
         serde_json::to_string(&result).map_err(|e| e.to_string())
     })

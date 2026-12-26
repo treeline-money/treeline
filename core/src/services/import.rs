@@ -105,7 +105,7 @@ impl ImportService {
         let account = self
             .repository
             .get_account_by_id(account_id)?
-            .with_context(|| format!("Account not found: {}", account_id))?;
+            .context("Account not found")?;
 
         let account_uuid = Uuid::parse_str(account_id).context("Invalid account ID")?;
 

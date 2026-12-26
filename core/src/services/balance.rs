@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
@@ -104,7 +104,7 @@ impl BalanceService {
     fn account(&self, account_id: &str) -> Result<Account> {
         self.repository
             .get_account_by_id(account_id)?
-            .ok_or_else(|| anyhow::anyhow!("Account not found: {}", account_id))
+            .context("Account not found")
     }
 
     /// The days that have transactions or a balance, the newest first, with what

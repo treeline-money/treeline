@@ -195,6 +195,7 @@
     color: var(--text-secondary);
     margin-top: 2px;
     line-height: 1.4;
+    overflow-wrap: anywhere;
   }
 
   .toast-actions {
