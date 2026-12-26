@@ -1908,21 +1908,6 @@ fn lock_database(
 }
 
 #[tauri::command]
-fn read_plugin_config(plugin_id: String, filename: String) -> Result<String, String> {
-    let treeline_dir = get_treeline_dir()?;
-    let config_path = treeline_dir
-        .join("plugins")
-        .join(&plugin_id)
-        .join(&filename);
-
-    if !config_path.exists() {
-        return Ok("null".to_string());
-    }
-
-    fs::read_to_string(&config_path).map_err(|e| format!("Failed to read config: {}", e))
-}
-
-#[tauri::command]
 fn write_plugin_config(plugin_id: String, filename: String, content: String) -> Result<(), String> {
     let treeline_dir = get_treeline_dir()?;
     let plugin_dir = treeline_dir.join("plugins").join(&plugin_id);
@@ -3451,7 +3436,6 @@ pub fn run() {
             get_treeline_dir_display,
             execute_query,
             execute_query_with_params,
-            read_plugin_config,
             write_plugin_config,
             read_settings,
             write_settings,

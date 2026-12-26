@@ -1,6 +1,6 @@
 //! Tag command - apply tags to transactions
 
-use std::io::{self, Read};
+use std::io::{self, IsTerminal, Read};
 use std::process::exit;
 
 use anyhow::Result;
@@ -18,7 +18,7 @@ pub fn run(tags: &str, ids: Vec<String>, replace: bool, json: bool) -> Result<()
         .collect();
 
     // Get IDs from argument or stdin
-    let id_list: Vec<String> = if ids.is_empty() && atty::isnt(atty::Stream::Stdin) {
+    let id_list: Vec<String> = if ids.is_empty() && !std::io::stdin().is_terminal() {
         // Read from stdin
         let mut buffer = String::new();
         io::stdin().read_to_string(&mut buffer)?;

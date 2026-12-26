@@ -37,7 +37,6 @@
   } from "../sdk";
   import { getUserCurrencySymbol } from "../shared";
   import { dayToDate, today } from "../shared/dates";
-  import { applyRulesToBatch } from "../plugins/transactions/rules";
   import { formatSource, loadAccountsWithClassification, saveBalance, type AccountBasicInfo } from "../plugins/accounts/types";
 
   interface Props {

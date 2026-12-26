@@ -50,11 +50,6 @@ impl Error {
         Self::Database(msg.into())
     }
 
-    /// Create a not found error
-    pub fn not_found(msg: impl Into<String>) -> Self {
-        Self::NotFound(msg.into())
-    }
-
     /// Create a validation error
     pub fn validation(msg: impl Into<String>) -> Self {
         Self::Validation(msg.into())
@@ -84,16 +79,6 @@ impl<T> OperationResult<T> {
         }
     }
 
-    /// Create a successful result with context
-    pub fn ok_with_context(data: T, context: HashMap<String, serde_json::Value>) -> Self {
-        Self {
-            success: true,
-            data: Some(data),
-            error: None,
-            context: Some(context),
-        }
-    }
-
     /// Create a failed result
     pub fn fail(error: impl Into<String>) -> Self {
         Self {
@@ -101,19 +86,6 @@ impl<T> OperationResult<T> {
             data: None,
             error: Some(error.into()),
             context: None,
-        }
-    }
-
-    /// Create a failed result with context
-    pub fn fail_with_context(
-        error: impl Into<String>,
-        context: HashMap<String, serde_json::Value>,
-    ) -> Self {
-        Self {
-            success: false,
-            data: None,
-            error: Some(error.into()),
-            context: Some(context),
         }
     }
 }

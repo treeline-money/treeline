@@ -15,8 +15,6 @@ serde_json.workspace = true
 duckdb.workspace = true
 
 # Async
-tokio.workspace = true
-async-trait.workspace = true
 
 # Types
 uuid.workspace = true
@@ -72,5 +70,4 @@ diffy-duck.workspace = true
 libc = "0.2"
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
 proptest = { version = "=1.5.0", default-features = false, features = ["std"] }

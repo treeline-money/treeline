@@ -23,62 +23,6 @@ impl BalanceService {
         Self { repository }
     }
 
-    /// Add a manual balance snapshot
-    pub fn add_balance(
-        &self,
-        account_id: &str,
-        balance: Decimal,
-        date: Option<NaiveDate>,
-    ) -> Result<BalanceResult> {
-        // Verify account exists
-        let account = self
-            .repository
-            .get_account_by_id(account_id)?
-            .ok_or_else(|| anyhow::anyhow!("Account not found: {}", account_id))?;
-        let balance = account.stored_balance(balance);
-
-        let account_uuid = account.id;
-
-        // Use midnight for the snapshot time (matches Python behavior)
-        let snapshot_time = date
-            .map(|d| d.and_hms_opt(0, 0, 0).unwrap())
-            .unwrap_or_else(|| Utc::now().naive_utc());
-
-        // Check for duplicate balance snapshot (same account + date + balance)
-        // Python allows multiple snapshots per day if the balance is different
-        let snapshot_date = snapshot_time.date();
-        let existing_snapshots = self.repository.get_balance_snapshots(Some(account_id))?;
-        let has_same_balance = existing_snapshots.iter().any(|s| {
-            s.snapshot_time.date() == snapshot_date
-                && (s.balance - balance).abs() < Decimal::new(1, 2) // Within 0.01
-        });
-        if has_same_balance {
-            anyhow::bail!(
-                "Balance snapshot already exists for {} with same balance",
-                snapshot_date
-            );
-        }
-
-        let snapshot = BalanceSnapshot {
-            id: Uuid::new_v4(),
-            account_id: account_uuid,
-            balance,
-            snapshot_time,
-            source: Some("manual".to_string()),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-        };
-
-        self.repository.add_balance_snapshot(&snapshot)?;
-
-        Ok(BalanceResult {
-            snapshot_id: snapshot.id.to_string(),
-            account_id: account_id.to_string(),
-            balance: balance.to_string(),
-            snapshot_time: snapshot_time.to_string(),
-        })
-    }
-
     /// Preview what balance snapshots would be created/replaced
     ///
     /// Returns a list of BalanceSnapshotPreview showing calculated end-of-day balances
@@ -352,14 +296,6 @@ impl BalanceService {
 
 pub(crate) fn end_of_day(date: NaiveDate) -> NaiveDateTime {
     date.and_time(NaiveTime::from_hms_micro_opt(23, 59, 59, 999999).unwrap())
-}
-
-#[derive(Debug, Serialize)]
-pub struct BalanceResult {
-    pub snapshot_id: String,
-    pub account_id: String,
-    pub balance: String,
-    pub snapshot_time: String,
 }
 
 /// Summary of a transaction for preview display

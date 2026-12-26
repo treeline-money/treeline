@@ -29,18 +29,13 @@
     "vite": "^7.2.4"
   },
   "dependencies": {
-    "@codemirror/commands": "^6.10.0",
     "@codemirror/lang-sql": "^6.10.0",
-    "@codemirror/language": "^6.11.3",
     "@codemirror/state": "^6.5.2",
     "@codemirror/theme-one-dark": "^6.1.3",
     "@codemirror/view": "^6.38.8",
-    "@lezer/highlight": "^1.2.3",
     "@tauri-apps/api": "^2.10.0",
-    "@tauri-apps/plugin-dialog": "^2.6.0",
     "@tauri-apps/plugin-opener": "^2.5.2",
     "@tauri-apps/plugin-process": "^2",
-    "@tauri-apps/plugin-updater": "^2",
     "@treeline-money/plugin-sdk": "file:../sdk",
     "codemirror": "^6.0.2",
     "marked": "^17.0.1"

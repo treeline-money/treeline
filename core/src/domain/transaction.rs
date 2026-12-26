@@ -131,13 +131,6 @@ impl Transaction {
         }
     }
 
-    /// Ensure csv_fingerprint is set
-    pub fn ensure_fingerprint(&mut self) {
-        if self.csv_fingerprint.is_none() {
-            self.csv_fingerprint = Some(self.calculate_fingerprint());
-        }
-    }
-
     /// Get the fingerprint if present
     pub fn fingerprint(&self) -> Option<&str> {
         self.csv_fingerprint.as_deref()

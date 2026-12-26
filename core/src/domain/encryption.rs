@@ -1,7 +1,5 @@
 //! Encryption domain models
 
-use std::collections::HashMap;
-
 use serde::{Deserialize, Serialize};
 
 /// Default Argon2id parameters
@@ -62,16 +60,6 @@ impl EncryptionMetadata {
             version: 1,
             argon2_params,
         }
-    }
-
-    /// Convert to HashMap for legacy compatibility
-    pub fn argon2_params_map(&self) -> HashMap<String, u32> {
-        let mut map = HashMap::new();
-        map.insert("time_cost".to_string(), self.argon2_params.time_cost);
-        map.insert("memory_cost".to_string(), self.argon2_params.memory_cost);
-        map.insert("parallelism".to_string(), self.argon2_params.parallelism);
-        map.insert("hash_len".to_string(), self.argon2_params.hash_len);
-        map
     }
 }
 

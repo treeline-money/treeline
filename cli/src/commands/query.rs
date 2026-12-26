@@ -1,6 +1,6 @@
 //! Query command - execute SQL queries against the database
 
-use std::io::{self, Read};
+use std::io::{self, IsTerminal, Read};
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -15,7 +15,7 @@ pub fn run(sql: Option<&str>, file: Option<&Path>, format: &str, allow_writes: b
     } else if let Some(file_path) = file {
         std::fs::read_to_string(file_path)
             .with_context(|| format!("Failed to read SQL file: {:?}", file_path))?
-    } else if atty::isnt(atty::Stream::Stdin) {
+    } else if !std::io::stdin().is_terminal() {
         // Read from stdin if not a TTY
         let mut buffer = String::new();
         io::stdin()

@@ -106,13 +106,6 @@ export function dismissAllToasts(): void {
 }
 
 /**
- * Get current toasts
- */
-export function getToasts(): Toast[] {
-  return toasts;
-}
-
-/**
  * Subscribe to toast changes
  */
 export function subscribeToToasts(callback: ToastSubscriber): () => void {

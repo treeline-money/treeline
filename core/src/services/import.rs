@@ -93,12 +93,6 @@ impl ImportService {
         }
     }
 
-    /// List saved import profiles
-    pub fn list_profiles(&self) -> Result<std::collections::HashMap<String, ImportProfile>> {
-        let config = Config::load(&self.treeline_dir)?;
-        Ok(config.import_profiles)
-    }
-
     /// Import transactions from CSV
     pub fn import(
         &self,

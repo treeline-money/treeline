@@ -19,6 +19,7 @@ pub mod sync;
 pub mod tag;
 pub mod update;
 
+use std::io::IsTerminal;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -198,7 +199,7 @@ pub fn get_context_non_interactive() -> Result<TreelineContext> {
 /// and stores in keychain for next time. If not a TTY (MCP/piped), returns a
 /// clear error message.
 fn prompt_or_error_for_key(encryption_service: &EncryptionService) -> Result<Option<String>> {
-    if atty::is(atty::Stream::Stdin) {
+    if std::io::stdin().is_terminal() {
         // Interactive: prompt for password
         let password = dialoguer::Password::new()
             .with_prompt("Enter encryption password")

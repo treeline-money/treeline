@@ -1344,183 +1344,6 @@ impl DuckDbRepository {
         })
     }
 
-    /// Update transaction tags and mark them as auto-applied (by rules)
-    pub fn update_transaction_tags_auto(&self, tx_id: &str, tags: &[String]) -> Result<()> {
-        self.with_connection_write(|conn| {
-            let tags_literal = format_tags_array(tags);
-            let sql = format!(
-                "UPDATE sys_transactions SET tags = {}, tags_auto_applied = TRUE, updated_at = CURRENT_TIMESTAMP WHERE transaction_id = ?",
-                tags_literal
-            );
-            conn.execute(&sql, params![tx_id])?;
-            Ok(())
-        })
-    }
-
-    /// Insert a transaction only if it doesn't already exist (skip existing to preserve user edits)
-    /// Returns true if inserted, false if skipped
-    pub fn insert_transaction_if_not_exists(&self, tx: &Transaction) -> Result<bool> {
-        self.with_connection_write(|conn| {
-            // Write empty JSON for external_ids - kept for backwards compat with DB schema
-            let external_ids = "{}";
-            let sf_extra = tx.sf_extra.as_ref().map(|v| v.to_string());
-            let tags_literal = format_tags_array(&tx.tags);
-
-            // Use INSERT ... ON CONFLICT DO NOTHING to skip existing transactions
-            let sql = format!(
-                "INSERT INTO sys_transactions (transaction_id, account_id, amount, description, notes,
-                                               transaction_date, posted_date, tags, external_ids,
-                                               parent_transaction_id, created_at, updated_at,
-                                               csv_fingerprint, csv_batch_id, is_manual, tags_auto_applied,
-                                               sf_id, sf_posted, sf_amount, sf_description, sf_transacted_at, sf_pending, sf_extra,
-                                               lf_id, lf_account_id, lf_amount, lf_currency, lf_date, lf_merchant, lf_description, lf_is_pending)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, {}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT (transaction_id) DO NOTHING",
-                tags_literal
-            );
-
-            let rows_changed = conn.execute(
-                &sql,
-                params![
-                    tx.id.to_string(),
-                    tx.account_id.to_string(),
-                    tx.amount.to_string().parse::<f64>().unwrap_or(0.0),
-                    tx.description,
-                    tx.notes,
-                    tx.transaction_date.to_string(),
-                    tx.posted_date.to_string(),
-                    external_ids,
-                    tx.parent_transaction_id.map(|id| id.to_string()),
-                    tx.created_at.to_rfc3339(),
-                    tx.updated_at.to_rfc3339(),
-                    tx.csv_fingerprint,
-                    tx.csv_batch_id,
-                    tx.is_manual,
-                    tx.tags_auto_applied,
-                    tx.sf_id,
-                    tx.sf_posted,
-                    tx.sf_amount,
-                    tx.sf_description,
-                    tx.sf_transacted_at,
-                    tx.sf_pending,
-                    sf_extra,
-                    tx.lf_id,
-                    tx.lf_account_id,
-                    tx.lf_amount
-                        .map(|d| d.to_string().parse::<f64>().unwrap_or(0.0)),
-                    tx.lf_currency,
-                    tx.lf_date.map(|d| d.to_string()),
-                    tx.lf_merchant,
-                    tx.lf_description,
-                    tx.lf_is_pending,
-                ],
-            )?;
-
-            Ok(rows_changed > 0)
-        })
-    }
-
-    /// Check if a transaction exists by ID
-    pub fn transaction_exists(&self, tx_id: &str) -> Result<bool> {
-        self.with_connection(|conn| {
-            let count: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM sys_transactions WHERE transaction_id = ?",
-                params![tx_id],
-                |row| row.get(0),
-            )?;
-            Ok(count > 0)
-        })
-    }
-
-    /// Check if a transaction exists by SimpleFIN ID (indexed, fast)
-    pub fn transaction_exists_by_sf_id(&self, sf_id: &str) -> Result<bool> {
-        self.with_connection(|conn| {
-            let count: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM sys_transactions WHERE sf_id = ?",
-                params![sf_id],
-                |row| row.get(0),
-            )?;
-            Ok(count > 0)
-        })
-    }
-
-    /// Check if a transaction exists by Lunchflow ID (indexed, fast)
-    pub fn transaction_exists_by_lf_id(&self, lf_id: &str) -> Result<bool> {
-        self.with_connection(|conn| {
-            let count: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM sys_transactions WHERE lf_id = ?",
-                params![lf_id],
-                |row| row.get(0),
-            )?;
-            Ok(count > 0)
-        })
-    }
-
-    /// Check if a CSV fingerprint exists in batches other than the current one
-    /// This allows duplicate transactions within a single import batch but prevents re-import
-    pub fn csv_fingerprint_exists_in_other_batches(
-        &self,
-        fingerprint: &str,
-        current_batch_id: &str,
-    ) -> Result<bool> {
-        self.with_connection(|conn| {
-            let count: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM sys_transactions WHERE csv_fingerprint = ? AND (csv_batch_id IS NULL OR csv_batch_id != ?)",
-                params![fingerprint, current_batch_id],
-                |row| row.get(0),
-            )?;
-            Ok(count > 0)
-        })
-    }
-
-    /// Bulk check which CSV fingerprints already exist in the database (single connection)
-    ///
-    /// Returns a HashSet of fingerprints that already exist.
-    /// Used for bulk deduplication during CSV import instead of per-row queries.
-    pub fn get_existing_csv_fingerprints(
-        &self,
-        fingerprints: &[String],
-    ) -> Result<std::collections::HashSet<String>> {
-        use std::collections::HashSet;
-
-        if fingerprints.is_empty() {
-            return Ok(HashSet::new());
-        }
-
-        self.with_connection(|conn| {
-            // DuckDB has a parameter limit; process in chunks to stay safe
-            let mut existing = HashSet::new();
-
-            for chunk in fingerprints.chunks(500) {
-                let placeholders: Vec<&str> = chunk.iter().map(|_| "?").collect();
-                let sql = format!(
-                    "SELECT DISTINCT csv_fingerprint FROM sys_transactions WHERE csv_fingerprint IN ({})",
-                    placeholders.join(", ")
-                );
-
-                let mut stmt = conn.prepare(&sql)?;
-
-                let params: Vec<&dyn duckdb::ToSql> = chunk
-                    .iter()
-                    .map(|s| s as &dyn duckdb::ToSql)
-                    .collect();
-
-                let rows = stmt.query_map(params.as_slice(), |row| {
-                    let fp: String = row.get(0)?;
-                    Ok(fp)
-                })?;
-
-                for row in rows {
-                    if let Ok(fp) = row {
-                        existing.insert(fp);
-                    }
-                }
-            }
-
-            Ok(existing)
-        })
-    }
-
     /// Delete the transactions of an import
     pub fn delete_import(&self, batch_id: &str) -> Result<usize> {
         self.with_connection_write(|conn| {
@@ -1934,26 +1757,6 @@ impl DuckDbRepository {
             };
 
             Ok(snapshots)
-        })
-    }
-
-    pub fn update_balance_snapshot(
-        &self,
-        snapshot_id: &str,
-        new_balance: Decimal,
-        new_source: &str,
-    ) -> Result<()> {
-        self.with_connection_write(|conn| {
-            conn.execute(
-                "UPDATE sys_balance_snapshots SET balance = ?, source = ?, updated_at = ? WHERE snapshot_id = ?",
-                params![
-                    new_balance.to_string().parse::<f64>().unwrap_or(0.0),
-                    new_source,
-                    Utc::now().to_rfc3339(),
-                    snapshot_id,
-                ],
-            )?;
-            Ok(())
         })
     }
 
@@ -2754,41 +2557,11 @@ impl DuckDbRepository {
         })
     }
 
-    pub fn check_future_transactions(&self) -> Result<i64> {
-        self.with_connection(|conn| {
-            // Use Rust-computed date to avoid ICU extension dependency
-            let tomorrow = (chrono::Utc::now() + chrono::Duration::days(1))
-                .format("%Y-%m-%d")
-                .to_string();
-            let count: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM sys_transactions
-                 WHERE transaction_date > ? AND deleted_at IS NULL",
-                params![tomorrow],
-                |row| row.get(0),
-            )?;
-            Ok(count)
-        })
-    }
-
     pub fn count_untagged_transactions(&self) -> Result<i64> {
         self.with_connection(|conn| {
             let count: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM sys_transactions
                  WHERE (tags IS NULL OR len(tags) = 0)
-                 AND deleted_at IS NULL",
-                [],
-                |row| row.get(0),
-            )?;
-            Ok(count)
-        })
-    }
-
-    pub fn count_uncategorized_expenses(&self) -> Result<i64> {
-        self.with_connection(|conn| {
-            let count: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM sys_transactions
-                 WHERE amount < 0
-                 AND (tags IS NULL OR len(tags) = 0)
                  AND deleted_at IS NULL",
                 [],
                 |row| row.get(0),
@@ -2905,50 +2678,6 @@ impl DuckDbRepository {
         })
     }
 
-    /// Get transaction IDs that match a SQL condition from a given set of IDs
-    ///
-    /// The sql_condition should be a valid SQL WHERE clause fragment
-    /// (e.g., "description ILIKE '%walmart%'" or "amount < 0")
-    pub fn get_transactions_matching_rule(
-        &self,
-        tx_ids: &[Uuid],
-        sql_condition: &str,
-    ) -> Result<Vec<Uuid>> {
-        if tx_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        self.with_connection(|conn| {
-            // Build IN clause with UUIDs
-            let id_list: Vec<String> = tx_ids.iter().map(|id| format!("'{}'", id)).collect();
-            let in_clause = id_list.join(", ");
-
-            // Build query with user's SQL condition
-            // Use the transactions view to ensure computed columns are available
-            let sql = format!(
-                "SELECT transaction_id FROM transactions
-                 WHERE transaction_id IN ({})
-                 AND ({})",
-                in_clause, sql_condition
-            );
-
-            let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt.query_map([], |row| {
-                let id_str: String = row.get(0)?;
-                Ok(id_str)
-            })?;
-
-            let mut result = Vec::new();
-            for row in rows {
-                if let Ok(id_str) = row {
-                    if let Ok(uuid) = Uuid::parse_str(&id_str) {
-                        result.push(uuid);
-                    }
-                }
-            }
-            Ok(result)
-        })
-    }
     /// Apply tags to matching transactions in bulk (single connection).
     ///
     /// For each matching transaction, merges the new tags with existing tags (additive).

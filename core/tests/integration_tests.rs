@@ -673,50 +673,6 @@ fn test_balance_snapshot_ordering() {
     );
 }
 
-/// Test transaction deduplication by provider ID
-#[test]
-fn test_sync_deduplication_by_provider_id() {
-    let temp_dir = TempDir::new().unwrap();
-    let repo = create_test_repo(&temp_dir);
-
-    let account = create_test_account("Dedup Test");
-    repo.upsert_account(&account).unwrap();
-
-    let date = NaiveDate::from_ymd_opt(2024, 1, 15).unwrap();
-    let mut tx = create_test_transaction(account.id, 5000, date);
-    tx.sf_id = Some("unique_sf_id".to_string());
-    repo.upsert_transaction(&tx).unwrap();
-
-    // Check if transaction exists by SF ID
-    let exists = repo.transaction_exists_by_sf_id("unique_sf_id").unwrap();
-    assert!(exists, "Transaction should exist by SF ID");
-
-    let not_exists = repo.transaction_exists_by_sf_id("nonexistent").unwrap();
-    assert!(!not_exists, "Non-existent SF ID should return false");
-}
-
-/// Test Lunchflow ID deduplication
-#[test]
-fn test_sync_deduplication_by_lunchflow_id() {
-    let temp_dir = TempDir::new().unwrap();
-    let repo = create_test_repo(&temp_dir);
-
-    let account = create_test_account("LF Dedup Test");
-    repo.upsert_account(&account).unwrap();
-
-    let date = NaiveDate::from_ymd_opt(2024, 1, 15).unwrap();
-    let mut tx = create_test_transaction(account.id, 5000, date);
-    tx.lf_id = Some("unique_lf_id".to_string());
-    repo.upsert_transaction(&tx).unwrap();
-
-    // Check if transaction exists by LF ID
-    let exists = repo.transaction_exists_by_lf_id("unique_lf_id").unwrap();
-    assert!(exists, "Transaction should exist by LF ID");
-
-    let not_exists = repo.transaction_exists_by_lf_id("nonexistent").unwrap();
-    assert!(!not_exists, "Non-existent LF ID should return false");
-}
-
 // ============================================================================
 // Query Service Tests
 // ============================================================================

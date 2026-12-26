@@ -779,11 +779,6 @@ impl SyncService {
         Ok(())
     }
 
-    /// Set up demo integration (convenience method)
-    pub fn setup_demo(&self) -> Result<()> {
-        self.setup_integration("demo", &serde_json::json!({}))
-    }
-
     /// Set up SimpleFIN integration (convenience method)
     pub fn setup_simplefin(&self, setup_token: &str) -> Result<()> {
         self.setup_integration(

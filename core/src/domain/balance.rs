@@ -42,20 +42,6 @@ impl BalanceSnapshot {
         snapshot.source = Some("sync".to_string());
         snapshot
     }
-
-    /// Create a snapshot from manual entry
-    pub fn from_manual(account_id: Uuid, balance: Decimal, snapshot_time: NaiveDateTime) -> Self {
-        let mut snapshot = Self::new(account_id, balance, snapshot_time);
-        snapshot.source = Some("manual".to_string());
-        snapshot
-    }
-
-    /// Create a snapshot from backfill
-    pub fn from_backfill(account_id: Uuid, balance: Decimal, snapshot_time: NaiveDateTime) -> Self {
-        let mut snapshot = Self::new(account_id, balance, snapshot_time);
-        snapshot.source = Some("backfill".to_string());
-        snapshot
-    }
 }
 
 #[cfg(test)]

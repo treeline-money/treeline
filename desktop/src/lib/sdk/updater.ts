@@ -229,16 +229,6 @@ export function startPeriodicChecks(): void {
 }
 
 /**
- * Stop periodic update checks
- */
-export function stopPeriodicChecks(): void {
-  if (checkIntervalId) {
-    clearInterval(checkIntervalId);
-    checkIntervalId = null;
-  }
-}
-
-/**
  * Initialize the updater service
  * Should be called once on app startup
  */
@@ -260,9 +250,3 @@ export async function initUpdater(): Promise<void> {
   startPeriodicChecks();
 }
 
-/**
- * Get current update state
- */
-export function getUpdateState(): UpdateState {
-  return getState();
-}

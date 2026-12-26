@@ -55,21 +55,6 @@ export interface TagRule {
 }
 
 /**
- * Plugin settings shape for transactions plugin
- */
-export interface TransactionsPluginSettings {
-  rules: TagRule[];
-  [key: string]: unknown; // Allow indexing for Record<string, unknown> constraint
-}
-
-/**
- * Default settings
- */
-export const DEFAULT_TRANSACTIONS_SETTINGS: TransactionsPluginSettings = {
-  rules: [],
-};
-
-/**
  * Result of testing a rule against transactions
  */
 export interface RuleTestResult {

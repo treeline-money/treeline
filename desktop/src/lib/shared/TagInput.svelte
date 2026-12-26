@@ -56,11 +56,6 @@
     inputEl?.focus();
   }
 
-  /** Get the input element */
-  export function getInput() {
-    return inputEl;
-  }
-
   // Autocomplete suggestions based on current input
   let suggestions = $derived.by(() => {
     if (!value || allTags.length === 0) return [];
