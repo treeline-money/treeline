@@ -60,7 +60,14 @@ If a change needs one of them to be different, ask first.
 ## Several computers
 
 - Changes from different computers are merged.
+- **A transaction or account both got from the bank is there once**, with the tags
+  and notes from both.
 - If both changed the same thing, you're asked. Treeline never picks a side.
+- **You're only asked about what people did.** For sync times, the bank's balance
+  and the day's investments, the newest wins.
+- If you're asked about a split transaction or a removed account, your answer is
+  for everything in it.
+- A computer looks at the hub before it asks the bank for anything.
 - Before a computer takes over the hub's data, it makes a backup.
 
 ## In general
