@@ -82,3 +82,12 @@ treeline-core = { path = "core" }
 
 # Database diffing/merging for sync conflict resolution
 diffy-duck = { git = "https://github.com/zack-schrag/diffy-duck" }
+
+# tl is mostly DuckDB, so this takes it from 55 to 31 MB on a Mac, for about 10%
+# more time per query. The app has the same settings, but with panic = "abort":
+# here a panic in one request mustn't stop the hub.
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
