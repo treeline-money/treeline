@@ -81,7 +81,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 treeline-core = { path = "core" }
 
 # Database diffing/merging for sync conflict resolution
-diffy-duck = { git = "https://github.com/zack-schrag/diffy-duck" }
+diffy-duck = { git = "https://github.com/zack-schrag/diffy-duck", rev = "a03c291f730ac545fc18a7bd4841072865d668fc" }
 
 # tl is mostly DuckDB, so this takes it from 55 to 31 MB on a Mac, for about 10%
 # more time per query. The app has the same settings, but with panic = "abort":

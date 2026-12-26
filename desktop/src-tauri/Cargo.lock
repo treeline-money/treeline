@@ -1202,6 +1202,7 @@ dependencies = [
 [[package]]
 name = "diffy-duck"
 version = "0.1.0"
+source = "git+https://github.com/zack-schrag/diffy-duck?rev=a03c291f730ac545fc18a7bd4841072865d668fc#a03c291f730ac545fc18a7bd4841072865d668fc"
 dependencies = [
  "duckdb",
  "indexmap 2.13.0",
