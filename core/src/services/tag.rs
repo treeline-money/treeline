@@ -3,10 +3,23 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::adapters::duckdb::DuckDbRepository;
+
+/// What people can fill in for a rule
+#[derive(Debug, Clone, Deserialize)]
+pub struct RuleFields {
+    pub id: String,
+    pub name: String,
+    /// What comes after WHERE, for the `transactions` view
+    pub sql_condition: String,
+    /// How the app shows the condition
+    pub display_conditions: Option<serde_json::Value>,
+    pub tags: Vec<String>,
+    pub enabled: bool,
+}
 
 /// Tag service for transaction tagging
 pub struct TagService {
@@ -58,11 +71,10 @@ impl TagService {
             }
 
             // Find matching transactions and apply tags in a single DB connection
-            match self.repository.bulk_apply_tags_to_matching(
-                tx_ids,
-                &rule.sql_condition,
-                &rule.tags,
-            ) {
+            match self
+                .repository
+                .apply_rule(Some(tx_ids), &rule.sql_condition, &rule.tags)
+            {
                 Ok(modified_ids) => {
                     if !modified_ids.is_empty() {
                         rules_matched += 1;
@@ -90,6 +102,22 @@ impl TagService {
             transactions_tagged: transactions_tagged_set.len() as i64,
             failed_rules,
         })
+    }
+
+    /// Add a rule, or change the one with this id.
+    pub fn save_rule(&self, rule: &RuleFields) -> Result<()> {
+        self.repository.save_rule(rule)
+    }
+
+    pub fn delete_rule(&self, id: &str) -> Result<()> {
+        self.repository.delete_rule(id)
+    }
+
+    /// Add tags to every transaction that matches a condition. Returns how many
+    /// didn't have them all yet.
+    pub fn tag_matching(&self, sql_condition: &str, tags: &[String]) -> Result<usize> {
+        let changed = self.repository.apply_rule(None, sql_condition, tags)?;
+        Ok(changed.len())
     }
 
     /// Apply tags to transactions

@@ -868,9 +868,9 @@ fn test_backfill_replaces_existing_snapshots() {
 // Bulk Auto-Tag Tests
 // ============================================================================
 
-/// Test that bulk_apply_tags_to_matching correctly tags matching transactions
+/// Test that apply_rule correctly tags matching transactions
 #[test]
-fn test_bulk_apply_tags_to_matching() {
+fn test_apply_rule() {
     let temp_dir = TempDir::new().unwrap();
     let repo = create_test_repo(&temp_dir);
 
@@ -899,8 +899,8 @@ fn test_bulk_apply_tags_to_matching() {
 
     // Apply tags matching "walmart" in description
     let modified = repo
-        .bulk_apply_tags_to_matching(
-            &tx_ids,
+        .apply_rule(
+            Some(&tx_ids),
             "description ILIKE '%walmart%'",
             &["groceries".to_string(), "shopping".to_string()],
         )
@@ -927,7 +927,7 @@ fn test_bulk_apply_tags_to_matching() {
     assert!(coffee_tx.tags.is_empty(), "Coffee shop should have no tags");
 }
 
-/// Test that bulk_apply_tags_to_matching merges with existing tags
+/// Test that apply_rule merges with existing tags
 #[test]
 fn test_bulk_apply_tags_additive() {
     let temp_dir = TempDir::new().unwrap();
@@ -944,8 +944,8 @@ fn test_bulk_apply_tags_additive() {
 
     // Apply new tags - should merge with existing
     let modified = repo
-        .bulk_apply_tags_to_matching(
-            &[tx.id],
+        .apply_rule(
+            Some(&[tx.id]),
             "description ILIKE '%walmart%'",
             &["new-tag".to_string()],
         )

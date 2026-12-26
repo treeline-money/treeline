@@ -13,7 +13,9 @@
     setupLunchflow,
     getIntegrationSettings,
     setIntegrationPaused,
-    updateIntegrationAccountSetting,
+    setAccountMode,
+    removeIntegration,
+    type AccountSyncMode,
     getDisabledPlugins,
     enablePlugin,
     disablePlugin,
@@ -116,8 +118,6 @@
   let isLoadingIntegrations = $state(false);
 
   // SimpleFIN accounts and status
-  type AccountSyncMode = "full" | "balances_only" | "disabled";
-
   interface SimplefinAccount {
     account_id: string;
     simplefin_id: string;
@@ -614,7 +614,7 @@
 
   async function handleSetSyncMode(account: SimplefinAccount, mode: AccountSyncMode) {
     try {
-      await updateIntegrationAccountSetting("simplefin", account.simplefin_id, mode);
+      await setAccountMode("simplefin", account.simplefin_id, mode);
       account.sync_mode = mode;
       simplefinAccounts = [...simplefinAccounts];
     } catch (e) {
@@ -644,11 +644,7 @@
 
   async function handleDisconnect(integrationName: string) {
     try {
-      await executeQueryWithParams(
-        `DELETE FROM sys_integrations WHERE integration_name = ?`,
-        [integrationName],
-        { readonly: false }
-      );
+      await removeIntegration(integrationName);
       toast.success("Disconnected", `${integrationName} integration removed`);
       await loadIntegrations();
     } catch (e) {
@@ -757,7 +753,7 @@
     );
     // Persist immediately so closing the modal doesn't lose the choice
     try {
-      await updateIntegrationAccountSetting("simplefin", simplefinId, mode);
+      await setAccountMode("simplefin", simplefinId, mode);
     } catch (e) {
       console.error("Failed to save account setting:", e);
     }
@@ -837,7 +833,7 @@
     );
     // Persist immediately so closing the modal doesn't lose the choice
     try {
-      await updateIntegrationAccountSetting("lunchflow", lunchflowId, mode);
+      await setAccountMode("lunchflow", lunchflowId, mode);
     } catch (e) {
       console.error("Failed to save account setting:", e);
     }
@@ -850,7 +846,7 @@
 
   async function handleSetLunchflowSyncMode(account: LunchflowAccount, mode: AccountSyncMode) {
     try {
-      await updateIntegrationAccountSetting("lunchflow", account.lunchflow_id, mode);
+      await setAccountMode("lunchflow", account.lunchflow_id, mode);
       account.sync_mode = mode;
       lunchflowAccounts = [...lunchflowAccounts];
     } catch (e) {

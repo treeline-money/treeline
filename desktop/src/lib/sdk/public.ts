@@ -6,7 +6,7 @@
  */
 
 import type { PluginSDK } from "@treeline-money/plugin-sdk";
-import { executeQuery, executeQueryWithParams, type QueryResult, type QueryParam } from "./api";
+import { executeQueryWithParams, type QueryParam } from "./api";
 import { showToast, toast } from "./toast.svelte";
 import { themeManager } from "./theme";
 import { registry } from "./registry";

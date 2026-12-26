@@ -47,6 +47,6 @@ pub use status::{
     AccountSummary, DateRange, IntegrationStatus, StaleBalance, StatusService, StatusSummary,
     STALE_MANUAL_BALANCE_DAYS,
 };
-pub use sync::{HoldingsSyncSummary, SyncIssue, SyncService};
-pub use tag::{AutoTagResult, RuleFailure, TagResult, TagResultEntry, TagService};
+pub use sync::{AccountMode, HoldingsSyncSummary, SyncIssue, SyncService};
+pub use tag::{AutoTagResult, RuleFailure, RuleFields, TagResult, TagResultEntry, TagService};
 pub use transaction::{SplitPart, TagChange, TransactionFields, TransactionService};

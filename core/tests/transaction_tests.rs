@@ -106,7 +106,7 @@ fn tags_set_by_hand_dont_count_as_a_rules() {
     let [a, b, c] = ["a", "b", "c"].map(|name| ledger.add(name, "-1.00", &["old"]).id);
     ledger
         .repo
-        .bulk_apply_tags_to_matching(&[a, b, c], "true", &["rule".to_string()])
+        .apply_rule(Some(&[a, b, c]), "true", &["rule".to_string()])
         .unwrap();
     let change = |id: uuid::Uuid, tags: &[&str]| TagChange {
         transaction_id: id.to_string(),

@@ -19,9 +19,10 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 // NOTE: Only import services and config - NEVER import adapters or ports directly
 use treeline_core::config::ColumnMappings;
 use treeline_core::services::{
-    AccountFields, AccountService, BackfillExecuteResult, BackupService, BalanceService,
-    BalanceSnapshotPreview, DemoService, EncryptionService, ImportOptions, KeychainService,
-    NumberFormat, PluginService, SplitPart, TagChange, TransactionFields, TransactionService,
+    AccountFields, AccountMode, AccountService, BackfillExecuteResult, BackupService,
+    BalanceService, BalanceSnapshotPreview, DemoService, EncryptionService, ImportOptions,
+    KeychainService, NumberFormat, PluginService, RuleFields, SplitPart, SyncService, TagChange,
+    TagService, TransactionFields, TransactionService,
 };
 use treeline_core::{DuckDbRepository, Transaction, TreelineContext};
 
@@ -950,8 +951,7 @@ async fn run_sync(
         }
 
         // Create SyncService with the SHARED repository (not a new context)
-        let sync_service =
-            treeline_core::services::SyncService::new(repository, treeline_dir.into());
+        let sync_service = SyncService::new(repository, treeline_dir);
         let sync_result = sync_service
             .sync(None, dry_run, balances_only, lookback_days)
             .map_err(|e| e.to_string())?;
@@ -1356,6 +1356,44 @@ async fn delete_balance(
     .await
 }
 
+/// Changes to auto-tag rules, see treeline_core's TagService
+#[tauri::command]
+async fn save_rule(
+    rule: RuleFields,
+    encryption_state: State<'_, EncryptionState>,
+    context_state: State<'_, TreelineContextState>,
+) -> Result<(), String> {
+    in_core(&encryption_state, &context_state, move |repository| {
+        TagService::new(repository).save_rule(&rule)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn delete_rule(
+    id: String,
+    encryption_state: State<'_, EncryptionState>,
+    context_state: State<'_, TreelineContextState>,
+) -> Result<(), String> {
+    in_core(&encryption_state, &context_state, move |repository| {
+        TagService::new(repository).delete_rule(&id)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn tag_matching(
+    sql_condition: String,
+    tags: Vec<String>,
+    encryption_state: State<'_, EncryptionState>,
+    context_state: State<'_, TreelineContextState>,
+) -> Result<usize, String> {
+    in_core(&encryption_state, &context_state, move |repository| {
+        TagService::new(repository).tag_matching(&sql_condition, &tags)
+    })
+    .await
+}
+
 /// Changes to transactions, see treeline_core's TransactionService
 #[tauri::command]
 async fn add_transaction(
@@ -1655,8 +1693,7 @@ async fn setup_simplefin(
     let treeline_dir = get_treeline_dir()?;
 
     in_core(&encryption_state, &context_state, move |repository| {
-        let sync_service =
-            treeline_core::services::SyncService::new(repository, treeline_dir.into());
+        let sync_service = SyncService::new(repository, treeline_dir);
         sync_service
             .setup_simplefin(&token)
             .map_err(|e| e.to_string())?;
@@ -1680,13 +1717,54 @@ async fn setup_lunchflow(
     let treeline_dir = get_treeline_dir()?;
 
     in_core(&encryption_state, &context_state, move |repository| {
-        let sync_service =
-            treeline_core::services::SyncService::new(repository, treeline_dir.into());
+        let sync_service = SyncService::new(repository, treeline_dir);
         sync_service
             .setup_lunchflow(&api_key, base_url.as_deref())
             .map_err(|e| e.to_string())?;
 
         Ok::<_, String>("Lunchflow integration configured successfully".to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_integration_paused(
+    name: String,
+    paused: bool,
+    encryption_state: State<'_, EncryptionState>,
+    context_state: State<'_, TreelineContextState>,
+) -> Result<(), String> {
+    let treeline_dir = get_treeline_dir()?;
+    in_core(&encryption_state, &context_state, move |repository| {
+        SyncService::new(repository, treeline_dir).set_paused(&name, paused)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_account_mode(
+    name: String,
+    account: String,
+    mode: AccountMode,
+    encryption_state: State<'_, EncryptionState>,
+    context_state: State<'_, TreelineContextState>,
+) -> Result<(), String> {
+    let treeline_dir = get_treeline_dir()?;
+    in_core(&encryption_state, &context_state, move |repository| {
+        SyncService::new(repository, treeline_dir).set_account_mode(&name, &account, mode)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn remove_integration(
+    name: String,
+    encryption_state: State<'_, EncryptionState>,
+    context_state: State<'_, TreelineContextState>,
+) -> Result<(), String> {
+    let treeline_dir = get_treeline_dir()?;
+    in_core(&encryption_state, &context_state, move |repository| {
+        SyncService::new(repository, treeline_dir).remove_integration(&name)
     })
     .await
 }
@@ -2624,6 +2702,34 @@ fn get_hub_link_status() -> Result<Option<HubLinkStatus>, String> {
 mod tests {
     use super::*;
 
+    /// The rules for what's stored are in treeline_core. SQL of its own that
+    /// changes data would go around them.
+    #[test]
+    fn the_app_doesnt_write_to_the_database_itself() {
+        fn check(dir: &std::path::Path, found: &mut Vec<String>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    check(&path, found);
+                    continue;
+                }
+                let Ok(text) = fs::read_to_string(&path) else {
+                    continue;
+                };
+                let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                for write in ["INSERT INTO sys_", "UPDATE sys_", "DELETE FROM sys_"] {
+                    if text.contains(write) {
+                        found.push(format!("{}: {write}", path.display()));
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src");
+        check(&source, &mut found);
+        assert!(found.is_empty(), "{found:#?}");
+    }
+
     // ============================================================================
     // Key Derivation Tests (Security Critical)
     // ============================================================================
@@ -3510,6 +3616,12 @@ pub fn run() {
             edit_account,
             add_balance,
             delete_balance,
+            save_rule,
+            delete_rule,
+            tag_matching,
+            set_integration_paused,
+            set_account_mode,
+            remove_integration,
             add_transaction,
             edit_transaction,
             set_transaction_tags,

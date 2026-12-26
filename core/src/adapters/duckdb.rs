@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::domain::{
     Account, AllocationPart, AutoTagRule, BalanceSnapshot, Holding, HoldingsSnapshot, Transaction,
 };
-use crate::services::{AccountFields, MigrationService, TagChange, TransactionFields};
+use crate::services::{AccountFields, MigrationService, RuleFields, TagChange, TransactionFields};
 
 /// What `row_to_transaction` reads, in this order
 const TRANSACTION_COLUMNS: &str =
@@ -2329,6 +2329,33 @@ impl DuckDbRepository {
         })
     }
 
+    /// Change some of an integration's settings, and leave the others as they are.
+    pub fn change_integration(
+        &self,
+        name: &str,
+        change: impl FnOnce(&mut serde_json::Value),
+    ) -> Result<()> {
+        self.with_connection_write(|conn| {
+            let settings: Option<String> = conn
+                .query_row(
+                    "SELECT integration_settings::VARCHAR FROM sys_integrations WHERE integration_name = ?",
+                    params![name],
+                    |row| row.get(0),
+                )
+                .with_context(|| format!("{name} isn't connected"))?;
+            let mut settings = match settings {
+                Some(json) => serde_json::from_str(&json)?,
+                None => serde_json::json!({}),
+            };
+            change(&mut settings);
+            conn.execute(
+                "UPDATE sys_integrations SET integration_settings = ? WHERE integration_name = ?",
+                params![settings.to_string(), name],
+            )?;
+            Ok(())
+        })
+    }
+
     pub fn delete_integration(&self, name: &str) -> Result<bool> {
         self.with_connection_write(|conn| {
             let rows = conn.execute(
@@ -2664,23 +2691,26 @@ impl DuckDbRepository {
         })
     }
 
-    /// Apply tags to matching transactions in bulk (single connection).
-    ///
-    /// For each matching transaction, merges the new tags with existing tags (additive).
-    /// Sets tags_auto_applied = TRUE on all updated transactions.
-    /// Returns the set of transaction IDs that were actually modified.
-    pub fn bulk_apply_tags_to_matching(
+    /// Add a rule's tags to the transactions that match its condition: these, or
+    /// all of them. Returns the ones that didn't have all the tags yet.
+    pub fn apply_rule(
         &self,
-        tx_ids: &[Uuid],
+        tx_ids: Option<&[Uuid]>,
         sql_condition: &str,
         tags: &[String],
     ) -> Result<Vec<Uuid>> {
-        if tx_ids.is_empty() || tags.is_empty() {
+        if tx_ids.is_some_and(|ids| ids.is_empty()) || tags.is_empty() {
             return Ok(Vec::new());
         }
 
         self.with_connection_write(|conn| {
-            let ids: Vec<String> = tx_ids.iter().map(|id| format!("'{id}'")).collect();
+            let among = match tx_ids {
+                Some(ids) => {
+                    let ids: Vec<String> = ids.iter().map(|id| format!("'{id}'")).collect();
+                    format!("transaction_id IN ({})", ids.join(", "))
+                }
+                None => "true".to_string(),
+            };
             let new = format_tags_array(tags);
             let sql = format!(
                 "UPDATE sys_transactions
@@ -2691,12 +2721,10 @@ impl DuckDbRepository {
                      tags_auto_applied = TRUE,
                      updated_at = CURRENT_TIMESTAMP
                  WHERE transaction_id IN (
-                     SELECT transaction_id FROM transactions
-                     WHERE transaction_id IN ({}) AND ({sql_condition}\n)
+                     SELECT transaction_id FROM transactions WHERE {among} AND ({sql_condition}\n)
                  )
                  AND NOT list_has_all(COALESCE(tags, []), {new})
-                 RETURNING transaction_id",
-                ids.join(", ")
+                 RETURNING transaction_id"
             );
             let mut stmt = conn.prepare(&sql)?;
             let changed = stmt
@@ -2704,8 +2732,63 @@ impl DuckDbRepository {
                 .collect::<duckdb::Result<Vec<_>>>()?;
             Ok(changed
                 .iter()
-                .filter_map(|id| Uuid::parse_str(id).ok())
+                .map(|id| Uuid::parse_str(id).unwrap_or_default())
                 .collect())
+        })
+    }
+
+    /// Add a rule at the end of the list, or change the one with this id.
+    pub fn save_rule(&self, rule: &RuleFields) -> Result<()> {
+        let display = rule.display_conditions.as_ref().map(|d| d.to_string());
+        let tags = format_tags_array(&rule.tags);
+        self.with_connection_write(|conn| {
+            let now = Utc::now().to_rfc3339();
+            let changed = conn.execute(
+                &format!(
+                    "UPDATE sys_transactions_rules SET name = ?, sql_condition = ?,
+                            display_conditions = ?, tags = {tags}, enabled = ?, updated_at = ?
+                     WHERE rule_id = ?"
+                ),
+                params![
+                    rule.name,
+                    rule.sql_condition,
+                    display,
+                    rule.enabled,
+                    now,
+                    rule.id
+                ],
+            )?;
+            if changed == 0 {
+                conn.execute(
+                    &format!(
+                        "INSERT INTO sys_transactions_rules (rule_id, name, sql_condition,
+                                display_conditions, tags, enabled, sort_order, created_at, updated_at)
+                         SELECT ?, ?, ?, ?, {tags}, ?, COALESCE(MAX(sort_order), -1) + 1,
+                                ?::TIMESTAMP, ?::TIMESTAMP
+                         FROM sys_transactions_rules"
+                    ),
+                    params![
+                        rule.id,
+                        rule.name,
+                        rule.sql_condition,
+                        display,
+                        rule.enabled,
+                        now,
+                        now
+                    ],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn delete_rule(&self, id: &str) -> Result<()> {
+        self.with_connection_write(|conn| {
+            conn.execute(
+                "DELETE FROM sys_transactions_rules WHERE rule_id = ?",
+                params![id],
+            )?;
+            Ok(())
         })
     }
 }

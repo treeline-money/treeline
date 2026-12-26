@@ -193,6 +193,46 @@ export async function deleteBalance(id: string): Promise<void> {
   await inCore("delete_balance", { id });
 }
 
+/** An auto-tag rule, as it's stored. */
+export interface RuleFields {
+  id: string;
+  name: string;
+  sql_condition: string;
+  display_conditions: unknown;
+  tags: string[];
+  enabled: boolean;
+}
+
+/** Add a rule, or change the one with this id. */
+export async function saveRule(rule: RuleFields): Promise<void> {
+  await inCore("save_rule", { rule });
+}
+
+export async function deleteRule(id: string): Promise<void> {
+  await inCore("delete_rule", { id });
+}
+
+/** Tag every transaction that matches a condition. Returns how many changed. */
+export function tagMatching(sqlCondition: string, tags: string[]): Promise<number> {
+  return inCore("tag_matching", { sqlCondition, tags });
+}
+
+/** Skip a bank connection when syncing, without disconnecting it. */
+export async function setIntegrationPaused(name: string, paused: boolean): Promise<void> {
+  await inCore("set_integration_paused", { name, paused });
+}
+
+export type AccountSyncMode = "full" | "balances_only" | "disabled";
+
+/** What to sync for one account, by the id the provider gave it. */
+export async function setAccountMode(name: string, account: string, mode: AccountSyncMode): Promise<void> {
+  await inCore("set_account_mode", { name, account, mode });
+}
+
+export async function removeIntegration(name: string): Promise<void> {
+  await inCore("remove_integration", { name });
+}
+
 /** What people can fill in for a transaction. */
 export interface TransactionFields {
   description: string | null;

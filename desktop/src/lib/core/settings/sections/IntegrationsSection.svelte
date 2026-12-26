@@ -3,7 +3,7 @@
   import type { Settings } from "../../../sdk";
   import "../settings-shared.css";
 
-  type AccountSyncMode = "full" | "balances_only" | "disabled";
+  import type { AccountSyncMode } from "../../../sdk";
 
   interface SimplefinAccount {
     account_id: string;

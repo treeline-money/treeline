@@ -37,6 +37,12 @@ export {
   editAccount,
   addBalance,
   deleteBalance,
+  saveRule,
+  deleteRule,
+  tagMatching,
+  setIntegrationPaused,
+  setAccountMode,
+  removeIntegration,
   addTransaction,
   editTransaction,
   setTransactionTags,
@@ -44,6 +50,7 @@ export {
   splitTransaction,
   unsplitTransaction,
 } from "./api";
+export type { AccountSyncMode } from "./api";
 export type { QueryResult, ExecuteQueryOptions, QueryParam } from "./api";
 
 // Theme
@@ -99,10 +106,8 @@ export {
   setupSimplefin,
   setupLunchflow,
   // Integration Pause/Resume
-  setIntegrationPaused,
   // Integration Account Settings
   getIntegrationSettings,
-  updateIntegrationAccountSetting,
   // Community Plugins
   installPlugin,
   uninstallPlugin,

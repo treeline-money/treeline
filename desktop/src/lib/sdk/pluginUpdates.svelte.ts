@@ -21,7 +21,6 @@ interface InstalledPluginManifest {
 class PluginUpdatesStore {
   private _updates = $state<Map<string, PluginUpdateInfo>>(new Map());
   private _isChecking = $state(false);
-  private _lastChecked = $state<number | null>(null);
 
   get updates(): Map<string, PluginUpdateInfo> {
     return this._updates;
@@ -44,7 +43,6 @@ class PluginUpdatesStore {
    */
   setUpdates(updates: Map<string, PluginUpdateInfo>): void {
     this._updates = updates;
-    this._lastChecked = Date.now();
   }
 
   /**
@@ -109,8 +107,7 @@ class PluginUpdatesStore {
       }
 
       this._updates = updates;
-      this._lastChecked = Date.now();
-    } finally {
+      } finally {
       this._isChecking = false;
     }
   }

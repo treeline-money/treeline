@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use chrono::{Duration, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::adapters::demo::DemoDataProvider;
@@ -754,6 +754,21 @@ impl SyncService {
             .collect())
     }
 
+    /// Skip an integration when syncing, without disconnecting it.
+    pub fn set_paused(&self, name: &str, paused: bool) -> Result<()> {
+        self.repository
+            .change_integration(name, |settings| settings["paused"] = paused.into())
+    }
+
+    /// What to sync for one account of an integration.
+    pub fn set_account_mode(&self, name: &str, account: &str, mode: AccountMode) -> Result<()> {
+        self.repository.change_integration(name, |settings| {
+            let account = &mut settings["accountSettings"][account];
+            account["balancesOnly"] = (mode == AccountMode::BalancesOnly).into();
+            account["disabled"] = (mode == AccountMode::Disabled).into();
+        })
+    }
+
     /// Remove an integration
     pub fn remove_integration(&self, name: &str) -> Result<()> {
         if !self.repository.delete_integration(name)? {
@@ -923,6 +938,15 @@ pub struct TransactionStats {
     pub discovered: i64,
     pub new: i64,
     pub skipped: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountMode {
+    /// Balances and transactions
+    Full,
+    BalancesOnly,
+    Disabled,
 }
 
 #[derive(Debug, Serialize)]

@@ -8,20 +8,16 @@
    */
   import { onMount } from "svelte";
   import { Modal, formatUserCurrency, TagInput } from "../../shared";
-  import { executeQuery } from "../../sdk";
+  import { executeQuery, deleteRule, tagMatching } from "../../sdk";
   import type { Transaction } from "./types";
   import type { TagRule, RuleTestResult } from "./rules";
   import {
     loadRules,
     saveRule,
-    updateRule,
-    deleteRule,
-    toggleRuleEnabled,
     testSqlCondition,
     generateRuleId,
     getRuleWhereClause,
     generateSqlFromTransactions,
-    applyTagsToMatching,
   } from "./rules";
 
   interface Props {
@@ -479,7 +475,7 @@
           enabled: formEnabled,
           updatedAt: now,
         };
-        await updateRule(updated);
+        await saveRule(updated);
       } else {
         // Create new rule
         const newRule: TagRule = {
@@ -498,7 +494,7 @@
       // Apply tags to existing matching transactions if requested
       let appliedCount = 0;
       if (formApplyToExisting && tags.length > 0) {
-        appliedCount = await applyTagsToMatching(sql.trim(), tags);
+        appliedCount = await tagMatching(sql.trim(), tags);
       }
 
       await refreshRules();
@@ -523,7 +519,7 @@
 
   async function handleToggleEnabled(rule: TagRule) {
     try {
-      await toggleRuleEnabled(rule.id);
+      await saveRule({ ...rule, enabled: !rule.enabled });
       await refreshRules();
     } catch (e) {
       error = e instanceof Error ? e.message : "Failed to toggle rule";

@@ -1326,10 +1326,7 @@ fn tags_with_commas_and_quotes_stay_whole() {
     let ids = [tx.id, without_tags.id];
     let rule = ["new".to_string(), "it's, [x]".to_string()];
     let condition = "amount < 0 -- spending";
-    let apply = || {
-        repo.bulk_apply_tags_to_matching(&ids, condition, &rule)
-            .unwrap()
-    };
+    let apply = || repo.apply_rule(Some(&ids), condition, &rule).unwrap();
     assert_eq!(apply().len(), 2);
     assert!(apply().is_empty());
     assert_eq!(

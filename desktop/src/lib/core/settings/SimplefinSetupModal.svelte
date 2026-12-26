@@ -2,7 +2,7 @@
   import { Icon, SIMPLEFIN } from "../../shared";
   import "./settings-shared.css";
 
-  type AccountSyncMode = "full" | "balances_only" | "disabled";
+  import type { AccountSyncMode } from "../../sdk";
 
   interface SetupAccount {
     simplefin_id: string;

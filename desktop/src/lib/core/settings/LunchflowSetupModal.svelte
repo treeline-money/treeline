@@ -2,7 +2,7 @@
   import { Icon, LUNCHFLOW } from "../../shared";
   import "./settings-shared.css";
 
-  type AccountSyncMode = "full" | "balances_only" | "disabled";
+  import type { AccountSyncMode } from "../../sdk";
 
   interface SetupAccount {
     lunchflow_id: string;
