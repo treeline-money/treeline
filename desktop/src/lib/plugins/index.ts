@@ -16,6 +16,7 @@ import type { ExternalPluginInfo, LoadedExternalPlugin } from "./types";
 import { plugin as queryPlugin } from "./query";
 import { plugin as transactionsPlugin } from "./transactions";
 import { plugin as accountsPlugin } from "./accounts";
+import { errorText } from "../shared/errors";
 
 // List of core plugins (built into the app)
 // Budget is now an external plugin - only 3 core plugins remain
@@ -107,7 +108,7 @@ async function runPluginMigrations(
         console.log(`  ✓ Migration ${migration.version}: ${migration.name}`);
       } catch (error) {
         console.error(`  ✗ Migration ${migration.version} failed:`, error);
-        throw new Error(`Migration ${migration.version} (${migration.name}) failed: ${error}`);
+        throw new Error(`Migration ${migration.version} (${migration.name}) failed: ${errorText(error)}`);
       }
     }
 

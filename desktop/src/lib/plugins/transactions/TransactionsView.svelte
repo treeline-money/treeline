@@ -26,6 +26,7 @@
   import EditTransactionModal from "./EditTransactionModal.svelte";
   import RulesManagementModal from "./RulesManagementModal.svelte";
   import PinnedTagsModal from "./PinnedTagsModal.svelte";
+  import { errorText } from "../../shared/errors";
 
   // Props - accountId can be passed to filter to a specific account,
   // filterMode to open straight into the untagged filter (deep link from a plugin)
@@ -641,7 +642,7 @@
       // Compute suggestions for all loaded transactions
       suggestions = await suggester.suggestBatch(transactions, 9);
     } catch (e) {
-      error = e instanceof Error ? e.message : "Failed to load transactions";
+      error = errorText(e);
       console.error("Failed to load transactions:", e);
     } finally {
       isLoading = false;
@@ -670,7 +671,7 @@
       const newSuggestions = await suggester.suggestBatch(rows.slice(0, PAGE_SIZE), 9);
       suggestions = new Map([...suggestions, ...newSuggestions]);
     } catch (e) {
-      error = e instanceof Error ? e.message : "Failed to load more";
+      error = errorText(e);
       console.error("Failed to load more transactions:", e);
     } finally {
       isLoadingMore = false;
@@ -1730,7 +1731,7 @@
       registry.emit("data:refresh");
     } catch (e) {
       console.error("Failed to delete transaction:", e);
-      error = e instanceof Error ? e.message : "Failed to delete transaction";
+      error = errorText(e);
     }
   }
 
@@ -1764,7 +1765,7 @@
       registry.emit("data:refresh");
     } catch (e) {
       console.error("Failed to delete transactions:", e);
-      error = e instanceof Error ? e.message : "Failed to delete transactions";
+      error = errorText(e);
     }
   }
 
@@ -1815,7 +1816,7 @@
       await loadGlobalStats();
     } catch (e) {
       console.error("Failed to split transaction:", e);
-      error = e instanceof Error ? e.message : "Failed to split transaction";
+      error = errorText(e);
     }
   }
 
@@ -1838,7 +1839,7 @@
       await loadGlobalStats();
     } catch (e) {
       console.error("Failed to unsplit transaction:", e);
-      error = e instanceof Error ? e.message : "Failed to unsplit transaction";
+      error = errorText(e);
     }
   }
 
@@ -1893,7 +1894,7 @@
       await loadGlobalStats();
     } catch (e) {
       console.error("Failed to add transaction:", e);
-      error = e instanceof Error ? e.message : "Failed to add transaction";
+      error = errorText(e);
     }
   }
 

@@ -33,24 +33,12 @@ export interface ExecuteQueryOptions {
 export async function executeQuery(query: string, options: ExecuteQueryOptions = {}): Promise<QueryResult> {
   const { readonly = true } = options;
 
-  try {
-    const jsonString = await invoke<string>("execute_query", { query, readonly });
+  return queryResult(await inCore<string>("execute_query", { query, readonly }));
+}
 
-    // Parse JSON string from Rust backend
-    const response = JSON.parse(jsonString);
-
-    return {
-      columns: response.columns || [],
-      rows: response.rows || [],
-      row_count: response.row_count || 0,
-    };
-  } catch (e) {
-    // Tauri invoke errors come as strings from Rust's Result::Err
-    if (typeof e === "string") {
-      throw new Error(e);
-    }
-    throw e;
-  }
+function queryResult(json: string): QueryResult {
+  const { columns, rows, row_count } = JSON.parse(json);
+  return { columns: columns || [], rows: rows || [], row_count: row_count || 0 };
 }
 
 /**
@@ -88,29 +76,8 @@ export async function executeQueryWithParams(
 ): Promise<QueryResult> {
   const { readonly = true, pluginContext } = options;
 
-  try {
-    const jsonString = await invoke<string>("execute_query_with_params", {
-      query,
-      params,
-      readonly,
-      pluginContext: pluginContext ?? null
-    });
-
-    // Parse JSON string from Rust backend
-    const response = JSON.parse(jsonString);
-
-    return {
-      columns: response.columns || [],
-      rows: response.rows || [],
-      row_count: response.row_count || 0,
-    };
-  } catch (e) {
-    // Tauri invoke errors come as strings from Rust's Result::Err
-    if (typeof e === "string") {
-      throw new Error(e);
-    }
-    throw e;
-  }
+  const args = { query, params, readonly, pluginContext: pluginContext ?? null };
+  return queryResult(await inCore<string>("execute_query_with_params", args));
 }
 
 /**

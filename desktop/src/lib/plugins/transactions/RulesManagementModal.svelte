@@ -19,6 +19,7 @@
     getRuleWhereClause,
     generateSqlFromTransactions,
   } from "./rules";
+  import { errorText } from "../../shared/errors";
 
   interface Props {
     open: boolean;
@@ -209,7 +210,7 @@
     try {
       rules = await loadRules();
     } catch (e) {
-      error = e instanceof Error ? e.message : "Failed to load rules";
+      error = errorText(e);
     } finally {
       isLoading = false;
     }
@@ -377,7 +378,7 @@
     try {
       testResult = await testSqlCondition(sql, 200);
     } catch (e) {
-      testError = e instanceof Error ? e.message : "Invalid condition";
+      testError = errorText(e);
       // Keep previous results visible so the UI doesn't flash
     } finally {
       isTesting = false;
@@ -501,7 +502,7 @@
       onsaved?.({ appliedToExisting: formApplyToExisting && tags.length > 0, appliedCount });
       cancelEdit();
     } catch (e) {
-      error = e instanceof Error ? e.message : "Failed to save rule";
+      error = errorText(e);
     }
   }
 
@@ -513,7 +514,7 @@
         cancelEdit();
       }
     } catch (e) {
-      error = e instanceof Error ? e.message : "Failed to delete rule";
+      error = errorText(e);
     }
   }
 
@@ -522,7 +523,7 @@
       await saveRule({ ...rule, enabled: !rule.enabled });
       await refreshRules();
     } catch (e) {
-      error = e instanceof Error ? e.message : "Failed to toggle rule";
+      error = errorText(e);
     }
   }
 

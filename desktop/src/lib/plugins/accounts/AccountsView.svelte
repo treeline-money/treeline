@@ -31,6 +31,7 @@
   import SetBalanceModal from "./SetBalanceModal.svelte";
   import ImportModal from "../../core/ImportModal.svelte";
   import RecalculateBalancesModal from "./RecalculateBalancesModal.svelte";
+  import { errorText } from "../../shared/errors";
 
   // ============================================================================
   // State
@@ -205,7 +206,7 @@
         selectedAccountId = accounts[0].account_id;
       }
     } catch (e) {
-      showToast({ type: "error", title: "Failed to load accounts", message: e instanceof Error ? e.message : "" });
+      showToast({ type: "error", title: "Failed to load accounts", message: errorText(e) });
     } finally {
       isLoading = false;
     }
@@ -295,7 +296,7 @@
       selectedAccountId = accountId;
       registry.emit("data:refresh");
     } catch (e) {
-      showToast({ type: "error", title: "Failed to create account", message: e instanceof Error ? e.message : "" });
+      showToast({ type: "error", title: "Failed to create account", message: errorText(e) });
     } finally {
       isSaving = false;
     }
@@ -325,7 +326,7 @@
       await loadAccounts();
       registry.emit("data:refresh");
     } catch (e) {
-      showToast({ type: "error", title: "Failed to update account", message: e instanceof Error ? e.message : "" });
+      showToast({ type: "error", title: "Failed to update account", message: errorText(e) });
     } finally {
       isSaving = false;
     }
@@ -344,7 +345,7 @@
       await loadAccounts();
       registry.emit("data:refresh");
     } catch (e) {
-      showToast({ type: "error", title: "Failed to delete account", message: e instanceof Error ? e.message : "" });
+      showToast({ type: "error", title: "Failed to delete account", message: errorText(e) });
     } finally {
       isSaving = false;
     }

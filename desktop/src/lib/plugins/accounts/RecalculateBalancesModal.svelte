@@ -12,6 +12,7 @@
   import { today } from "../../shared/dates";
   import { formatSource } from "./types";
   import { showToast } from "../../sdk";
+  import { errorText } from "../../shared/errors";
 
   interface Props {
     open: boolean;
@@ -135,7 +136,7 @@
 
       step = "preview";
     } catch (e) {
-      error = e instanceof Error ? e.message : "Failed to preview balances";
+      error = errorText(e);
     } finally {
       isLoadingPreview = false;
     }
@@ -170,7 +171,7 @@
 
       onsuccess();
     } catch (e) {
-      error = e instanceof Error ? e.message : "Failed to apply balance backfill";
+      error = errorText(e);
       step = "preview";
     }
   }

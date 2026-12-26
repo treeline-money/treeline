@@ -10,6 +10,7 @@
     type DataSummary,
   } from "../sdk";
   import "./settings/settings-shared.css";
+  import { errorText } from "../shared/errors";
 
   interface Props {
     isOpen: boolean;
@@ -49,7 +50,7 @@
       report = await getHubConflicts();
       phase = "ready";
     } catch (e) {
-      errorMessage = String(e);
+      errorMessage = errorText(e);
       phase = "error";
     }
   }
@@ -73,7 +74,7 @@
       registry.emit("data:refresh");
       onClose();
     } catch (e) {
-      errorMessage = String(e);
+      errorMessage = errorText(e);
       phase = "error";
     }
   }

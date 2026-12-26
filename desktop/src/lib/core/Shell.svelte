@@ -16,6 +16,7 @@
   import { Icon } from "../shared";
   import { registry, getDemoMode, enableDemo, disableDemo, runSync, toast, getAppSetting, activityStore, listPendingImports, pluginUpdatesStore, type PendingImportFile } from "../sdk";
   import { initUpdater, restartApp, checkForUpdate } from "../sdk/updater";
+  import { errorText } from "../shared/errors";
 
   let commandPaletteOpen = $state(false);
   let settingsModalOpen = $state(false);
@@ -124,7 +125,7 @@
       demoExitPending = true;
       toast.success("Demo mode disabled", "Restart to load your real data");
     } catch (e) {
-      toast.error("Failed to exit demo mode", e instanceof Error ? e.message : String(e));
+      toast.error("Failed to exit demo mode", errorText(e));
     } finally {
       isExitingDemo = false;
     }
@@ -135,7 +136,7 @@
     try {
       await restartApp();
     } catch (e) {
-      toast.error("Failed to restart", e instanceof Error ? e.message : String(e));
+      toast.error("Failed to restart", errorText(e));
       isRestartingFromDemo = false;
     }
   }
@@ -207,7 +208,7 @@
             toast.info("No updates available", "You're running the latest version");
           }
         } catch (e) {
-          toast.error("Update check failed", e instanceof Error ? e.message : String(e));
+          toast.error("Update check failed", errorText(e));
         }
       },
     });
@@ -245,7 +246,7 @@
           // Notify components to refresh their data (e.g., sidebar badge)
           registry.emit("data:refresh");
         } catch (e) {
-          toast.error("Sync failed", e instanceof Error ? e.message : String(e));
+          toast.error("Sync failed", errorText(e));
         } finally {
           stopActivity();
         }
@@ -296,7 +297,7 @@
             toast.success("Demo mode disabled", "Restart to load your real data");
           }
         } catch (e) {
-          toast.error("Demo mode toggle failed", e instanceof Error ? e.message : String(e));
+          toast.error("Demo mode toggle failed", errorText(e));
         }
       },
     });

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Icon } from "../shared";
   import { enableDemo, setAppSetting, toast } from "../sdk";
+  import { errorText } from "../shared/errors";
 
   interface Props {
     onComplete: (action?: "settings" | "import" | "manual") => void;
@@ -21,7 +22,7 @@
       toast.success("Demo mode enabled", "Explore with sample data");
       onComplete();
     } catch (e) {
-      toast.error("Failed to enable demo", e instanceof Error ? e.message : String(e));
+      toast.error("Failed to enable demo", errorText(e));
       isLoading = false;
       loadingAction = null;
     }
@@ -34,7 +35,7 @@
       await setAppSetting("hasCompletedOnboarding", true);
       onComplete("settings");
     } catch (e) {
-      toast.error("Failed to save settings", e instanceof Error ? e.message : String(e));
+      toast.error("Failed to save settings", errorText(e));
       isLoading = false;
       loadingAction = null;
     }
@@ -47,7 +48,7 @@
       await setAppSetting("hasCompletedOnboarding", true);
       onComplete("import");
     } catch (e) {
-      toast.error("Failed to save settings", e instanceof Error ? e.message : String(e));
+      toast.error("Failed to save settings", errorText(e));
       isLoading = false;
       loadingAction = null;
     }
@@ -60,7 +61,7 @@
       await setAppSetting("hasCompletedOnboarding", true);
       onComplete("manual");
     } catch (e) {
-      toast.error("Failed to save settings", e instanceof Error ? e.message : String(e));
+      toast.error("Failed to save settings", errorText(e));
       isLoading = false;
       loadingAction = null;
     }

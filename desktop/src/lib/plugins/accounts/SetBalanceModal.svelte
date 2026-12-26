@@ -14,6 +14,7 @@
   } from "../../shared";
   import { today } from "../../shared/dates";
   import { addBalance } from "../../sdk";
+  import { errorText } from "../../shared/errors";
 
   interface Props {
     open: boolean;
@@ -81,7 +82,7 @@
       await addBalance(accountId, balance, dateInput);
       onsave();
     } catch (e) {
-      error = e instanceof Error ? e.message : "Failed to save balance";
+      error = errorText(e);
       isSaving = false;
     }
   }

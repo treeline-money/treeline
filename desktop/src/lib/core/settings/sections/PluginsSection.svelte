@@ -13,6 +13,7 @@
     themeManager,
   } from "../../../sdk";
   import "../settings-shared.css";
+  import { errorText } from "../../../shared/errors";
 
   interface PluginInfo {
     id: string;
@@ -179,7 +180,7 @@
         throw new Error(result.error || "Unknown error");
       }
     } catch (e) {
-      toast.error("Failed to install plugin", e instanceof Error ? e.message : String(e));
+      toast.error("Failed to install plugin", errorText(e));
     } finally {
       installingPluginId = null;
     }
@@ -246,7 +247,7 @@
       toast.success("Plugin uninstalled", `${plugin.name}${dataMsg} has been removed`);
       onPluginsChanged();
     } catch (e) {
-      toast.error("Failed to uninstall plugin", e instanceof Error ? e.message : String(e));
+      toast.error("Failed to uninstall plugin", errorText(e));
     } finally {
       uninstallingPluginId = null;
     }
@@ -275,7 +276,7 @@
         throw new Error(result.error || "Unknown error");
       }
     } catch (e) {
-      toast.error("Failed to update plugin", e instanceof Error ? e.message : String(e));
+      toast.error("Failed to update plugin", errorText(e));
     } finally {
       upgradingPluginId = null;
     }
