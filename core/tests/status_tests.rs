@@ -300,7 +300,7 @@ fn lunchflow_requests_use_date_filters() {
     let first = tx_requests(&log);
     assert_eq!(first.len(), 2, "{first:?}");
     for p in &first {
-        assert!(p.contains("include_pending=true"), "{p}");
+        assert!(!p.contains("pending"), "{p}");
         assert!(p.contains("from=2000-01-01"), "{p}");
         assert!(p.contains(&format!("to={today}")), "{p}");
     }

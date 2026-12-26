@@ -488,7 +488,7 @@ impl LunchflowClient {
         };
 
         for account_id in ids_to_fetch {
-            match self.fetch_account_transactions(&account_id, true, start_date, end_date) {
+            match self.fetch_account_transactions(&account_id, start_date, end_date) {
                 Ok(txs) => {
                     for lf_tx in txs {
                         let tx = self.map_transaction(&lf_tx);
@@ -517,19 +517,19 @@ impl LunchflowClient {
         })
     }
 
-    /// Fetch transactions for a single account
+    /// Fetch transactions for a single account. Pending ones are left out, which
+    /// is Lunch Flow's default: once settled they can come back with another id,
+    /// and would be here twice.
     fn fetch_account_transactions(
         &self,
         account_id: &str,
-        include_pending: bool,
         start_date: NaiveDate,
         end_date: NaiveDate,
     ) -> Result<Vec<LunchflowTransaction>> {
         let url = format!(
-            "{}/accounts/{}/transactions?include_pending={}&from={}&to={}",
+            "{}/accounts/{}/transactions?from={}&to={}",
             self.base_url,
             account_id,
-            include_pending,
             start_date.format("%Y-%m-%d"),
             end_date.format("%Y-%m-%d")
         );
