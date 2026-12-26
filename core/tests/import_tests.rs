@@ -8,7 +8,20 @@ use treeline_core::adapters::duckdb::DuckDbRepository;
 use treeline_core::config::ColumnMappings;
 use treeline_core::domain::BalanceSnapshot;
 use treeline_core::services::import::ImportResult;
-use treeline_core::services::{ImportOptions, ImportService, NumberFormat};
+use treeline_core::services::{
+    AccountFields, AccountService, ImportOptions, ImportService, NumberFormat,
+};
+
+fn new_account(
+    repo: &Arc<DuckDbRepository>,
+    name: &str,
+    kind: Option<&str>,
+    currency: &str,
+) -> String {
+    let fields = AccountFields::new(name, kind);
+    let service = AccountService::new(repo.clone());
+    service.create(fields, currency, None).unwrap()
+}
 
 struct Bank {
     dir: TempDir,
@@ -24,9 +37,7 @@ impl Bank {
         let repo = Arc::new(DuckDbRepository::new(&path.join("data.duckdb"), None).unwrap());
         repo.ensure_schema().unwrap();
         let service = ImportService::new(repo.clone(), path);
-        let account = service
-            .create_account("Checking", None, Some(currency))
-            .unwrap();
+        let account = new_account(&repo, "Checking", None, currency);
         Self {
             dir,
             repo,
@@ -612,10 +623,7 @@ fn what_a_credit_card_file_says_you_owe_is_negative() {
     ] {
         let mut bank = Bank::new("USD");
         if card {
-            bank.account = bank
-                .service
-                .create_account("Card", Some("credit"), Some("USD"))
-                .unwrap();
+            bank.account = new_account(&bank.repo, "Card", Some("credit"), "USD");
         }
         // From the bank. It agrees, so it's left alone.
         if card && csv != overpaid {
@@ -662,10 +670,7 @@ fn the_balances_an_account_has_tell_what_a_file_means() {
     // Older versions saved what the file said. That's corrected, unlike what a
     // bank says about a card that's overpaid.
     let mut bank = Bank::new("USD");
-    bank.account = bank
-        .service
-        .create_account("Card", Some("credit"), Some("USD"))
-        .unwrap();
+    bank.account = new_account(&bank.repo, "Card", Some("credit"), "USD");
     save_balance(&bank, "2026-04-03", "400", "csv_import");
     let result = bank.try_import(owed, options(), false).unwrap();
     assert_eq!(result.balances_replaced, 1);
@@ -696,10 +701,7 @@ fn what_you_type_for_a_card_is_what_you_owe() {
     ] {
         let mut bank = Bank::new("USD");
         if card {
-            bank.account = bank
-                .service
-                .create_account("Card", Some("credit"), Some("USD"))
-                .unwrap();
+            bank.account = new_account(&bank.repo, "Card", Some("credit"), "USD");
         }
         let typed: Decimal = typed.parse().unwrap();
         let options = || ImportOptions {

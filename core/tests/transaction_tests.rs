@@ -5,7 +5,8 @@ use std::sync::Arc;
 use rust_decimal::Decimal;
 use tempfile::TempDir;
 use treeline_core::services::{
-    ImportService, QueryService, SplitPart, TagChange, TransactionFields, TransactionService,
+    AccountFields, AccountService, QueryService, SplitPart, TagChange, TransactionFields,
+    TransactionService,
 };
 use treeline_core::{DuckDbRepository, Transaction};
 
@@ -22,8 +23,8 @@ impl Ledger {
         let repo = DuckDbRepository::new(&dir.path().join("data.duckdb"), None).unwrap();
         let repo = Arc::new(repo);
         repo.ensure_schema().unwrap();
-        let account = ImportService::new(repo.clone(), dir.path().to_path_buf())
-            .create_account("Checking", None, Some("USD"))
+        let account = AccountService::new(repo.clone())
+            .create(AccountFields::new("Checking", None), "USD", None)
             .unwrap();
         let service = TransactionService::new(repo.clone());
         Self {

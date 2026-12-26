@@ -10,6 +10,7 @@ use rust_decimal::Decimal;
 use tempfile::NamedTempFile;
 use treeline_core::config::ColumnMappings;
 use treeline_core::services::import::{ImportOptions, ImportResult, NumberFormat};
+use treeline_core::services::{AccountFields, AccountService};
 
 use super::get_context;
 
@@ -141,9 +142,11 @@ pub fn run(
     let (account_id, created) = match ctx.import_service.resolve_account(account) {
         Ok(id) => (id, false),
         Err(_) if create_if_not_exists => {
-            let id = ctx
-                .import_service
-                .create_account(account, account_type, currency)?;
+            let id = AccountService::new(ctx.repository.clone()).create(
+                AccountFields::new(account, account_type),
+                currency.unwrap_or("USD"),
+                None,
+            )?;
             (id, true)
         }
         Err(e) => return Err(e),

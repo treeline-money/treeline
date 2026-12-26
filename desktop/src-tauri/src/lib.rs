@@ -1312,7 +1312,8 @@ async fn create_account(
     context_state: State<'_, TreelineContextState>,
 ) -> Result<String, String> {
     in_core(&encryption_state, &context_state, move |repository| {
-        AccountService::new(repository).create(fields, &currency, balance, day)
+        let balance = balance.map(|balance| (balance, day));
+        AccountService::new(repository).create(fields, &currency, balance)
     })
     .await
 }
