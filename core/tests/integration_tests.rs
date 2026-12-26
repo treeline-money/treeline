@@ -34,13 +34,12 @@ fn create_test_repo(temp_dir: &TempDir) -> Arc<DuckDbRepository> {
 
 /// Create a test account with a unique ID
 fn create_test_account(name: &str) -> Account {
-    Account::new(Uuid::new_v4(), name.to_string())
+    Account::new(name.to_string())
 }
 
 /// Create a test transaction
-fn create_test_transaction(account_id: Uuid, amount: i64, date: NaiveDate) -> Transaction {
+fn create_test_transaction(account_id: &str, amount: i64, date: NaiveDate) -> Transaction {
     Transaction::new(
-        Uuid::new_v4(),
         account_id,
         Decimal::new(amount, 2), // amount in cents, e.g., 1234 = $12.34
         date,
@@ -48,7 +47,7 @@ fn create_test_transaction(account_id: Uuid, amount: i64, date: NaiveDate) -> Tr
 }
 
 /// Create a balance snapshot with current time
-fn create_balance_snapshot(account_id: Uuid, balance: Decimal) -> BalanceSnapshot {
+fn create_balance_snapshot(account_id: &str, balance: Decimal) -> BalanceSnapshot {
     let now = Utc::now().naive_utc();
     BalanceSnapshot::new(account_id, balance, now, "sync")
 }
@@ -65,19 +64,19 @@ fn test_delete_account_removes_all_related_data() {
 
     // Create account with transactions and balance snapshots
     let account = create_test_account("Test Account");
-    let account_id = account.id;
+    let account_id = account.id.clone();
     repo.upsert_account(&account).unwrap();
 
     // Add transactions
     let date = NaiveDate::from_ymd_opt(2024, 1, 15).unwrap();
     for i in 0..5 {
-        let mut tx = create_test_transaction(account_id, (i + 1) * 1000, date);
+        let mut tx = create_test_transaction(&account_id, (i + 1) * 1000, date);
         tx.description = Some(format!("Transaction {}", i));
         repo.upsert_transaction(&tx).unwrap();
     }
 
     // Add balance snapshot
-    let snapshot = create_balance_snapshot(account_id, Decimal::new(5000, 2));
+    let snapshot = create_balance_snapshot(&account_id, Decimal::new(5000, 2));
     repo.add_balance_snapshot(&snapshot).unwrap();
 
     // Verify data exists
@@ -116,8 +115,8 @@ fn test_delete_account_no_orphans_on_nonexistent_account() {
     repo.upsert_account(&account2).unwrap();
 
     let date = NaiveDate::from_ymd_opt(2024, 1, 15).unwrap();
-    let tx1 = create_test_transaction(account1.id, 1000, date);
-    let tx2 = create_test_transaction(account2.id, 2000, date);
+    let tx1 = create_test_transaction(&account1.id, 1000, date);
+    let tx2 = create_test_transaction(&account2.id, 2000, date);
     repo.upsert_transaction(&tx1).unwrap();
     repo.upsert_transaction(&tx2).unwrap();
 
@@ -152,13 +151,13 @@ fn test_delete_account_isolation() {
 
     // 3 transactions for account1
     for i in 0..3 {
-        let tx = create_test_transaction(account1.id, i * 100, date);
+        let tx = create_test_transaction(&account1.id, i * 100, date);
         repo.upsert_transaction(&tx).unwrap();
     }
 
     // 2 transactions for account2
     for i in 0..2 {
-        let tx = create_test_transaction(account2.id, i * 200, date);
+        let tx = create_test_transaction(&account2.id, i * 200, date);
         repo.upsert_transaction(&tx).unwrap();
     }
 
@@ -197,7 +196,7 @@ fn test_backup_create_and_list() {
     repo.upsert_account(&account).unwrap();
 
     let date = NaiveDate::from_ymd_opt(2024, 1, 15).unwrap();
-    let tx = create_test_transaction(account.id, 5000, date);
+    let tx = create_test_transaction(&account.id, 5000, date);
     repo.upsert_transaction(&tx).unwrap();
 
     // Create backup service with repository (for checkpointing)
@@ -330,7 +329,7 @@ fn test_tag_apply_to_transactions() {
     repo.upsert_account(&account).unwrap();
 
     let date = NaiveDate::from_ymd_opt(2024, 1, 15).unwrap();
-    let tx = create_test_transaction(account.id, 1000, date);
+    let tx = create_test_transaction(&account.id, 1000, date);
     repo.upsert_transaction(&tx).unwrap();
 
     // Apply tags
@@ -362,7 +361,7 @@ fn test_tag_merge_additive() {
     repo.upsert_account(&account).unwrap();
 
     let date = NaiveDate::from_ymd_opt(2024, 1, 15).unwrap();
-    let mut tx = create_test_transaction(account.id, 1000, date);
+    let mut tx = create_test_transaction(&account.id, 1000, date);
     tx.tags = vec!["existing".to_string()];
     repo.upsert_transaction(&tx).unwrap();
 
@@ -399,7 +398,7 @@ fn test_tag_replace() {
     repo.upsert_account(&account).unwrap();
 
     let date = NaiveDate::from_ymd_opt(2024, 1, 15).unwrap();
-    let mut tx = create_test_transaction(account.id, 1000, date);
+    let mut tx = create_test_transaction(&account.id, 1000, date);
     tx.tags = vec!["old_tag".to_string()];
     repo.upsert_transaction(&tx).unwrap();
 
@@ -632,7 +631,7 @@ fn test_transaction_date_range() {
     ];
 
     for (i, date) in dates.iter().enumerate() {
-        let tx = create_test_transaction(account.id, (i + 1) as i64 * 1000, *date);
+        let tx = create_test_transaction(&account.id, (i + 1) as i64 * 1000, *date);
         repo.upsert_transaction(&tx).unwrap();
     }
 
@@ -656,8 +655,12 @@ fn test_balance_snapshot_ordering() {
     for i in 1i64..=5 {
         let base_time = chrono::DateTime::from_timestamp(1704067200 + i * 60, 0).unwrap();
         let snapshot_time = base_time.naive_utc();
-        let snapshot =
-            BalanceSnapshot::new(account.id, Decimal::new(i * 1000, 2), snapshot_time, "sync");
+        let snapshot = BalanceSnapshot::new(
+            &account.id,
+            Decimal::new(i * 1000, 2),
+            snapshot_time,
+            "sync",
+        );
         repo.add_balance_snapshot(&snapshot).unwrap();
     }
 
@@ -690,7 +693,7 @@ fn test_execute_custom_query() {
 
     let date = NaiveDate::from_ymd_opt(2024, 1, 15).unwrap();
     for i in 0..5 {
-        let mut tx = create_test_transaction(account.id, (i + 1) * 1000, date);
+        let mut tx = create_test_transaction(&account.id, (i + 1) * 1000, date);
         tx.description = Some(format!("Transaction {}", i));
         repo.upsert_transaction(&tx).unwrap();
     }
@@ -767,7 +770,7 @@ fn test_backfill_execute_bulk() {
     let base_date = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
     for i in 0..30 {
         let date = base_date + chrono::Duration::days(i);
-        let mut tx = create_test_transaction(account.id, -1000, date); // -$10.00
+        let mut tx = create_test_transaction(&account.id, -1000, date); // -$10.00
         tx.description = Some(format!("Day {} expense", i + 1));
         repo.upsert_transaction(&tx).unwrap();
     }
@@ -823,7 +826,7 @@ fn test_backfill_replaces_existing_snapshots() {
     repo.upsert_account(&account).unwrap();
 
     let date = NaiveDate::from_ymd_opt(2024, 3, 15).unwrap();
-    let mut tx = create_test_transaction(account.id, -5000, date);
+    let mut tx = create_test_transaction(&account.id, -5000, date);
     tx.description = Some("Test expense".to_string());
     repo.upsert_transaction(&tx).unwrap();
 
@@ -892,7 +895,7 @@ fn test_apply_rule() {
     .iter()
     .enumerate()
     {
-        let mut tx = create_test_transaction(account.id, (i as i64 + 1) * -1000, date);
+        let mut tx = create_test_transaction(&account.id, (i as i64 + 1) * -1000, date);
         tx.description = Some(desc.to_string());
         repo.upsert_transaction(&tx).unwrap();
         tx_ids.push(tx.id);
@@ -938,7 +941,7 @@ fn test_bulk_apply_tags_additive() {
     repo.upsert_account(&account).unwrap();
 
     let date = NaiveDate::from_ymd_opt(2024, 6, 1).unwrap();
-    let mut tx = create_test_transaction(account.id, -1000, date);
+    let mut tx = create_test_transaction(&account.id, -1000, date);
     tx.description = Some("Walmart groceries".to_string());
     tx.tags = vec!["existing-tag".to_string()];
     repo.upsert_transaction(&tx).unwrap();
@@ -946,7 +949,7 @@ fn test_bulk_apply_tags_additive() {
     // Apply new tags - should merge with existing
     let modified = repo
         .apply_rule(
-            Some(&[tx.id]),
+            Some(&[tx.id.clone()]),
             "description ILIKE '%walmart%'",
             &["new-tag".to_string()],
         )
@@ -988,7 +991,7 @@ fn test_apply_auto_tag_rules_bulk() {
     let mut tx_ids = Vec::new();
 
     for desc in &["Grocery store", "Gas station", "Grocery outlet"] {
-        let mut tx = create_test_transaction(account.id, -2000, date);
+        let mut tx = create_test_transaction(&account.id, -2000, date);
         tx.description = Some(desc.to_string());
         repo.upsert_transaction(&tx).unwrap();
         tx_ids.push(tx.id);

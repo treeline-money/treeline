@@ -557,7 +557,7 @@ fn test_hash_changes_after_push() {
     // Push database A
     let source_a = TempDir::new().unwrap();
     let repo_a = create_test_repo(&source_a);
-    let account = treeline_core::Account::new(uuid::Uuid::new_v4(), "Account A".to_string());
+    let account = treeline_core::Account::new("Account A".to_string());
     repo_a.upsert_account(&account).unwrap();
     repo_a.checkpoint().unwrap();
     drop(repo_a);
@@ -570,7 +570,7 @@ fn test_hash_changes_after_push() {
     // Push database B (different content)
     let source_b = TempDir::new().unwrap();
     let repo_b = create_test_repo(&source_b);
-    let account2 = treeline_core::Account::new(uuid::Uuid::new_v4(), "Account B".to_string());
+    let account2 = treeline_core::Account::new("Account B".to_string());
     repo_b.upsert_account(&account2).unwrap();
     repo_b.checkpoint().unwrap();
     drop(repo_b);
@@ -611,7 +611,7 @@ fn test_push_then_pull_roundtrip() {
     let source_repo = DuckDbRepository::new(&source_path, None).unwrap();
     source_repo.ensure_schema().unwrap();
 
-    let account = treeline_core::Account::new(uuid::Uuid::new_v4(), "Test Account".to_string());
+    let account = treeline_core::Account::new("Test Account".to_string());
     source_repo.upsert_account(&account).unwrap();
     source_repo.checkpoint().unwrap();
     drop(source_repo);

@@ -12,7 +12,7 @@ use uuid::Uuid;
 /// but any string is accepted.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Account {
-    pub id: Uuid,
+    pub id: String,
     pub name: String,
     pub nickname: Option<String>,
     pub account_type: Option<String>,
@@ -79,10 +79,10 @@ pub struct Account {
 
 impl Account {
     /// Create a new account with required fields
-    pub fn new(id: Uuid, name: impl Into<String>) -> Self {
+    pub fn new(name: impl Into<String>) -> Self {
         let now = Utc::now();
         Self {
-            id,
+            id: Uuid::new_v4().to_string(),
             name: name.into(),
             nickname: None,
             account_type: None,

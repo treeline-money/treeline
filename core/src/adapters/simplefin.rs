@@ -321,7 +321,7 @@ impl SimpleFINClient {
                         .naive_utc();
 
                     balance_snapshots.push(BalanceSnapshot::new(
-                        account.id,
+                        &account.id,
                         balance,
                         snapshot_time,
                         "sync",
@@ -424,7 +424,7 @@ impl SimpleFINClient {
 
         let now = Utc::now();
         Account {
-            id: Uuid::new_v4(),
+            id: Uuid::new_v4().to_string(),
             name: sf_account.name.clone(),
             nickname: None,
             currency: sf_account.currency.clone(),
@@ -488,8 +488,8 @@ impl SimpleFINClient {
 
         let now = Utc::now();
         Transaction {
-            id: Uuid::new_v4(),
-            account_id: Uuid::nil(), // Will be set by sync service after mapping
+            id: Uuid::new_v4().to_string(),
+            account_id: String::new(), // Will be set by sync service after mapping
             amount,
             description: sf_tx.description.clone(), // Core field mapped from sf_description
             notes: None,

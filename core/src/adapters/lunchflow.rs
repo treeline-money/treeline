@@ -325,7 +325,7 @@ impl LunchflowClient {
             match self.fetch_account_balance(&lf_account.id) {
                 Ok((balance, currency)) => {
                     balance_snapshots.push(BalanceSnapshot::new(
-                        account.id,
+                        &account.id,
                         balance,
                         Utc::now().naive_utc(),
                         "sync",
@@ -560,7 +560,7 @@ impl LunchflowClient {
 
         let now = Utc::now();
         Account {
-            id: Uuid::new_v4(),
+            id: Uuid::new_v4().to_string(),
             name: lf_account.name.clone(),
             nickname: None,
             currency: lf_account
@@ -622,8 +622,8 @@ impl LunchflowClient {
 
         let now = Utc::now();
         Transaction {
-            id: Uuid::new_v4(),
-            account_id: Uuid::nil(), // Will be set by sync service after mapping
+            id: Uuid::new_v4().to_string(),
+            account_id: String::new(), // Will be set by sync service after mapping
             amount: lf_tx.amount,
             description, // Core field mapped from lf_description
             notes: None,

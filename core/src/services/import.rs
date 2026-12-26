@@ -10,7 +10,6 @@ use regex::Regex;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use uuid::Uuid;
 
 use crate::adapters::duckdb::DuckDbRepository;
 use crate::config::{ColumnMappings, Config, ImportOptions as ConfigImportOptions, ImportProfile};
@@ -106,8 +105,6 @@ impl ImportService {
             .repository
             .get_account_by_id(account_id)?
             .context("Account not found")?;
-
-        let account_uuid = Uuid::parse_str(account_id).context("Invalid account ID")?;
 
         let file = CsvFile::read(file_path, options.skip_rows)?;
 
@@ -207,7 +204,7 @@ impl ImportService {
             let fingerprint =
                 generate_fingerprint(account_id, &date, &amount, description.as_deref());
 
-            let mut tx = Transaction::new(Uuid::new_v4(), account_uuid, amount, date);
+            let mut tx = Transaction::new(account_id, amount, date);
             tx.description = description;
             // Use dedicated csv_fingerprint column for deduplication
             tx.csv_fingerprint = Some(fingerprint.clone());
@@ -257,7 +254,7 @@ impl ImportService {
             .zip(options.anchor_date);
         let is_new = self.find_new(&transactions)?;
         let mut plan = self.plan_balances(
-            account_uuid,
+            account_id,
             &transactions,
             &is_new,
             end_of_day_balances,
@@ -387,7 +384,7 @@ impl ImportService {
         }
 
         // Collect IDs for auto-tagging
-        let new_tx_ids: Vec<Uuid> = new_transactions.iter().map(|tx| tx.id).collect();
+        let new_tx_ids: Vec<String> = new_transactions.iter().map(|tx| tx.id.clone()).collect();
 
         // A preview still shows what they would become.
         if options.keep_balances {
@@ -467,16 +464,15 @@ impl ImportService {
     /// would jump back and forth. Balances from before the file stay.
     fn plan_balances(
         &self,
-        account_id: Uuid,
+        account_id: &str,
         transactions: &[Transaction],
         is_new: &[bool],
         end_of_day_balances: HashMap<NaiveDate, Decimal>,
         known: Option<(Decimal, NaiveDate)>,
         existing: Vec<BalanceSnapshot>,
     ) -> Result<BalancePlan> {
-        let account = account_id.to_string();
         let mut in_file: HashMap<NaiveDate, usize> = HashMap::new();
-        let mut in_account = self.repository.count_csv_transactions_by_day(&account)?;
+        let mut in_account = self.repository.count_csv_transactions_by_day(account_id)?;
         for (tx, new) in transactions.iter().zip(is_new) {
             *in_file.entry(tx.transaction_date).or_default() += 1;
             *in_account.entry(tx.transaction_date).or_default() += *new as usize;
@@ -491,7 +487,7 @@ impl ImportService {
 
         let (balances, source) = match known {
             Some((balance, date)) if end_of_day_balances.is_empty() => {
-                let changes = self.changes_by_day(&account, transactions, is_new, whole_day)?;
+                let changes = self.changes_by_day(account_id, transactions, is_new, whole_day)?;
                 (
                     work_out_balances(changes, &in_file, balance, date),
                     "backfill",
@@ -601,24 +597,19 @@ impl ImportService {
         Ok(config.import_profiles.get(name).cloned())
     }
 
-    /// Resolve an account identifier (UUID or name) to an account UUID string.
+    /// Resolve an account identifier (id or name) to an account id.
     ///
     /// Accepts:
-    /// - A UUID string (verified to exist)
+    /// - An account id
     /// - An exact account name or nickname (case-insensitive)
     /// - A substring match (if exactly one account matches)
     ///
-    /// Returns the account UUID as a string, or an error with available accounts listed.
+    /// Returns the account id, or an error with available accounts listed.
     pub fn resolve_account(&self, account: &str) -> Result<String> {
-        // Try as UUID first
-        if Uuid::parse_str(account).is_ok() {
-            if self.repository.get_account_by_id(account)?.is_some() {
-                return Ok(account.to_string());
-            }
-            anyhow::bail!("Account not found with ID: {}", account);
-        }
-
         let accounts = self.repository.get_accounts()?;
+        if accounts.iter().any(|a| a.id == account) {
+            return Ok(account.to_string());
+        }
         let query = account.to_lowercase();
 
         // Exact match on name or nickname

@@ -7,7 +7,6 @@ use std::sync::Arc;
 use anyhow::Result;
 use chrono::{Duration, Utc};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::adapters::demo::DemoDataProvider;
 use crate::adapters::duckdb::DuckDbRepository;
@@ -216,12 +215,12 @@ impl SyncService {
     fn sync_issues(
         &self,
         issues: Vec<ProviderIssue>,
-        external_to_internal: &HashMap<String, Uuid>,
+        external_to_internal: &HashMap<String, String>,
     ) -> Vec<SyncIssue> {
         if issues.is_empty() {
             return Vec::new();
         }
-        let names: HashMap<Uuid, String> = self
+        let names: HashMap<String, String> = self
             .repository
             .get_accounts()
             .map(|accounts| {
@@ -327,7 +326,7 @@ impl SyncService {
         // Build map of provider external ID to internal account ID
         // Use provider-specific columns (sf_id/lf_id) for mapping
         let existing_accounts = self.repository.get_accounts()?;
-        let mut external_to_internal: HashMap<String, Uuid> = HashMap::new();
+        let mut external_to_internal: HashMap<String, String> = HashMap::new();
 
         for existing in &existing_accounts {
             // Get provider-specific ID column
@@ -340,12 +339,12 @@ impl SyncService {
             };
 
             if let Some(id) = ext_id {
-                external_to_internal.insert(id, existing.id);
+                external_to_internal.insert(id, existing.id.clone());
             }
         }
 
         // Track original account IDs for balance snapshot mapping
-        let mut orig_to_ext: HashMap<Uuid, String> = HashMap::new();
+        let mut orig_to_ext: HashMap<String, String> = HashMap::new();
         for account in &accounts_result.accounts {
             let ext_id = match name {
                 "simplefin" => account.sf_id.clone(),
@@ -356,7 +355,7 @@ impl SyncService {
             };
 
             if let Some(id) = ext_id {
-                orig_to_ext.insert(account.id, id);
+                orig_to_ext.insert(account.id.clone(), id);
             }
         }
 
@@ -418,12 +417,12 @@ impl SyncService {
                 }
             }
 
-            if let Some(&existing_id) = external_to_internal.get(&ext_id) {
+            if let Some(existing_id) = external_to_internal.get(&ext_id) {
                 // Existing account - update ID
-                account.id = existing_id;
+                account.id = existing_id.clone();
             } else {
                 // New account
-                external_to_internal.insert(ext_id, account.id);
+                external_to_internal.insert(ext_id, account.id.clone());
                 accounts_synced += 1;
             }
             accounts_to_upsert.push(account);
@@ -449,9 +448,9 @@ impl SyncService {
                             }
                         }
                     }
-                    if let Some(&internal_id) = external_to_internal.get(ext_id) {
+                    if let Some(internal_id) = external_to_internal.get(ext_id) {
                         let mut updated = snapshot;
-                        updated.account_id = internal_id;
+                        updated.account_id = internal_id.clone();
                         snapshots_to_insert.push(updated);
                     }
                 }
@@ -466,7 +465,9 @@ impl SyncService {
                 .is_err()
             {
                 for snapshot in &snapshots_to_insert {
-                    let _ = self.repository.add_balance_snapshot(snapshot);
+                    if let Err(e) = self.repository.add_balance_snapshot(snapshot) {
+                        provider_warnings.push(format!("A balance couldn't be saved: {e:#}"));
+                    }
                 }
             }
         }
@@ -601,7 +602,7 @@ impl SyncService {
         &self,
         provider: &dyn DataAggregationProvider,
         settings: &serde_json::Value,
-        external_to_internal: &HashMap<String, Uuid>,
+        external_to_internal: &HashMap<String, String>,
     ) -> Option<HoldingsSyncSummary> {
         let mut ext_ids: Vec<String> = holdings_enabled_accounts(settings)
             .into_iter()
@@ -628,7 +629,7 @@ impl SyncService {
         let today = Utc::now().date_naive();
         let keep_daily_from = today - Duration::days(HOLDINGS_DAILY_RETENTION_DAYS);
         for snapshot in &fetched.snapshots {
-            let Some(&account_id) = external_to_internal.get(&snapshot.provider_account_id) else {
+            let Some(account_id) = external_to_internal.get(&snapshot.provider_account_id) else {
                 continue;
             };
             match self.repository.save_holdings_snapshot(
@@ -665,7 +666,7 @@ impl SyncService {
         &self,
         provider_name: &str,
         transactions: Vec<(String, crate::domain::Transaction)>,
-        external_to_internal: &HashMap<String, Uuid>,
+        external_to_internal: &HashMap<String, String>,
         dry_run: bool,
     ) -> Result<(i64, i64, Vec<crate::services::tag::RuleFailure>)> {
         // 1. Map account IDs and collect provider IDs for bulk check
@@ -676,7 +677,7 @@ impl SyncService {
         for (ext_account_id, mut tx) in transactions {
             // Map to internal account ID
             let internal_account_id = match external_to_internal.get(&ext_account_id) {
-                Some(&id) => id,
+                Some(id) => id.clone(),
                 None => continue,
             };
             tx.account_id = internal_account_id;
@@ -726,7 +727,7 @@ impl SyncService {
 
         // 4. Bulk insert (single connection, single checkpoint)
         let auto_tag_failures = if !dry_run && !new_txs.is_empty() {
-            let new_tx_ids: Vec<Uuid> = new_txs.iter().map(|tx| tx.id).collect();
+            let new_tx_ids: Vec<String> = new_txs.iter().map(|tx| tx.id.clone()).collect();
             self.repository.bulk_insert_transactions(&new_txs)?;
 
             // Apply auto-tag rules to newly synced transactions

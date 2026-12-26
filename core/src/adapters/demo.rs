@@ -9,7 +9,6 @@ use std::f64::consts::PI;
 
 use chrono::{Datelike, Duration, NaiveDate, Utc};
 use rust_decimal::Decimal;
-use uuid::Uuid;
 
 use crate::domain::{
     Account, AllocationPart, BalanceSnapshot, Holding, HoldingsSnapshot, Transaction,
@@ -21,7 +20,7 @@ pub fn generate_demo_accounts() -> Vec<Account> {
 
     vec![
         Account {
-            id: Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap(),
+            id: "11111111-1111-1111-1111-111111111111".to_string(),
             name: "Primary Checking".to_string(),
             nickname: Some("Everyday Spending".to_string()),
             account_type: Some("depository".to_string()),
@@ -54,7 +53,7 @@ pub fn generate_demo_accounts() -> Vec<Account> {
             lf_status: None,
         },
         Account {
-            id: Uuid::parse_str("22222222-2222-2222-2222-222222222222").unwrap(),
+            id: "22222222-2222-2222-2222-222222222222".to_string(),
             name: "High-Yield Savings".to_string(),
             nickname: Some("Emergency Fund".to_string()),
             account_type: Some("depository".to_string()),
@@ -86,7 +85,7 @@ pub fn generate_demo_accounts() -> Vec<Account> {
             lf_status: None,
         },
         Account {
-            id: Uuid::parse_str("33333333-3333-3333-3333-333333333333").unwrap(),
+            id: "33333333-3333-3333-3333-333333333333".to_string(),
             name: "Sapphire Reserve".to_string(),
             nickname: Some("Travel Card".to_string()),
             account_type: Some("credit".to_string()),
@@ -118,7 +117,7 @@ pub fn generate_demo_accounts() -> Vec<Account> {
             lf_status: None,
         },
         Account {
-            id: Uuid::parse_str("44444444-4444-4444-4444-444444444444").unwrap(),
+            id: "44444444-4444-4444-4444-444444444444".to_string(),
             name: "Citi Double Cash".to_string(),
             nickname: Some("Cashback Card".to_string()),
             account_type: Some("credit".to_string()),
@@ -150,7 +149,7 @@ pub fn generate_demo_accounts() -> Vec<Account> {
             lf_status: None,
         },
         Account {
-            id: Uuid::parse_str("55555555-5555-5555-5555-555555555555").unwrap(),
+            id: "55555555-5555-5555-5555-555555555555".to_string(),
             name: "Individual Brokerage".to_string(),
             nickname: Some("Investments".to_string()),
             account_type: Some("investment".to_string()),
@@ -182,7 +181,7 @@ pub fn generate_demo_accounts() -> Vec<Account> {
             lf_status: None,
         },
         Account {
-            id: Uuid::parse_str("66666666-6666-6666-6666-666666666666").unwrap(),
+            id: "66666666-6666-6666-6666-666666666666".to_string(),
             name: "401(k)".to_string(),
             nickname: Some("Retirement".to_string()),
             account_type: Some("investment".to_string()),
@@ -220,9 +219,9 @@ pub fn generate_demo_accounts() -> Vec<Account> {
 pub fn generate_demo_transactions() -> Vec<Transaction> {
     let now = Utc::now();
     let today = now.date_naive();
-    let checking_id = Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
-    let credit_chase_id = Uuid::parse_str("33333333-3333-3333-3333-333333333333").unwrap();
-    let credit_citi_id = Uuid::parse_str("44444444-4444-4444-4444-444444444444").unwrap();
+    let checking_id = "11111111-1111-1111-1111-111111111111";
+    let credit_chase_id = "33333333-3333-3333-3333-333333333333";
+    let credit_citi_id = "44444444-4444-4444-4444-444444444444";
 
     let mut transactions = Vec::new();
 
@@ -446,14 +445,14 @@ pub fn generate_demo_transactions() -> Vec<Transaction> {
 }
 
 fn create_transaction(
-    account_id: Uuid,
+    account_id: &str,
     date: NaiveDate,
     amount: Decimal,
     description: &str,
     tags: Vec<String>,
     now: chrono::DateTime<Utc>,
 ) -> Transaction {
-    let mut tx = Transaction::new(Uuid::new_v4(), account_id, amount, date);
+    let mut tx = Transaction::new(account_id, amount, date);
     tx.description = Some(description.to_string());
     tx.tags = tags;
     tx.created_at = now;
@@ -489,7 +488,7 @@ pub fn generate_demo_balance_snapshots() -> Vec<BalanceSnapshot> {
     let now = Utc::now();
     let today = now.date_naive();
 
-    // Account configurations: (uuid, current_balance, balance_type, volatility)
+    // Account configurations: (id, current_balance, balance_type, volatility)
     let account_configs = [
         (
             "11111111-1111-1111-1111-111111111111",
@@ -532,8 +531,7 @@ pub fn generate_demo_balance_snapshots() -> Vec<BalanceSnapshot> {
     let mut snapshots = Vec::new();
     let mut rng = SimpleRng::new(42); // Fixed seed for reproducibility
 
-    for (uuid_str, current_balance, balance_type, volatility) in &account_configs {
-        let account_id = Uuid::parse_str(uuid_str).unwrap();
+    for (account_id, current_balance, balance_type, volatility) in &account_configs {
         let mut balance = *current_balance;
 
         // Generate 180 days of history going backward
@@ -613,7 +611,7 @@ pub fn generate_demo_balance_snapshots() -> Vec<BalanceSnapshot> {
             // Create snapshot at end of day
             let snapshot_time = date.and_hms_opt(23, 59, 59).unwrap();
             snapshots.push(BalanceSnapshot::new(
-                account_id,
+                *account_id,
                 Decimal::new((balance * 100.0).round() as i64, 2),
                 snapshot_time,
                 "sync",
@@ -630,9 +628,9 @@ pub fn generate_demo_balance_snapshots() -> Vec<BalanceSnapshot> {
 /// in demo mode and gives the query cookbook's budget queries rows to return.
 /// Demo investment holdings: (account, as_of, snapshot). Today's snapshots
 /// roughly match the demo balances; a snapshot from about a month ago shows history.
-pub fn generate_demo_holdings() -> Vec<(Uuid, NaiveDate, HoldingsSnapshot)> {
-    let brokerage = Uuid::parse_str("55555555-5555-5555-5555-555555555555").unwrap();
-    let retirement = Uuid::parse_str("66666666-6666-6666-6666-666666666666").unwrap();
+pub fn generate_demo_holdings() -> Vec<(&'static str, NaiveDate, HoldingsSnapshot)> {
+    let brokerage = "55555555-5555-5555-5555-555555555555";
+    let retirement = "66666666-6666-6666-6666-666666666666";
     let today = Utc::now().date_naive();
     let d = |cents: i64| Some(Decimal::new(cents, 2));
     let pos = |name: &str,
@@ -651,7 +649,7 @@ pub fn generate_demo_holdings() -> Vec<(Uuid, NaiveDate, HoldingsSnapshot)> {
         currency: Some("USD".to_string()),
         ..Default::default()
     };
-    let snapshot = |account: Uuid, holdings: Vec<Holding>| {
+    let snapshot = |account: &str, holdings: Vec<Holding>| {
         let total = holdings.iter().filter_map(|h| h.value).sum();
         HoldingsSnapshot {
             provider_account_id: account.to_string(),
@@ -902,7 +900,7 @@ impl DataAggregationProvider for DemoDataProvider {
         // Convert to (provider_account_id, Transaction) pairs
         // For demo mode, we use account name as the provider ID (matched in sync service)
         let accounts = generate_demo_accounts();
-        let account_id_to_name: std::collections::HashMap<Uuid, String> =
+        let account_id_to_name: std::collections::HashMap<String, String> =
             accounts.into_iter().map(|a| (a.id, a.name)).collect();
 
         let txs_with_ids: Vec<(String, Transaction)> = transactions
@@ -912,7 +910,7 @@ impl DataAggregationProvider for DemoDataProvider {
                 let provider_account_id = account_id_to_name
                     .get(&tx.account_id)
                     .cloned()
-                    .unwrap_or_else(|| tx.account_id.to_string());
+                    .unwrap_or_else(|| tx.account_id.clone());
                 (provider_account_id, tx)
             })
             .collect();

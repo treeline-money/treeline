@@ -12,7 +12,6 @@ use duckdb::{params, Connection};
 use rust_decimal::Decimal;
 use sqlparser::dialect::DuckDbDialect;
 use sqlparser::parser::Parser;
-use uuid::Uuid;
 
 use crate::domain::{
     Account, AllocationPart, AutoTagRule, BalanceSnapshot, Holding, HoldingsSnapshot, Transaction,
@@ -485,8 +484,7 @@ impl DuckDbRepository {
 
             let accounts = stmt
                 .query_map([], |row| Self::row_to_account(row))?
-                .filter_map(|r| r.ok())
-                .collect();
+                .collect::<duckdb::Result<_>>()?;
 
             Ok(accounts)
         })
@@ -505,19 +503,13 @@ impl DuckDbRepository {
     }
 
     fn row_to_account(row: &duckdb::Row) -> std::result::Result<Account, duckdb::Error> {
-        let id_str: String = row.get(0)?;
         // Note: column 5 (external_ids) is read but not used - kept for backwards compat
         let created_str: String = row.get(9).unwrap_or_default();
         let updated_str: String = row.get(10).unwrap_or_default();
         let sf_extra_json: Option<String> = row.get(23).ok();
 
-        // Parse UUID - if this fails, skip the row rather than creating a new UUID
-        let id = Uuid::parse_str(&id_str).map_err(|e| {
-            duckdb::Error::FromSqlConversionFailure(0, duckdb::types::Type::Text, Box::new(e))
-        })?;
-
         Ok(Account {
-            id,
+            id: row.get(0)?,
             name: row.get(1).unwrap_or_default(),
             nickname: row.get(2).ok(),
             account_type: row.get::<_, Option<String>>(3).ok().flatten(),
@@ -759,8 +751,7 @@ impl DuckDbRepository {
 
             let transactions = stmt
                 .query_map([], |row| Self::row_to_transaction(row))?
-                .filter_map(|r| r.ok())
-                .collect();
+                .collect::<duckdb::Result<_>>()?;
 
             Ok(transactions)
         })
@@ -777,8 +768,7 @@ impl DuckDbRepository {
 
             let transactions = stmt
                 .query_map([account_id], |row| Self::row_to_transaction(row))?
-                .filter_map(|r| r.ok())
-                .collect();
+                .collect::<duckdb::Result<_>>()?;
 
             Ok(transactions)
         })
@@ -819,7 +809,7 @@ impl DuckDbRepository {
     /// Returns the number of positions stored.
     pub fn save_holdings_snapshot(
         &self,
-        account_id: Uuid,
+        account_id: &str,
         as_of: NaiveDate,
         snapshot: &HoldingsSnapshot,
         source: &str,
@@ -837,7 +827,7 @@ impl DuckDbRepository {
                      WHERE s.account_id = ? AND p.security_key LIKE 'name:%'",
                 )?;
                 let rows = stmt.query_map(params![account], |r| r.get::<_, String>(0))?;
-                rows.filter_map(|r| r.ok()).collect()
+                rows.collect::<duckdb::Result<_>>()?
             };
 
             let mut merged: std::collections::BTreeMap<String, Holding> =
@@ -946,8 +936,7 @@ impl DuckDbRepository {
                         (r.get::<_, String>(1)?, r.get::<_, i64>(2)?),
                     ))
                 })?
-                .filter_map(|r| r.ok())
-                .collect();
+                .collect::<duckdb::Result<_>>()?;
             Ok(rows)
         })
     }
@@ -979,12 +968,10 @@ impl DuckDbRepository {
                         r.get::<_, Option<String>>(2)?,
                         r.get::<_, Option<String>>(3)?,
                         r.get::<_, Option<String>>(4)?,
-                        r.get::<_, Option<String>>(5)?,
+                        r.get::<_, Option<String>>(5)?.and_then(|v| v.parse().ok()),
                     ))
                 })?
-                .filter_map(|r| r.ok())
-                .map(|(a, k, n, t, c, v)| (a, k, n, t, c, v.and_then(|v| v.parse().ok())))
-                .collect();
+                .collect::<duckdb::Result<_>>()?;
             Ok(rows)
         })
     }
@@ -1121,16 +1108,14 @@ impl DuckDbRepository {
     }
 
     /// IDs of accounts that have at least one (non-deleted) transaction.
-    pub fn get_account_ids_with_transactions(&self) -> Result<std::collections::HashSet<Uuid>> {
+    pub fn get_account_ids_with_transactions(&self) -> Result<std::collections::HashSet<String>> {
         self.with_connection(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT DISTINCT account_id::VARCHAR FROM sys_transactions WHERE deleted_at IS NULL",
             )?;
             let ids = stmt
                 .query_map([], |row| row.get::<_, String>(0))?
-                .filter_map(|r| r.ok())
-                .filter_map(|s| Uuid::parse_str(&s).ok())
-                .collect();
+                .collect::<duckdb::Result<_>>()?;
             Ok(ids)
         })
     }
@@ -1164,8 +1149,6 @@ impl DuckDbRepository {
     }
 
     fn row_to_transaction(row: &duckdb::Row) -> std::result::Result<Transaction, duckdb::Error> {
-        let id_str: String = row.get(0)?;
-        let account_id_str: String = row.get(1)?;
         let amount = read_decimal(row, 2)?;
         let tx_date_str: String = row.get(5).unwrap_or_default();
         let posted_date_str: String = row.get(6).unwrap_or_default();
@@ -1173,23 +1156,14 @@ impl DuckDbRepository {
         let tags = read_tags(row, 7)?;
 
         // Note: column 8 (external_ids) is in the query but not used - kept for backwards compat
-        let parent_id_str: Option<String> = row.get(10).ok();
         let created_str: String = row.get(11).unwrap_or_default();
         let updated_str: String = row.get(12).unwrap_or_default();
         let sf_extra_json: Option<String> = row.get(23).ok();
         let lf_date_str: Option<String> = row.get(28).ok();
 
-        // Parse UUIDs - if these fail, skip the row rather than creating new UUIDs
-        let id = Uuid::parse_str(&id_str).map_err(|e| {
-            duckdb::Error::FromSqlConversionFailure(0, duckdb::types::Type::Text, Box::new(e))
-        })?;
-        let account_id = Uuid::parse_str(&account_id_str).map_err(|e| {
-            duckdb::Error::FromSqlConversionFailure(1, duckdb::types::Type::Text, Box::new(e))
-        })?;
-
         Ok(Transaction {
-            id,
-            account_id,
+            id: row.get(0)?,
+            account_id: row.get(1)?,
             amount,
             description: row.get(3).ok(),
             notes: row.get(4).ok(),
@@ -1197,7 +1171,7 @@ impl DuckDbRepository {
             posted_date: parse_date(&posted_date_str),
             tags,
             deleted_at: None,
-            parent_transaction_id: parent_id_str.and_then(|s| Uuid::parse_str(&s).ok()),
+            parent_transaction_id: row.get(10).ok(),
             created_at: parse_timestamp(&created_str),
             updated_at: parse_timestamp(&updated_str),
             // CSV Import tracking (columns 13-14)
@@ -1297,7 +1271,7 @@ impl DuckDbRepository {
                     tx.transaction_date.to_string(),
                     tx.posted_date.to_string(),
                     external_ids,
-                    tx.parent_transaction_id.map(|id| id.to_string()),
+                    tx.parent_transaction_id,
                     tx.created_at.to_rfc3339(),
                     tx.updated_at.to_rfc3339(),
                     tx.csv_fingerprint,
@@ -1659,8 +1633,7 @@ impl DuckDbRepository {
 
             let duplicates: Vec<String> = stmt
                 .query_map([], |row| row.get(0))?
-                .filter_map(|r| r.ok())
-                .collect();
+                .collect::<duckdb::Result<_>>()?;
 
             Ok(duplicates)
         })
@@ -1679,8 +1652,7 @@ impl DuckDbRepository {
 
             let duplicates: Vec<String> = stmt
                 .query_map([], |row| row.get(0))?
-                .filter_map(|r| r.ok())
-                .collect();
+                .collect::<duckdb::Result<_>>()?;
 
             Ok(duplicates)
         })
@@ -1731,27 +1703,14 @@ impl DuckDbRepository {
 
     pub fn get_balance_snapshots(&self, account_id: Option<&str>) -> Result<Vec<BalanceSnapshot>> {
         self.with_connection(|conn| {
-            // Cast TIMESTAMP and balance columns to VARCHAR so they can be read as strings with full precision
-            let sql = if account_id.is_some() {
-                "SELECT snapshot_id, account_id, balance::VARCHAR, snapshot_time::VARCHAR, source, created_at::VARCHAR, updated_at::VARCHAR
-                 FROM sys_balance_snapshots WHERE account_id = ? ORDER BY snapshot_time DESC"
-            } else {
-                "SELECT snapshot_id, account_id, balance::VARCHAR, snapshot_time::VARCHAR, source, created_at::VARCHAR, updated_at::VARCHAR
-                 FROM sys_balance_snapshots ORDER BY snapshot_time DESC"
-            };
-
-            let mut stmt = conn.prepare(sql)?;
-
-            let snapshots = if let Some(aid) = account_id {
-                stmt.query_map([aid], |row| Ok(Self::row_to_balance_snapshot(row)))?
-                    .filter_map(|r| r.ok())
-                    .collect()
-            } else {
-                stmt.query_map([], |row| Ok(Self::row_to_balance_snapshot(row)))?
-                    .filter_map(|r| r.ok())
-                    .collect()
-            };
-
+            let mut stmt = conn.prepare(
+                "SELECT snapshot_id, account_id, balance, snapshot_time::VARCHAR, source, created_at::VARCHAR, updated_at::VARCHAR
+                 FROM sys_balance_snapshots WHERE account_id = COALESCE(?, account_id)
+                 ORDER BY snapshot_time DESC",
+            )?;
+            let snapshots = stmt
+                .query_map([account_id], Self::row_to_balance_snapshot)?
+                .collect::<duckdb::Result<_>>()?;
             Ok(snapshots)
         })
     }
@@ -1779,23 +1738,20 @@ impl DuckDbRepository {
         })
     }
 
-    fn row_to_balance_snapshot(row: &duckdb::Row) -> BalanceSnapshot {
-        let account_id_str: String = row.get(1).unwrap_or_default();
-        let balance_str: String = row.get(2).unwrap_or_default();
-        let snapshot_time_str: String = row.get(3).unwrap_or_default();
-        let source: Option<String> = row.get(4).ok();
-        let created_str: String = row.get(5).unwrap_or_default();
-        let updated_str: String = row.get(6).unwrap_or_default();
-
-        BalanceSnapshot {
-            id: row.get(0).unwrap_or_default(),
-            account_id: Uuid::parse_str(&account_id_str).unwrap_or_else(|_| Uuid::new_v4()),
-            balance: Decimal::from_str_exact(&balance_str).unwrap_or_default(),
-            snapshot_time: parse_naive_datetime(&snapshot_time_str),
-            source,
-            created_at: parse_timestamp(&created_str),
-            updated_at: parse_timestamp(&updated_str),
-        }
+    fn row_to_balance_snapshot(row: &duckdb::Row) -> duckdb::Result<BalanceSnapshot> {
+        let time: String = row.get(3)?;
+        let time = NaiveDateTime::parse_from_str(&time, TIMESTAMP).map_err(|e| {
+            duckdb::Error::FromSqlConversionFailure(3, duckdb::types::Type::Text, Box::new(e))
+        })?;
+        Ok(BalanceSnapshot {
+            id: row.get(0)?,
+            account_id: row.get(1)?,
+            balance: read_decimal(row, 2)?,
+            snapshot_time: time,
+            source: row.get(4)?,
+            created_at: parse_timestamp(&row.get::<_, String>(5).unwrap_or_default()),
+            updated_at: parse_timestamp(&row.get::<_, String>(6).unwrap_or_default()),
+        })
     }
 
     // === Query operations ===
@@ -2312,8 +2268,7 @@ impl DuckDbRepository {
                         serde_json::from_str(&settings_json).unwrap_or(serde_json::json!({}));
                     Ok(Integration { name, settings })
                 })?
-                .filter_map(|r| r.ok())
-                .collect();
+                .collect::<duckdb::Result<_>>()?;
 
             Ok(integrations)
         })
@@ -2395,12 +2350,9 @@ impl DuckDbRepository {
                 "SELECT integration_name, strftime(last_synced_at, '%Y-%m-%dT%H:%M:%SZ')
                  FROM sys_integrations ORDER BY integration_name",
             )?;
-            // Skip unreadable rows rather than failing all of `status`,
-            // matching get_integrations.
             let rows = stmt
                 .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-                .filter_map(|r| r.ok())
-                .collect();
+                .collect::<duckdb::Result<_>>()?;
             Ok(rows)
         })
     }
@@ -2558,8 +2510,7 @@ impl DuckDbRepository {
 
             let orphans: Vec<String> = stmt
                 .query_map([], |row| row.get(0))?
-                .filter_map(|r| r.ok())
-                .collect();
+                .collect::<duckdb::Result<_>>()?;
 
             Ok(orphans)
         })
@@ -2575,8 +2526,7 @@ impl DuckDbRepository {
 
             let orphans: Vec<String> = stmt
                 .query_map([], |row| row.get(0))?
-                .filter_map(|r| r.ok())
-                .collect();
+                .collect::<duckdb::Result<_>>()?;
 
             Ok(orphans)
         })
@@ -2625,8 +2575,7 @@ impl DuckDbRepository {
                         amount
                     ))
                 })?
-                .filter_map(|r| r.ok())
-                .collect();
+                .collect::<duckdb::Result<_>>()?;
 
             Ok(results)
         })
@@ -2703,10 +2652,10 @@ impl DuckDbRepository {
     /// all of them. Returns the ones that didn't have all the tags yet.
     pub fn apply_rule(
         &self,
-        tx_ids: Option<&[Uuid]>,
+        tx_ids: Option<&[String]>,
         sql_condition: &str,
         tags: &[String],
-    ) -> Result<Vec<Uuid>> {
+    ) -> Result<Vec<String>> {
         if tx_ids.is_some_and(|ids| ids.is_empty()) || tags.is_empty() {
             return Ok(Vec::new());
         }
@@ -2714,7 +2663,7 @@ impl DuckDbRepository {
         self.with_connection_write(|conn| {
             let among = match tx_ids {
                 Some(ids) => {
-                    let ids: Vec<String> = ids.iter().map(|id| format!("'{id}'")).collect();
+                    let ids: Vec<String> = ids.iter().map(|id| quote(id)).collect();
                     format!("transaction_id IN ({})", ids.join(", "))
                 }
                 None => "true".to_string(),
@@ -2738,10 +2687,7 @@ impl DuckDbRepository {
             let changed = stmt
                 .query_map([], |row| row.get::<_, String>(0))?
                 .collect::<duckdb::Result<Vec<_>>>()?;
-            Ok(changed
-                .iter()
-                .map(|id| Uuid::parse_str(id).unwrap_or_default())
-                .collect())
+            Ok(changed)
         })
     }
 
@@ -2818,41 +2764,17 @@ pub struct Integration {
 
 // Helper functions
 
+/// How DuckDB writes a timestamp
+const TIMESTAMP: &str = "%Y-%m-%d %H:%M:%S%.f";
+
 fn parse_timestamp(s: &str) -> DateTime<Utc> {
-    NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f")
+    NaiveDateTime::parse_from_str(s, TIMESTAMP)
         .map(|time| time.and_utc())
         .unwrap_or_else(|_| Utc::now())
 }
 
 fn parse_date(s: &str) -> NaiveDate {
     NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap_or_else(|_| Utc::now().date_naive())
-}
-
-fn parse_naive_datetime(s: &str) -> NaiveDateTime {
-    // Try parsing with timezone first (e.g., "2026-01-14T23:59:59+00:00")
-    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
-        return dt.naive_utc();
-    }
-    // Strip timezone suffix if present (e.g., "+00:00") and parse as naive
-    let s_stripped = if s.len() > 6 && (s.contains('+') || s.ends_with('Z')) {
-        s.trim_end_matches('Z')
-            .rsplit_once('+')
-            .map(|(base, _)| base)
-            .or_else(|| {
-                s.rsplit_once('-')
-                    .filter(|(base, tz)| base.len() > 10 && tz.contains(':'))
-                    .map(|(base, _)| base)
-            })
-            .unwrap_or(s)
-    } else {
-        s
-    };
-    // Try various timestamp formats that DuckDB might produce
-    NaiveDateTime::parse_from_str(s_stripped, "%Y-%m-%dT%H:%M:%S")
-        .or_else(|_| NaiveDateTime::parse_from_str(s_stripped, "%Y-%m-%d %H:%M:%S%.f"))
-        .or_else(|_| NaiveDateTime::parse_from_str(s_stripped, "%Y-%m-%d %H:%M:%S"))
-        .or_else(|_| NaiveDateTime::parse_from_str(s_stripped, "%Y-%m-%dT%H:%M:%S%.f"))
-        .unwrap_or_else(|_| Utc::now().naive_utc())
 }
 
 /// Format tags as a DuckDB array literal: ['tag1', 'tag2']
@@ -2946,7 +2868,7 @@ fn insert_transactions(conn: &Connection, transactions: &[Transaction]) -> Resul
             tx.transaction_date.to_string(),
             tx.posted_date.to_string(),
             serde_json::to_string(&tx.tags)?,
-            tx.parent_transaction_id.map(|id| id.to_string()),
+            tx.parent_transaction_id,
             tx.created_at.to_rfc3339(),
             tx.updated_at.to_rfc3339(),
             tx.csv_fingerprint,

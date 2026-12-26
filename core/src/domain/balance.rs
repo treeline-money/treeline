@@ -12,7 +12,7 @@ use uuid::Uuid;
 pub struct BalanceSnapshot {
     /// Not always a UUID: anything can be written with SQL.
     pub id: String,
-    pub account_id: Uuid,
+    pub account_id: String,
     pub balance: Decimal,
     /// When the balance was captured (naive datetime, local time)
     pub snapshot_time: NaiveDateTime,
@@ -24,7 +24,7 @@ pub struct BalanceSnapshot {
 
 impl BalanceSnapshot {
     pub fn new(
-        account_id: Uuid,
+        account_id: impl Into<String>,
         balance: Decimal,
         snapshot_time: NaiveDateTime,
         source: &str,
@@ -32,7 +32,7 @@ impl BalanceSnapshot {
         let now = Utc::now();
         Self {
             id: Uuid::new_v4().to_string(),
-            account_id,
+            account_id: account_id.into(),
             balance,
             snapshot_time,
             created_at: now,

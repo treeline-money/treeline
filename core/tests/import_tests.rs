@@ -9,7 +9,8 @@ use treeline_core::config::ColumnMappings;
 use treeline_core::domain::BalanceSnapshot;
 use treeline_core::services::import::ImportResult;
 use treeline_core::services::{
-    AccountFields, AccountService, ImportOptions, ImportService, NumberFormat,
+    AccountFields, AccountService, ImportOptions, ImportService, NumberFormat, SplitPart,
+    TagService, TransactionService,
 };
 
 fn new_account(
@@ -376,8 +377,7 @@ fn importing_again_adds_only_whats_new() {
 
 fn save_balance(bank: &Bank, day: &str, balance: &str, source: &str) {
     let time = format!("{day}T23:59:59.999999").parse().unwrap();
-    let account = bank.account.parse().unwrap();
-    let snapshot = BalanceSnapshot::new(account, balance.parse().unwrap(), time, source);
+    let snapshot = BalanceSnapshot::new(&bank.account, balance.parse().unwrap(), time, source);
     bank.repo.add_balance_snapshot(&snapshot).unwrap();
 }
 
@@ -486,8 +486,7 @@ fn a_file_is_right_about_the_days_it_covers() {
 /// Two balances with the same id, which the database refuses
 fn impossible_balances(bank: &Bank) -> Vec<BalanceSnapshot> {
     let time = "2026-04-01T12:00:00".parse().unwrap();
-    let account = bank.account.parse().unwrap();
-    vec![BalanceSnapshot::new(account, 5.into(), time, "sync"); 2]
+    vec![BalanceSnapshot::new(&bank.account, 5.into(), time, "sync"); 2]
 }
 
 #[test]
@@ -507,6 +506,73 @@ fn balances_written_with_sql_are_replaced_and_put_back() {
     bank.service.undo(&result.undo.unwrap()).unwrap();
     assert_eq!(sources(&bank), before);
     assert_eq!(ids(), ["manual-2026-04-02"]);
+}
+
+/// AI tools choose their own ids.
+fn add_with_sql(bank: &Bank, id: &str, day: &str, amount: i64) {
+    let account = &bank.account;
+    let sql = format!(
+        "INSERT INTO sys_transactions (transaction_id, account_id, amount, description, transaction_date, posted_date, tags, created_at, updated_at)
+         VALUES ('{id}', '{account}', {amount}, 'roof', '{day}', '{day}', [], now()::TIMESTAMP, now()::TIMESTAMP)"
+    );
+    bank.repo.execute_sql(&sql).unwrap();
+}
+
+#[test]
+fn recalculating_counts_transactions_written_with_sql() {
+    let bank = Bank::new("USD");
+    save_balance(&bank, "2026-04-01", "0", "sync");
+    add_with_sql(&bank, "roof-2026", "2026-04-02", -30);
+    let service = treeline_core::services::BalanceService::new(bank.repo.clone());
+    let day = "2026-04-30".parse().unwrap();
+    service
+        .backfill_execute(&bank.account, 70.into(), day, None, None)
+        .unwrap();
+    assert_eq!(bank.balances(), ["2026-04-01 100.00", "2026-04-02 70.00"]);
+}
+
+#[test]
+fn transactions_written_with_sql_can_be_changed() {
+    let bank = Bank::new("USD");
+    add_with_sql(&bank, "roof-2026", "2026-04-02", -30);
+    let tags = TagService::new(bank.repo.clone());
+    for replace in [false, true] {
+        let result = tags.apply_tags(&["roof-2026".to_string()], &["home".to_string()], replace);
+        assert_eq!(result.unwrap().succeeded, 1);
+        let result = tags.apply_tags(&["roof-2025".to_string()], &["home".to_string()], replace);
+        assert_eq!(result.unwrap().failed, 1);
+    }
+
+    let service = TransactionService::new(bank.repo.clone());
+    let part = |amount: i64| SplitPart {
+        amount: amount.into(),
+        description: None,
+    };
+    let parts = service.split("roof-2026", &[part(-10), part(-20)]).unwrap();
+    assert_eq!(parts[0].tags, ["home"]);
+    service.unsplit("roof-2026").unwrap();
+    assert_eq!(
+        bank.rows("SELECT transaction_id FROM transactions"),
+        ["roof-2026"]
+    );
+}
+
+#[test]
+fn accounts_written_with_sql_work_like_any_other() {
+    let mut bank = Bank::new("USD");
+    let sql =
+        "INSERT INTO sys_accounts (account_id, name, currency, is_manual, created_at, updated_at)
+               VALUES ('my-house', 'House', 'USD', true, now()::TIMESTAMP, now()::TIMESTAMP)";
+    bank.repo.execute_sql(sql).unwrap();
+    assert_eq!(bank.repo.get_accounts().unwrap().len(), 2);
+    for name in ["my-house", "House"] {
+        assert_eq!(bank.service.resolve_account(name).unwrap(), "my-house");
+    }
+    bank.account = "my-house".to_string();
+    let csv = "Date,Amount,Description,Balance\n2026-04-03,-5.00,paint,95.00\n";
+    assert_eq!(bank.import(csv).imported, 1);
+    assert_eq!(bank.import(csv).imported, 0);
+    assert_eq!(bank.balances(), ["2026-04-03 95.00"]);
 }
 
 #[test]
@@ -537,7 +603,7 @@ fn nothing_changes_when_balances_cant_be_saved() {
         .get_transactions_by_account(&bank.account)
         .unwrap();
     for tx in &mut transactions {
-        tx.id = uuid::Uuid::new_v4();
+        tx.id = uuid::Uuid::new_v4().to_string();
     }
     bank.repo
         .save_import(&transactions, &undo.balances_added, &impossible)
@@ -550,8 +616,7 @@ fn recalculating_shows_what_a_day_ended_on() {
     let bank = Bank::new("USD");
     for (time, balance) in [("08:00:00", 10), ("20:00:00", 30), ("12:00:00", 20)] {
         let time = format!("2026-04-01T{time}").parse().unwrap();
-        let account = bank.account.parse().unwrap();
-        let snapshot = BalanceSnapshot::new(account, balance.into(), time, "sync");
+        let snapshot = BalanceSnapshot::new(&bank.account, balance.into(), time, "sync");
         bank.repo.add_balance_snapshot(&snapshot).unwrap();
     }
     let service = treeline_core::services::BalanceService::new(bank.repo.clone());
@@ -799,10 +864,8 @@ fn calculated_balances_keep_their_cents() {
 #[test]
 fn fingerprints_never_change() {
     let mut bank = Bank::new("USD");
-    let account = treeline_core::domain::Account::new(
-        "11111111-1111-1111-1111-111111111111".parse().unwrap(),
-        "A",
-    );
+    let mut account = treeline_core::domain::Account::new("A");
+    account.id = "11111111-1111-1111-1111-111111111111".to_string();
     bank.repo.upsert_account(&account).unwrap();
     bank.account = account.id.to_string();
     bank.import(

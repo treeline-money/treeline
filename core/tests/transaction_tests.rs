@@ -107,15 +107,19 @@ fn tags_set_by_hand_dont_count_as_a_rules() {
     let [a, b, c] = ["a", "b", "c"].map(|name| ledger.add(name, "-1.00", &["old"]).id);
     ledger
         .repo
-        .apply_rule(Some(&[a, b, c]), "true", &["rule".to_string()])
+        .apply_rule(
+            Some(&[a.clone(), b.clone(), c.clone()]),
+            "true",
+            &["rule".to_string()],
+        )
         .unwrap();
-    let change = |id: uuid::Uuid, tags: &[&str]| TagChange {
+    let change = |id: &str, tags: &[&str]| TagChange {
         transaction_id: id.to_string(),
         tags: tags.iter().map(|t| t.to_string()).collect(),
     };
     ledger
         .service
-        .set_tags(&[change(a, &["it's", "x, y"]), change(b, &[])])
+        .set_tags(&[change(&a, &["it's", "x, y"]), change(&b, &[])])
         .unwrap();
     let shown = ledger.shown();
     assert_eq!(
@@ -126,11 +130,11 @@ fn tags_set_by_hand_dont_count_as_a_rules() {
             r#"c -1.00 ["old", "rule"]"#
         ]
     );
-    let by_rule = |id: uuid::Uuid| {
+    let by_rule = |id: &String| {
         let tx = ledger.repo.get_transaction_by_id(&id.to_string()).unwrap();
         tx.unwrap().tags_auto_applied
     };
-    assert_eq!([a, b, c].map(by_rule), [false, false, true]);
+    assert_eq!([&a, &b, &c].map(by_rule), [false, false, true]);
 }
 
 #[test]
@@ -177,8 +181,8 @@ fn a_split_that_isnt_right_changes_nothing() {
 
     // The parts can't be saved: the original has to stay.
     let mut orphan = ledger.repo.get_transactions().unwrap().remove(0);
-    orphan.id = uuid::Uuid::new_v4();
-    orphan.account_id = uuid::Uuid::new_v4();
+    orphan.id = uuid::Uuid::new_v4().to_string();
+    orphan.account_id = uuid::Uuid::new_v4().to_string();
     assert!(ledger.repo.split_transaction(&whole, &[orphan]).is_err());
     assert_eq!(ledger.shown(), ["Costco -100.00 []"]);
 }

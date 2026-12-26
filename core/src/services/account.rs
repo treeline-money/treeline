@@ -6,7 +6,6 @@ use anyhow::{ensure, Result};
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use serde::Deserialize;
-use uuid::Uuid;
 
 use super::balance::typed_snapshot;
 use crate::adapters::duckdb::DuckDbRepository;
@@ -74,7 +73,7 @@ impl AccountService {
         balance: Option<(Decimal, NaiveDate)>,
     ) -> Result<String> {
         let fields = fields.cleaned()?;
-        let mut account = Account::new(Uuid::new_v4(), fields.name);
+        let mut account = Account::new(fields.name);
         account.nickname = fields.nickname;
         account.institution_name = fields.institution_name;
         account.account_type = fields.account_type;

@@ -9,8 +9,8 @@ use uuid::Uuid;
 /// A single financial transaction belonging to an account
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Transaction {
-    pub id: Uuid,
-    pub account_id: Uuid,
+    pub id: String,
+    pub account_id: String,
     pub amount: Decimal,
     pub description: Option<String>,
     /// Free-form user-editable annotation
@@ -24,7 +24,7 @@ pub struct Transaction {
     /// Soft delete timestamp
     pub deleted_at: Option<DateTime<Utc>>,
     /// Parent transaction ID for splits
-    pub parent_transaction_id: Option<Uuid>,
+    pub parent_transaction_id: Option<String>,
 
     // =========================================================================
     // CSV Import tracking
@@ -87,11 +87,15 @@ pub struct Transaction {
 
 impl Transaction {
     /// Create a new transaction with required fields
-    pub fn new(id: Uuid, account_id: Uuid, amount: Decimal, transaction_date: NaiveDate) -> Self {
+    pub fn new(
+        account_id: impl Into<String>,
+        amount: Decimal,
+        transaction_date: NaiveDate,
+    ) -> Self {
         let now = Utc::now();
         Self {
-            id,
-            account_id,
+            id: Uuid::new_v4().to_string(),
+            account_id: account_id.into(),
             amount,
             description: None,
             notes: None,

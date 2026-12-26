@@ -85,7 +85,7 @@ impl BalanceService {
         let balances: Vec<BalanceSnapshot> = days
             .iter()
             .map(|(date, day)| {
-                BalanceSnapshot::new(account.id, day.balance, end_of_day(*date), "backfill")
+                BalanceSnapshot::new(&account.id, day.balance, end_of_day(*date), "backfill")
             })
             .collect();
         let replaced = match (days.last(), days.first()) {
@@ -159,7 +159,7 @@ impl Day {
 /// A balance someone typed in for the end of a day.
 pub(crate) fn typed_snapshot(account: &Account, typed: Decimal, day: NaiveDate) -> BalanceSnapshot {
     BalanceSnapshot::new(
-        account.id,
+        &account.id,
         account.stored_balance(typed),
         day.and_hms_opt(23, 59, 59).unwrap(),
         "manual",

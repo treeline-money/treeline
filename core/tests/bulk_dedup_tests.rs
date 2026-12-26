@@ -44,9 +44,9 @@ fn setup_test_env() -> (TempDir, Arc<DuckDbRepository>, PathBuf) {
 }
 
 /// Create a test account
-fn create_test_account(repo: &DuckDbRepository, name: &str) -> Uuid {
+fn create_test_account(repo: &DuckDbRepository, name: &str) -> String {
     let account = Account {
-        id: Uuid::new_v4(),
+        id: Uuid::new_v4().to_string(),
         name: name.to_string(),
         nickname: None,
         account_type: Some("checking".to_string()),
@@ -242,8 +242,7 @@ fn test_bulk_insert_transactions() {
     let mut transactions: Vec<Transaction> = Vec::new();
     for i in 0..100 {
         let mut tx = Transaction::new(
-            Uuid::new_v4(),
-            account_id,
+            &account_id,
             Decimal::new((i + 1) * 100, 2), // $1.00, $2.00, etc.
             NaiveDate::from_ymd_opt(2024, 1, 1).unwrap() + chrono::Duration::days(i),
         );
@@ -284,8 +283,7 @@ fn test_get_existing_sf_ids() {
     let mut transactions: Vec<Transaction> = Vec::new();
     for i in 0..10 {
         let mut tx = Transaction::new(
-            Uuid::new_v4(),
-            account_id,
+            &account_id,
             Decimal::new(100, 2),
             NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
         );
@@ -336,8 +334,7 @@ fn test_get_existing_lf_ids() {
     let mut transactions: Vec<Transaction> = Vec::new();
     for i in 0..10 {
         let mut tx = Transaction::new(
-            Uuid::new_v4(),
-            account_id,
+            &account_id,
             Decimal::new(100, 2),
             NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
         );
@@ -372,8 +369,7 @@ fn test_check_duplicate_sf_ids() {
     // We'll use upsert_transaction to bypass the bulk insert's ON CONFLICT
     for i in 0..5 {
         let mut tx = Transaction::new(
-            Uuid::new_v4(),
-            account_id,
+            &account_id,
             Decimal::new(100, 2),
             NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
         );
@@ -384,8 +380,7 @@ fn test_check_duplicate_sf_ids() {
     // Insert duplicates (different transaction IDs, same sf_id)
     for _ in 0..3 {
         let mut tx = Transaction::new(
-            Uuid::new_v4(),
-            account_id,
+            &account_id,
             Decimal::new(100, 2),
             NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
         );
@@ -421,8 +416,7 @@ fn test_bulk_dedup_workflow() {
         .enumerate()
         .map(|(i, sf_id)| {
             let mut tx = Transaction::new(
-                Uuid::new_v4(),
-                account_id,
+                &account_id,
                 Decimal::new((i as i64 + 1) * 100, 2),
                 NaiveDate::from_ymd_opt(2024, 1, 1).unwrap() + chrono::Duration::days(i as i64),
             );
@@ -475,8 +469,7 @@ fn test_get_existing_sf_ids_large_batch() {
     let mut transactions: Vec<Transaction> = Vec::new();
     for i in 0..600 {
         let mut tx = Transaction::new(
-            Uuid::new_v4(),
-            account_id,
+            &account_id,
             Decimal::new(100, 2),
             NaiveDate::from_ymd_opt(2024, 1, 1).unwrap() + chrono::Duration::days(i % 365),
         );
@@ -508,8 +501,7 @@ fn test_get_existing_lf_ids_large_batch() {
     let mut transactions: Vec<Transaction> = Vec::new();
     for i in 0..600 {
         let mut tx = Transaction::new(
-            Uuid::new_v4(),
-            account_id,
+            &account_id,
             Decimal::new(100, 2),
             NaiveDate::from_ymd_opt(2024, 1, 1).unwrap() + chrono::Duration::days(i % 365),
         );
@@ -982,8 +974,7 @@ fn test_csv_fingerprint_counts() {
     let mut transactions: Vec<Transaction> = Vec::new();
     for i in 0..3 {
         let mut tx = Transaction::new(
-            Uuid::new_v4(),
-            account_id,
+            &account_id,
             Decimal::new(100, 2),
             NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
         );
@@ -995,8 +986,7 @@ fn test_csv_fingerprint_counts() {
 
     // Add one with a different fingerprint
     let mut unique_tx = Transaction::new(
-        Uuid::new_v4(),
-        account_id,
+        &account_id,
         Decimal::new(200, 2),
         NaiveDate::from_ymd_opt(2024, 1, 2).unwrap(),
     );
@@ -1053,7 +1043,7 @@ fn test_bulk_insert_balance_snapshots() {
         );
         let balance = Decimal::new(100000 + i * 100, 2); // $1000 + $1/day
         snapshots.push(BalanceSnapshot::new(
-            account_id,
+            &account_id,
             balance,
             snapshot_time,
             "csv_import",
@@ -1144,8 +1134,7 @@ fn test_multiple_providers_no_cross_contamination() {
     let sf_transactions: Vec<Transaction> = (0..10)
         .map(|i| {
             let mut tx = Transaction::new(
-                Uuid::new_v4(),
-                account_id,
+                &account_id,
                 Decimal::new(100, 2),
                 NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
             );
@@ -1159,8 +1148,7 @@ fn test_multiple_providers_no_cross_contamination() {
     let lf_transactions: Vec<Transaction> = (0..10)
         .map(|i| {
             let mut tx = Transaction::new(
-                Uuid::new_v4(),
-                account_id,
+                &account_id,
                 Decimal::new(200, 2),
                 NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
             );
@@ -1174,8 +1162,7 @@ fn test_multiple_providers_no_cross_contamination() {
     let csv_transactions: Vec<Transaction> = (0..10)
         .map(|i| {
             let mut tx = Transaction::new(
-                Uuid::new_v4(),
-                account_id,
+                &account_id,
                 Decimal::new(300, 2),
                 NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
             );
@@ -1218,9 +1205,9 @@ fn test_multiple_providers_no_cross_contamination() {
         .is_empty());
 }
 
-fn made_up_transaction(account: Uuid, tags: &[&str]) -> Transaction {
+fn made_up_transaction(account: &str, tags: &[&str]) -> Transaction {
     let day = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
-    let mut tx = Transaction::new(Uuid::new_v4(), account, Decimal::new(-1234, 2), day);
+    let mut tx = Transaction::new(account, Decimal::new(-1234, 2), day);
     tx.tags = tags.iter().map(|t| t.to_string()).collect();
     tx.description = Some(r#"O'Reilly, "x" \ [é]"#.to_string());
     tx.notes = Some("note".to_string());
@@ -1251,8 +1238,8 @@ fn everything_about_a_transaction_is_saved_in_bulk() {
             "日本",
         ];
         let all = [
-            made_up_transaction(account, &tags),
-            made_up_transaction(account, &[]),
+            made_up_transaction(&account, &tags),
+            made_up_transaction(&account, &[]),
         ];
         assert_eq!(repo.bulk_insert_transactions(&all).unwrap(), 2);
         assert_eq!(repo.bulk_insert_transactions(&all).unwrap(), 0, "again");
@@ -1261,13 +1248,13 @@ fn everything_about_a_transaction_is_saved_in_bulk() {
             let saved = saved.unwrap();
             // The same as when it's saved by itself
             let alone = Transaction {
-                id: Uuid::new_v4(),
+                id: Uuid::new_v4().to_string(),
                 ..tx.clone()
             };
             repo.upsert_transaction(&alone).unwrap();
             let alone = repo.get_transaction_by_id(&alone.id.to_string()).unwrap();
             let alone = Transaction {
-                id: saved.id,
+                id: saved.id.clone(),
                 ..alone.unwrap()
             };
             assert_eq!(format!("{saved:?}"), format!("{alone:?}"));
@@ -1284,8 +1271,8 @@ fn a_bulk_insert_is_all_or_nothing() {
     let (_temp_dir, repo, _treeline_dir) = setup_test_env();
     let account = create_test_account(&repo, "Test Account");
     let all = [
-        made_up_transaction(account, &[]),
-        made_up_transaction(Uuid::new_v4(), &[]), // no such account
+        made_up_transaction(&account, &[]),
+        made_up_transaction("no-such-account", &[]), // no such account
     ];
     assert!(repo.bulk_insert_transactions(&all).is_err());
     assert_eq!(repo.get_transaction_count().unwrap(), 0);
@@ -1295,8 +1282,8 @@ fn a_bulk_insert_is_all_or_nothing() {
 fn tags_with_commas_and_quotes_stay_whole() {
     let (_temp_dir, repo, _treeline_dir) = setup_test_env();
     let account = create_test_account(&repo, "Test Account");
-    let tx = made_up_transaction(account, &["kid's stuff"]);
-    let without_tags = made_up_transaction(account, &[]);
+    let tx = made_up_transaction(&account, &["kid's stuff"]);
+    let without_tags = made_up_transaction(&account, &[]);
     repo.bulk_insert_transactions(&[tx.clone(), without_tags.clone()])
         .unwrap();
     // The app saves split and manual transactions without tags like this.
@@ -1307,7 +1294,7 @@ fn tags_with_commas_and_quotes_stay_whole() {
     treeline_core::services::QueryService::new(repo.clone())
         .execute_sql(&sql)
         .unwrap();
-    let tags = |id: Uuid| {
+    let tags = |id: &str| {
         let tx = repo.get_transaction_by_id(&id.to_string()).unwrap();
         tx.unwrap().tags
     };
@@ -1318,18 +1305,18 @@ fn tags_with_commas_and_quotes_stay_whole() {
         let result = service.apply_tags(&ids, &[tag.to_string()], false).unwrap();
         assert_eq!(result.succeeded, 1);
     }
-    assert_eq!(tags(tx.id), ["kid's stuff", "food, drinks", "new"]);
+    assert_eq!(tags(&tx.id), ["kid's stuff", "food, drinks", "new"]);
 
     // A rule only adds what isn't there yet.
-    let ids = [tx.id, without_tags.id];
+    let ids = [tx.id.clone(), without_tags.id.clone()];
     let rule = ["new".to_string(), "it's, [x]".to_string()];
     let condition = "amount < 0 -- spending";
     let apply = || repo.apply_rule(Some(&ids), condition, &rule).unwrap();
     assert_eq!(apply().len(), 2);
     assert!(apply().is_empty());
     assert_eq!(
-        tags(tx.id),
+        tags(&tx.id),
         ["kid's stuff", "food, drinks", "new", "it's, [x]"]
     );
-    assert_eq!(tags(without_tags.id), rule);
+    assert_eq!(tags(&without_tags.id), rule);
 }

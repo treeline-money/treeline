@@ -12,7 +12,6 @@ use tempfile::TempDir;
 use treeline_core::adapters::duckdb::DuckDbRepository;
 use treeline_core::domain::{Holding, HoldingsSnapshot};
 use treeline_core::services::{HoldingsService, StatusService, SyncService};
-use uuid::Uuid;
 
 /// Fake Lunch Flow. Accounts 2001 (brokerage, 2 funds + cash), 2002 (401k fund
 /// known only by name), 2003 (empty IRA), 2004 (provider without holdings:
@@ -394,7 +393,7 @@ fn repo_only() -> (TempDir, Arc<DuckDbRepository>) {
     (temp, repo)
 }
 
-fn kept_dates(repo: &DuckDbRepository, account: Uuid) -> Vec<String> {
+fn kept_dates(repo: &DuckDbRepository, account: &str) -> Vec<String> {
     q(repo, &format!("SELECT as_of::VARCHAR FROM sys_holding_snapshots WHERE account_id = '{account}' ORDER BY 1"))
         .into_iter()
         .map(|r| r[0].as_str().unwrap().to_string())
@@ -402,7 +401,7 @@ fn kept_dates(repo: &DuckDbRepository, account: Uuid) -> Vec<String> {
 }
 
 /// Save a snapshot "as of" `day`, with retention computed as if today were `day`.
-fn save(repo: &DuckDbRepository, account: Uuid, day: &str, s: &HoldingsSnapshot) {
+fn save(repo: &DuckDbRepository, account: &str, day: &str, s: &HoldingsSnapshot) {
     let day = d(day);
     repo.save_holdings_snapshot(account, day, s, "lunchflow", day - Duration::days(90))
         .unwrap();
@@ -411,7 +410,7 @@ fn save(repo: &DuckDbRepository, account: Uuid, day: &str, s: &HoldingsSnapshot)
 #[test]
 fn retention_keeps_90_days_then_last_snapshot_per_month() {
     let (_t, repo) = repo_only();
-    let a = Uuid::new_v4();
+    let a = "brokerage";
     let s = snap(vec![pos("FUND", Some("111111111"), "1")]);
     // Daily-ish syncs in Aug and Sep, mid-month last sync in Oct.
     for day in [
@@ -443,7 +442,7 @@ fn retention_keeps_90_days_then_last_snapshot_per_month() {
 #[test]
 fn retention_straddling_month_and_per_account() {
     let (_t, repo) = repo_only();
-    let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+    let (a, b) = ("brokerage", "retirement");
     let s = snap(vec![pos("FUND", Some("111111111"), "1")]);
     for day in ["2026-09-01", "2026-09-21", "2026-09-22", "2026-09-30"] {
         save(&repo, a, day, &s);
@@ -463,7 +462,7 @@ fn retention_straddling_month_and_per_account() {
 #[test]
 fn security_keys_stay_stable_and_lots_merge() {
     let (_t, repo) = repo_only();
-    let a = Uuid::new_v4();
+    let a = "brokerage";
     // Day 1: fund known only by name.
     save(
         &repo,
@@ -520,7 +519,7 @@ fn security_keys_stay_stable_and_lots_merge() {
 fn hub_merges_treat_a_snapshot_as_one_unit() {
     use diffy_duck::{DatabaseConfig, DiffOptions, Merge3Strategy};
     let t = TempDir::new().unwrap();
-    let a = Uuid::new_v4();
+    let a = "brokerage";
     // Desktop and hub both start from the same base file, as in real use.
     let base = t.path().join("base.duckdb");
     {
@@ -647,7 +646,7 @@ fn holdings_survive_encrypting_the_database() {
     use treeline_core::services::{BackupService, EncryptionService};
     let t = TempDir::new().unwrap();
     let db_path = t.path().join("treeline.duckdb");
-    let a = Uuid::new_v4();
+    let a = "brokerage";
     {
         let repo = DuckDbRepository::new(&db_path, None).unwrap();
         repo.ensure_schema().unwrap();
@@ -932,7 +931,7 @@ fn classify_by_account_and_report_what_is_left() {
 #[test]
 fn ambiguous_names_are_refused() {
     let (_t, repo) = repo_only();
-    let a = Uuid::new_v4();
+    let a = "brokerage";
     save(
         &repo,
         a,
@@ -1022,7 +1021,7 @@ fn cookbook_current_allocation_on_demo_data() {
 #[test]
 fn cookbook_allocation_over_time_uses_the_breakdown_of_each_date() {
     let (_t, repo) = repo_only();
-    let a = Uuid::new_v4();
+    let a = "brokerage";
     let fund = |q: &str| snap(vec![pos("TARGET FUND", None, q)]);
     // pos() values each unit at 1.00: Jan 100, Feb 100, Mar 100.
     save(&repo, a, "2026-01-31", &fund("100"));

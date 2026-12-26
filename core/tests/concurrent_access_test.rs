@@ -27,7 +27,7 @@ const ITERATIONS_PER_THREAD: usize = 5;
 
 /// Helper to create a test account
 fn create_test_account(suffix: &str) -> Account {
-    Account::new(Uuid::new_v4(), format!("Test Account {}", suffix))
+    Account::new(format!("Test Account {}", suffix))
 }
 
 /// Test: Multiple threads creating separate DuckDbRepository instances
@@ -391,7 +391,7 @@ fn test_high_contention_writes() {
     }
 
     // Pre-generate account IDs that all threads will compete to update
-    let shared_account_ids: Vec<Uuid> = (0..5).map(|_| Uuid::new_v4()).collect();
+    let shared_account_ids: Vec<String> = (0..5).map(|_| Uuid::new_v4().to_string()).collect();
     let shared_account_ids = Arc::new(shared_account_ids);
 
     let barrier = Arc::new(Barrier::new(THREAD_COUNT));
@@ -420,8 +420,8 @@ fn test_high_contention_writes() {
 
             for i in 0..ITERATIONS_PER_THREAD {
                 // All threads update the same set of accounts
-                let account_id = shared_account_ids[i % shared_account_ids.len()];
-                let mut account = Account::new(account_id, format!("Contested Account {}", i));
+                let account_id = shared_account_ids[i % shared_account_ids.len()].clone();
+                let mut account = Account::new(format!("Contested Account {}", i));
                 account.id = account_id; // Use shared ID
 
                 if let Err(e) = repo.upsert_account(&account) {

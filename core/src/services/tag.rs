@@ -2,9 +2,8 @@
 
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::adapters::duckdb::DuckDbRepository;
 
@@ -36,7 +35,7 @@ impl TagService {
     /// This fetches all enabled rules and applies matching tags to the given transactions.
     /// Rules are additive - they only add tags, never remove existing ones.
     /// All matching rules apply (not first-match-wins).
-    pub fn apply_auto_tag_rules(&self, tx_ids: &[Uuid]) -> Result<AutoTagResult> {
+    pub fn apply_auto_tag_rules(&self, tx_ids: &[String]) -> Result<AutoTagResult> {
         if tx_ids.is_empty() {
             return Ok(AutoTagResult {
                 rules_evaluated: 0,
@@ -167,27 +166,16 @@ impl TagService {
         new_tags: &[String],
         replace: bool,
     ) -> Result<Vec<String>> {
-        // Validate UUID format upfront (matches Python behavior)
-        if Uuid::parse_str(tx_id).is_err() {
-            anyhow::bail!("Invalid UUID: {}", tx_id);
+        let transaction = self.repository.get_transaction_by_id(tx_id)?;
+        let mut final_tags = transaction.context("Transaction not found")?.tags;
+        if replace {
+            final_tags.clear();
         }
-
-        let final_tags = if replace {
-            new_tags.to_vec()
-        } else {
-            // Get existing tags and merge
-            if let Some(tx) = self.repository.get_transaction_by_id(tx_id)? {
-                let mut tags = tx.tags;
-                for tag in new_tags {
-                    if !tags.contains(tag) {
-                        tags.push(tag.clone());
-                    }
-                }
-                tags
-            } else {
-                anyhow::bail!("Transaction not found");
+        for tag in new_tags {
+            if !final_tags.contains(tag) {
+                final_tags.push(tag.clone());
             }
-        };
+        }
 
         self.repository
             .update_transaction_tags(tx_id, &final_tags)?;

@@ -6,7 +6,6 @@ use anyhow::{bail, Context, Result};
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use serde::Deserialize;
-use uuid::Uuid;
 
 use crate::adapters::duckdb::DuckDbRepository;
 use crate::domain::Transaction;
@@ -48,12 +47,7 @@ impl TransactionService {
 
     /// Add a transaction by hand.
     pub fn add(&self, account_id: &str, fields: TransactionFields) -> Result<Transaction> {
-        let mut tx = Transaction::new(
-            Uuid::new_v4(),
-            account_id.parse().context("Invalid account")?,
-            fields.amount,
-            fields.transaction_date,
-        );
+        let mut tx = Transaction::new(account_id, fields.amount, fields.transaction_date);
         tx.description = fields.description;
         tx.notes = fields.notes;
         tx.tags = fields.tags;
@@ -95,14 +89,13 @@ impl TransactionService {
             .into_iter()
             .map(|part| {
                 let mut tx = Transaction::new(
-                    Uuid::new_v4(),
-                    whole.account_id,
+                    whole.account_id.clone(),
                     part.amount,
                     whole.transaction_date,
                 );
                 tx.description = part.description.clone();
                 tx.tags = whole.tags.clone();
-                tx.parent_transaction_id = Some(whole.id);
+                tx.parent_transaction_id = Some(whole.id.clone());
                 tx
             })
             .collect();

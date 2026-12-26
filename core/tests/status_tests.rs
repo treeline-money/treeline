@@ -12,7 +12,6 @@ use tempfile::TempDir;
 use treeline_core::adapters::duckdb::DuckDbRepository;
 use treeline_core::domain::{Account, BalanceSnapshot};
 use treeline_core::services::{StatusService, SyncService};
-use uuid::Uuid;
 
 /// Minimal Lunch Flow API: `n_accounts` active accounts, a balance each, and
 /// `tx_per_account` transactions each. Returns the base URL and a log of
@@ -192,7 +191,7 @@ fn last_synced_at_tracks_only_real_successful_syncs() {
 fn stale_manual_balances_lists_only_old_manual_accounts() {
     let (_temp, repo, _sync, status) = setup();
     let today = NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
-    let snapshot = |id: Uuid, date: NaiveDate| {
+    let snapshot = |id: &str, date: NaiveDate| {
         repo.add_balance_snapshot(&BalanceSnapshot::new(
             id,
             Decimal::new(100, 0),
@@ -202,23 +201,23 @@ fn stale_manual_balances_lists_only_old_manual_accounts() {
         .unwrap();
     };
     let account = |name: &str, manual: bool| {
-        let mut a = Account::new(Uuid::new_v4(), name);
+        let mut a = Account::new(name);
         a.is_manual = manual;
         repo.upsert_account(&a).unwrap();
         a.id
     };
 
     let house = account("House value", true);
-    snapshot(house, NaiveDate::from_ymd_opt(2026, 6, 1).unwrap());
-    snapshot(house, NaiveDate::from_ymd_opt(2026, 5, 1).unwrap());
+    snapshot(&house, NaiveDate::from_ymd_opt(2026, 6, 1).unwrap());
+    snapshot(&house, NaiveDate::from_ymd_opt(2026, 5, 1).unwrap());
     let fresh = account("529", true);
-    snapshot(fresh, NaiveDate::from_ymd_opt(2026, 12, 14).unwrap());
+    snapshot(&fresh, NaiveDate::from_ymd_opt(2026, 12, 14).unwrap());
     let edge = account("Exactly 30 days", true);
-    snapshot(edge, NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
+    snapshot(&edge, NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
     let older = account("Old mortgage", true);
-    snapshot(older, NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
+    snapshot(&older, NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
     let linked = account("Linked but old", false);
-    snapshot(linked, NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
+    snapshot(&linked, NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
     account("Manual, no balance yet", true);
 
     let s = status.get_status_as_of(today).unwrap();
