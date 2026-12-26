@@ -40,17 +40,6 @@ pub struct EncryptionMetadata {
 }
 
 impl EncryptionMetadata {
-    /// Create metadata for a new encrypted database
-    pub fn new_encrypted(salt: String) -> Self {
-        Self {
-            encrypted: true,
-            salt,
-            algorithm: "argon2id".to_string(),
-            version: 1,
-            argon2_params: Argon2Params::default(),
-        }
-    }
-
     /// Create metadata for a new encrypted database with custom params
     pub fn new_encrypted_with_params(salt: String, argon2_params: Argon2Params) -> Self {
         Self {
@@ -104,15 +93,6 @@ impl EncryptionStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_encryption_metadata_creation() {
-        let meta = EncryptionMetadata::new_encrypted("base64salt==".to_string());
-        assert!(meta.encrypted);
-        assert_eq!(meta.algorithm, "argon2id");
-        assert_eq!(meta.version, 1);
-        assert_eq!(meta.argon2_params.memory_cost, 65536);
-    }
 
     #[test]
     fn test_encryption_status() {

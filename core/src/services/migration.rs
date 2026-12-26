@@ -115,17 +115,6 @@ impl<'a> MigrationService<'a> {
         Ok(result)
     }
 
-    /// Get list of pending migration names
-    pub fn get_pending(&self) -> Result<Vec<String>> {
-        let applied = self.get_applied()?;
-        let pending: Vec<String> = MIGRATIONS
-            .iter()
-            .filter(|(name, _)| !applied.contains(&name.to_string()))
-            .map(|(name, _)| name.to_string())
-            .collect();
-        Ok(pending)
-    }
-
     /// Record a migration as applied
     fn record_migration(&self, name: &str) -> Result<()> {
         self.conn.execute(
@@ -156,24 +145,5 @@ mod tests {
         let result2 = service.run_pending().unwrap();
         assert_eq!(result2.applied.len(), 0);
         assert_eq!(result2.already_applied, MIGRATIONS.len());
-    }
-
-    #[test]
-    fn test_get_pending_on_fresh_db() {
-        let conn = Connection::open_in_memory().unwrap();
-
-        // Bootstrap the migrations table first and record it
-        conn.execute_batch(MIGRATIONS[0].1).unwrap();
-        conn.execute(
-            "INSERT INTO sys_migrations (migration_name) VALUES (?)",
-            [MIGRATIONS[0].0],
-        )
-        .unwrap();
-
-        let service = MigrationService::new(&conn);
-        let pending = service.get_pending().unwrap();
-
-        // All migrations except 000 should be pending
-        assert_eq!(pending.len(), MIGRATIONS.len() - 1);
     }
 }

@@ -19,9 +19,9 @@ pub mod sync;
 pub mod tag;
 pub mod update;
 
-use std::io::IsTerminal;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use treeline_core::services::{EncryptionService, KeychainService};
@@ -129,64 +129,6 @@ pub fn get_context() -> Result<TreelineContext> {
         } else {
             None
         }
-    };
-
-    TreelineContext::new(&treeline_dir, encryption_key.as_deref())
-        .context("Failed to initialize treeline context")
-}
-
-/// Get or create treeline context in non-interactive mode.
-///
-/// Only uses environment variables for encryption key resolution.
-/// No keychain access, no interactive prompts. Suitable for servers.
-///
-/// Key resolution:
-/// 1. TL_DB_KEY env var (pre-derived hex key)
-/// 2. TL_DB_PASSWORD env var (password, needs Argon2 derivation)
-/// 3. If encrypted and no key available, returns error
-/// 4. If not encrypted, proceeds without a key
-#[allow(dead_code)] // Exposed for future server/non-interactive callers.
-pub fn get_context_non_interactive() -> Result<TreelineContext> {
-    let treeline_dir = get_treeline_dir();
-
-    std::fs::create_dir_all(&treeline_dir)
-        .with_context(|| format!("Failed to create treeline directory: {:?}", treeline_dir))?;
-
-    let encryption_key = if let Ok(key) = std::env::var("TL_DB_KEY") {
-        Some(key)
-    } else if let Ok(password) = std::env::var("TL_DB_PASSWORD") {
-        let config = treeline_core::config::Config::load(&treeline_dir).unwrap_or_default();
-        let db_filename = if config.demo_mode {
-            "demo.duckdb"
-        } else {
-            "treeline.duckdb"
-        };
-        let db_path = treeline_dir.join(db_filename);
-
-        let encryption_service = EncryptionService::new(treeline_dir.clone(), db_path);
-        if encryption_service.is_encrypted().unwrap_or(false) {
-            let key = derive_key_cached(&encryption_service, &treeline_dir, &password)
-                .context("Failed to derive encryption key from password")?;
-            Some(key)
-        } else {
-            None
-        }
-    } else {
-        let config = treeline_core::config::Config::load(&treeline_dir).unwrap_or_default();
-        let db_filename = if config.demo_mode {
-            "demo.duckdb"
-        } else {
-            "treeline.duckdb"
-        };
-        let db_path = treeline_dir.join(db_filename);
-
-        let encryption_service = EncryptionService::new(treeline_dir.clone(), db_path);
-        if encryption_service.is_encrypted().unwrap_or(false) {
-            anyhow::bail!(
-                "Database is encrypted. Set TL_DB_KEY or TL_DB_PASSWORD to enable queries."
-            );
-        }
-        None
     };
 
     TreelineContext::new(&treeline_dir, encryption_key.as_deref())

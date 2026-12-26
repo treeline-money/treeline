@@ -26,10 +26,9 @@ use services::*;
 
 // Re-export commonly used types at crate root
 pub use adapters::duckdb::QueryResult;
-pub use domain::result::{Error, OperationResult};
+pub use domain::result::Error;
 pub use domain::{
     Account, BackupMetadata, BalanceSnapshot, EncryptionMetadata, EncryptionStatus, Transaction,
-    User,
 };
 
 /// Main context for Treeline operations

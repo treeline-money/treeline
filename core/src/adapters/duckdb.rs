@@ -19,6 +19,28 @@ use crate::domain::{
 };
 use crate::services::MigrationService;
 
+/// What `row_to_transaction` reads, in this order
+const TRANSACTION_COLUMNS: &str =
+    "transaction_id, account_id, amount, description, notes, transaction_date::VARCHAR,
+     posted_date::VARCHAR, to_json(tags)::VARCHAR, external_ids, deleted_at, parent_transaction_id,
+     created_at::VARCHAR, updated_at::VARCHAR, csv_fingerprint, csv_batch_id, is_manual,
+     tags_auto_applied, sf_id, sf_posted, sf_amount, sf_description, sf_transacted_at, sf_pending,
+     sf_extra, lf_id, lf_account_id, lf_amount, lf_currency, lf_date::VARCHAR, lf_merchant,
+     lf_description, lf_is_pending";
+
+/// What `row_to_account` reads, in this order
+const ACCOUNT_COLUMNS: &str = "a.account_id, a.name, a.nickname, a.account_type, a.currency,
+     a.external_ids, a.institution_name, a.institution_url, a.institution_domain,
+     a.created_at::VARCHAR, a.updated_at::VARCHAR,
+     (SELECT balance FROM sys_balance_snapshots bs
+      WHERE bs.account_id = a.account_id
+      ORDER BY bs.snapshot_time DESC LIMIT 1),
+     a.classification, a.is_manual,
+     a.sf_id, a.sf_name, a.sf_currency, a.sf_balance, a.sf_available_balance,
+     a.sf_balance_date, a.sf_org_name, a.sf_org_url, a.sf_org_domain, a.sf_extra,
+     a.lf_id, a.lf_name, a.lf_institution_name, a.lf_institution_logo,
+     a.lf_provider, a.lf_currency, a.lf_status";
+
 /// Number of database connections this process has opened. Each one is a
 /// fresh DuckDB instance (plus attach/decrypt for encrypted files), so tests
 /// use this to keep hot paths like sync from regressing to one per row.
@@ -216,16 +238,6 @@ fn parse_statements(sql: &str) -> Result<Option<Vec<sqlparser::ast::Statement>>>
         anyhow!("{}", cleaned)
     })?;
     Ok(Some(statements))
-}
-
-/// Validate SQL syntax without classifying it. Thin wrapper over
-/// `parse_statements`, retained for the syntax-validation unit tests; the
-/// execution paths call `parse_statements` directly so they can also inspect
-/// the AST.
-#[cfg_attr(not(test), allow(dead_code))]
-fn validate_sql_syntax(sql: &str) -> Result<()> {
-    parse_statements(sql)?;
-    Ok(())
 }
 
 /// Whether every parsed statement only reads data (SELECT/WITH, DESCRIBE,
@@ -468,21 +480,8 @@ impl DuckDbRepository {
 
     pub fn get_accounts(&self) -> Result<Vec<Account>> {
         self.with_connection(|conn| {
-            // Join with balance_snapshots to get the latest balance for each account
-            let mut stmt = conn.prepare(
-                "SELECT a.account_id, a.name, a.nickname, a.account_type, a.currency,
-                        a.external_ids, a.institution_name, a.institution_url, a.institution_domain,
-                        a.created_at, a.updated_at,
-                        (SELECT balance FROM sys_balance_snapshots bs
-                         WHERE bs.account_id = a.account_id
-                         ORDER BY bs.snapshot_time DESC LIMIT 1) as latest_balance,
-                        a.classification, a.is_manual,
-                        a.sf_id, a.sf_name, a.sf_currency, a.sf_balance, a.sf_available_balance,
-                        a.sf_balance_date, a.sf_org_name, a.sf_org_url, a.sf_org_domain, a.sf_extra,
-                        a.lf_id, a.lf_name, a.lf_institution_name, a.lf_institution_logo,
-                        a.lf_provider, a.lf_currency, a.lf_status
-                 FROM sys_accounts a",
-            )?;
+            let mut stmt =
+                conn.prepare(&format!("SELECT {ACCOUNT_COLUMNS} FROM sys_accounts a"))?;
 
             let accounts = stmt
                 .query_map([], |row| Self::row_to_account(row))?
@@ -495,20 +494,9 @@ impl DuckDbRepository {
 
     pub fn get_account_by_id(&self, id: &str) -> Result<Option<Account>> {
         self.with_connection(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT a.account_id, a.name, a.nickname, a.account_type, a.currency,
-                        a.external_ids, a.institution_name, a.institution_url, a.institution_domain,
-                        a.created_at, a.updated_at,
-                        (SELECT balance FROM sys_balance_snapshots bs
-                         WHERE bs.account_id = a.account_id
-                         ORDER BY bs.snapshot_time DESC LIMIT 1) as latest_balance,
-                        a.classification, a.is_manual,
-                        a.sf_id, a.sf_name, a.sf_currency, a.sf_balance, a.sf_available_balance,
-                        a.sf_balance_date, a.sf_org_name, a.sf_org_url, a.sf_org_domain, a.sf_extra,
-                        a.lf_id, a.lf_name, a.lf_institution_name, a.lf_institution_logo,
-                        a.lf_provider, a.lf_currency, a.lf_status
-                 FROM sys_accounts a WHERE a.account_id = ?",
-            )?;
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {ACCOUNT_COLUMNS} FROM sys_accounts a WHERE a.account_id = ?"
+            ))?;
 
             let account = stmt.query_row([id], |row| Self::row_to_account(row)).ok();
 
@@ -517,14 +505,6 @@ impl DuckDbRepository {
     }
 
     fn row_to_account(row: &duckdb::Row) -> std::result::Result<Account, duckdb::Error> {
-        // Column indices from SELECT:
-        // 0: account_id, 1: name, 2: nickname, 3: account_type, 4: currency,
-        // 5: external_ids, 6: institution_name, 7: institution_url, 8: institution_domain,
-        // 9: created_at, 10: updated_at, 11: latest_balance, 12: classification, 13: is_manual,
-        // 14: sf_id, 15: sf_name, 16: sf_currency, 17: sf_balance, 18: sf_available_balance,
-        // 19: sf_balance_date, 20: sf_org_name, 21: sf_org_url, 22: sf_org_domain, 23: sf_extra,
-        // 24: lf_id, 25: lf_name, 26: lf_institution_name, 27: lf_institution_logo,
-        // 28: lf_provider, 29: lf_currency, 30: lf_status
         let id_str: String = row.get(0)?;
         // Note: column 5 (external_ids) is read but not used - kept for backwards compat
         let created_str: String = row.get(9).unwrap_or_default();
@@ -734,18 +714,9 @@ impl DuckDbRepository {
 
     pub fn get_transactions(&self) -> Result<Vec<Transaction>> {
         self.with_connection(|conn| {
-            // Note: CAST(tags AS VARCHAR) is required because duckdb-rs cannot read VARCHAR[]
-            // directly as String. Without the CAST, row.get() silently fails and returns "[]".
-            // See parse_duckdb_array() for the parsing logic.
-            let mut stmt = conn.prepare(
-                "SELECT transaction_id, account_id, amount, description, notes, transaction_date::VARCHAR,
-                        posted_date::VARCHAR, CAST(tags AS VARCHAR) as tags, external_ids, deleted_at, parent_transaction_id,
-                        created_at, updated_at, csv_fingerprint, csv_batch_id, is_manual, tags_auto_applied,
-                        sf_id, sf_posted, sf_amount, sf_description, sf_transacted_at, sf_pending, sf_extra,
-                        lf_id, lf_account_id, lf_amount, lf_currency, lf_date::VARCHAR, lf_merchant, lf_description, lf_is_pending
-                 FROM sys_transactions
-                 WHERE deleted_at IS NULL"
-            )?;
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {TRANSACTION_COLUMNS} FROM sys_transactions WHERE deleted_at IS NULL"
+            ))?;
 
             let transactions = stmt
                 .query_map([], |row| Self::row_to_transaction(row))?
@@ -759,17 +730,11 @@ impl DuckDbRepository {
     /// Get transactions for a specific account, ordered by transaction_date DESC
     pub fn get_transactions_by_account(&self, account_id: &str) -> Result<Vec<Transaction>> {
         self.with_connection(|conn| {
-            // CAST(tags AS VARCHAR) required - see get_transactions() for explanation
-            let mut stmt = conn.prepare(
-                "SELECT transaction_id, account_id, amount, description, notes, transaction_date::VARCHAR,
-                        posted_date::VARCHAR, CAST(tags AS VARCHAR) as tags, external_ids, deleted_at, parent_transaction_id,
-                        created_at, updated_at, csv_fingerprint, csv_batch_id, is_manual, tags_auto_applied,
-                        sf_id, sf_posted, sf_amount, sf_description, sf_transacted_at, sf_pending, sf_extra,
-                        lf_id, lf_account_id, lf_amount, lf_currency, lf_date::VARCHAR, lf_merchant, lf_description, lf_is_pending
-                 FROM sys_transactions
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {TRANSACTION_COLUMNS} FROM sys_transactions
                  WHERE account_id = ? AND deleted_at IS NULL
                  ORDER BY transaction_date DESC"
-            )?;
+            ))?;
 
             let transactions = stmt
                 .query_map([account_id], |row| Self::row_to_transaction(row))?
@@ -1160,22 +1125,13 @@ impl DuckDbRepository {
     }
 
     fn row_to_transaction(row: &duckdb::Row) -> std::result::Result<Transaction, duckdb::Error> {
-        // Column indices from SELECT:
-        // 0: transaction_id, 1: account_id, 2: amount, 3: description, 4: notes, 5: transaction_date,
-        // 6: posted_date, 7: tags, 8: external_ids, 9: deleted_at, 10: parent_transaction_id,
-        // 11: created_at, 12: updated_at, 13: csv_fingerprint, 14: csv_batch_id, 15: is_manual, 16: tags_auto_applied,
-        // 17: sf_id, 18: sf_posted, 19: sf_amount, 20: sf_description, 21: sf_transacted_at, 22: sf_pending, 23: sf_extra,
-        // 24: lf_id, 25: lf_account_id, 26: lf_amount, 27: lf_currency, 28: lf_date, 29: lf_merchant, 30: lf_description, 31: lf_is_pending
         let id_str: String = row.get(0)?;
         let account_id_str: String = row.get(1)?;
         let amount = read_decimal(row, 2)?;
         let tx_date_str: String = row.get(5).unwrap_or_default();
         let posted_date_str: String = row.get(6).unwrap_or_default();
 
-        // Tags are stored as VARCHAR[] - DuckDB Rust binding returns them as a string
-        // Parse the DuckDB array format: [tag1, tag2] or ['tag1', 'tag2']
-        let tags_str: String = row.get(7).unwrap_or_else(|_| "[]".to_string());
-        let tags = parse_duckdb_array(&tags_str);
+        let tags = read_tags(row, 7)?;
 
         // Note: column 8 (external_ids) is in the query but not used - kept for backwards compat
         let parent_id_str: Option<String> = row.get(10).ok();
@@ -1531,71 +1487,68 @@ impl DuckDbRepository {
         }
 
         self.with_connection_write(|conn| {
-            let mut count = 0;
-
+            // One INSERT for all of them, by way of a temporary table. A row at
+            // a time takes 2 ms each, and can stop halfway. In a transaction
+            // that also takes about 600 KB of memory per row.
+            conn.execute_batch(
+                "CREATE OR REPLACE TEMP TABLE new_transactions (
+                    transaction_id VARCHAR, account_id VARCHAR, amount DOUBLE, description VARCHAR,
+                    notes VARCHAR, transaction_date VARCHAR, posted_date VARCHAR, tags VARCHAR,
+                    parent_transaction_id VARCHAR, created_at VARCHAR, updated_at VARCHAR,
+                    csv_fingerprint VARCHAR, csv_batch_id VARCHAR, is_manual BOOLEAN,
+                    tags_auto_applied BOOLEAN, sf_id VARCHAR, sf_posted BIGINT, sf_amount VARCHAR,
+                    sf_description VARCHAR, sf_transacted_at BIGINT, sf_pending BOOLEAN,
+                    sf_extra VARCHAR, lf_id VARCHAR, lf_account_id VARCHAR, lf_amount DOUBLE,
+                    lf_currency VARCHAR, lf_date VARCHAR, lf_merchant VARCHAR,
+                    lf_description VARCHAR, lf_is_pending BOOLEAN)",
+            )?;
+            let mut rows = conn.appender_to_catalog_and_db("new_transactions", "temp", "main")?;
             for tx in transactions {
-                // Write empty JSON for external_ids - kept for backwards compat with DB schema
-                let external_ids = "{}";
-                let sf_extra = tx.sf_extra.as_ref().map(|v| v.to_string());
-
-                // Build tags array literal for DuckDB: ['tag1', 'tag2']
-                let tags_literal = format_tags_array(&tx.tags);
-
-                // Use INSERT ... ON CONFLICT DO NOTHING to handle any race conditions
-                let sql = format!(
-                    "INSERT INTO sys_transactions (transaction_id, account_id, amount, description, notes,
-                                                   transaction_date, posted_date, tags, external_ids,
-                                                   parent_transaction_id, created_at, updated_at,
-                                                   csv_fingerprint, csv_batch_id, is_manual, tags_auto_applied,
-                                                   sf_id, sf_posted, sf_amount, sf_description, sf_transacted_at, sf_pending, sf_extra,
-                                                   lf_id, lf_account_id, lf_amount, lf_currency, lf_date, lf_merchant, lf_description, lf_is_pending)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, {}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                     ON CONFLICT (transaction_id) DO NOTHING",
-                    tags_literal
-                );
-
-                let rows_changed = conn.execute(
-                    &sql,
-                    params![
-                        tx.id.to_string(),
-                        tx.account_id.to_string(),
-                        tx.amount.to_string().parse::<f64>().unwrap_or(0.0),
-                        tx.description,
-                        tx.notes,
-                        tx.transaction_date.to_string(),
-                        tx.posted_date.to_string(),
-                        external_ids,
-                        tx.parent_transaction_id.map(|id| id.to_string()),
-                        tx.created_at.to_rfc3339(),
-                        tx.updated_at.to_rfc3339(),
-                        tx.csv_fingerprint,
-                        tx.csv_batch_id,
-                        tx.is_manual,
-                        tx.tags_auto_applied,
-                        tx.sf_id,
-                        tx.sf_posted,
-                        tx.sf_amount,
-                        tx.sf_description,
-                        tx.sf_transacted_at,
-                        tx.sf_pending,
-                        sf_extra,
-                        tx.lf_id,
-                        tx.lf_account_id,
-                        tx.lf_amount
-                            .map(|d| d.to_string().parse::<f64>().unwrap_or(0.0)),
-                        tx.lf_currency,
-                        tx.lf_date.map(|d| d.to_string()),
-                        tx.lf_merchant,
-                        tx.lf_description,
-                        tx.lf_is_pending,
-                    ],
-                )?;
-
-                if rows_changed > 0 {
-                    count += 1;
-                }
+                rows.append_row(params![
+                    tx.id.to_string(),
+                    tx.account_id.to_string(),
+                    tx.amount.to_string().parse::<f64>().unwrap_or(0.0),
+                    tx.description,
+                    tx.notes,
+                    tx.transaction_date.to_string(),
+                    tx.posted_date.to_string(),
+                    serde_json::to_string(&tx.tags)?,
+                    tx.parent_transaction_id.map(|id| id.to_string()),
+                    tx.created_at.to_rfc3339(),
+                    tx.updated_at.to_rfc3339(),
+                    tx.csv_fingerprint,
+                    tx.csv_batch_id,
+                    tx.is_manual,
+                    tx.tags_auto_applied,
+                    tx.sf_id,
+                    tx.sf_posted,
+                    tx.sf_amount,
+                    tx.sf_description,
+                    tx.sf_transacted_at,
+                    tx.sf_pending,
+                    tx.sf_extra.as_ref().map(|v| v.to_string()),
+                    tx.lf_id,
+                    tx.lf_account_id,
+                    tx.lf_amount
+                        .map(|d| d.to_string().parse::<f64>().unwrap_or(0.0)),
+                    tx.lf_currency,
+                    tx.lf_date.map(|d| d.to_string()),
+                    tx.lf_merchant,
+                    tx.lf_description,
+                    tx.lf_is_pending,
+                ])?;
             }
+            rows.flush()?;
+            drop(rows);
 
+            // external_ids isn't used anymore, but older versions read it.
+            let count = conn.execute(
+                "INSERT INTO sys_transactions BY NAME
+                 SELECT * REPLACE (tags::JSON::VARCHAR[] AS tags), '{}' AS external_ids
+                 FROM new_transactions
+                 ON CONFLICT (transaction_id) DO NOTHING",
+                [],
+            )?;
             Ok(count)
         })
         // Single checkpoint happens here when with_connection_write completes
@@ -1643,15 +1596,9 @@ impl DuckDbRepository {
 
     pub fn get_transaction_by_id(&self, id: &str) -> Result<Option<Transaction>> {
         self.with_connection(|conn| {
-            // CAST(tags AS VARCHAR) required - see get_transactions() for explanation
-            let mut stmt = conn.prepare(
-                "SELECT transaction_id, account_id, amount, description, notes, transaction_date::VARCHAR,
-                        posted_date::VARCHAR, CAST(tags AS VARCHAR) as tags, external_ids, deleted_at, parent_transaction_id,
-                        created_at, updated_at, csv_fingerprint, csv_batch_id, is_manual, tags_auto_applied,
-                        sf_id, sf_posted, sf_amount, sf_description, sf_transacted_at, sf_pending, sf_extra,
-                        lf_id, lf_account_id, lf_amount, lf_currency, lf_date::VARCHAR, lf_merchant, lf_description, lf_is_pending
-                 FROM sys_transactions WHERE transaction_id = ?"
-            )?;
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {TRANSACTION_COLUMNS} FROM sys_transactions WHERE transaction_id = ?"
+            ))?;
 
             let tx = stmt
                 .query_row([id], |row| Self::row_to_transaction(row))
@@ -2648,23 +2595,19 @@ impl DuckDbRepository {
     /// Get all enabled auto-tag rules, ordered by sort_order
     pub fn get_enabled_auto_tag_rules(&self) -> Result<Vec<AutoTagRule>> {
         self.with_connection(|conn| {
-            // CAST(tags AS VARCHAR) is critical here - without it, duckdb-rs silently fails
-            // to read VARCHAR[] as String, returning "[]" and causing rules to have no tags.
-            // This was the root cause of auto-tag rules not applying. See parse_duckdb_array().
             let mut stmt = conn.prepare(
-                "SELECT rule_id, name, sql_condition, CAST(tags AS VARCHAR) as tags_str, enabled, sort_order
+                "SELECT rule_id, name, sql_condition, to_json(tags)::VARCHAR, enabled, sort_order
                  FROM sys_transactions_rules
                  WHERE enabled = true
-                 ORDER BY sort_order, created_at"
+                 ORDER BY sort_order, created_at",
             )?;
 
             let rules = stmt.query_map([], |row| {
-                let tags_str: String = row.get(3).unwrap_or_else(|_| "[]".to_string());
                 Ok(AutoTagRule {
                     rule_id: row.get(0)?,
                     name: row.get(1)?,
                     sql_condition: row.get(2)?,
-                    tags: parse_duckdb_array(&tags_str),
+                    tags: read_tags(row, 3)?,
                     enabled: row.get(4)?,
                     sort_order: row.get(5)?,
                 })
@@ -2694,63 +2637,32 @@ impl DuckDbRepository {
         }
 
         self.with_connection_write(|conn| {
-            // Build IN clause with UUIDs
-            let id_list: Vec<String> = tx_ids.iter().map(|id| format!("'{}'", id)).collect();
-            let in_clause = id_list.join(", ");
-
-            // Find matching transactions and their current tags
+            let ids: Vec<String> = tx_ids.iter().map(|id| format!("'{id}'")).collect();
+            let new = format_tags_array(tags);
             let sql = format!(
-                "SELECT transaction_id, CAST(tags AS VARCHAR) as tags FROM sys_transactions
-                 WHERE transaction_id IN ({})
-                 AND deleted_at IS NULL
-                 AND transaction_id IN (
+                "UPDATE sys_transactions
+                 SET tags = list_concat(
+                         COALESCE(tags, []),
+                         [t FOR t IN {new} IF NOT list_contains(COALESCE(tags, []), t)]
+                     ),
+                     tags_auto_applied = TRUE,
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE transaction_id IN (
                      SELECT transaction_id FROM transactions
-                     WHERE transaction_id IN ({})
-                     AND ({})
-                 )",
-                in_clause, in_clause, sql_condition
+                     WHERE transaction_id IN ({}) AND ({sql_condition}\n)
+                 )
+                 AND NOT list_has_all(COALESCE(tags, []), {new})
+                 RETURNING transaction_id",
+                ids.join(", ")
             );
-
             let mut stmt = conn.prepare(&sql)?;
-            let rows: Vec<(String, String)> = stmt
-                .query_map([], |row| {
-                    let id_str: String = row.get(0)?;
-                    let tags_str: String = row.get(1)?;
-                    Ok((id_str, tags_str))
-                })?
-                .filter_map(|r| r.ok())
-                .collect();
-
-            let mut modified = Vec::new();
-
-            for (tx_id_str, existing_tags_str) in &rows {
-                let existing_tags = crate::adapters::duckdb::parse_duckdb_array(&existing_tags_str);
-
-                // Merge new tags (additive, no duplicates)
-                let mut merged = existing_tags.clone();
-                let mut changed = false;
-                for tag in tags {
-                    if !merged.contains(tag) {
-                        merged.push(tag.clone());
-                        changed = true;
-                    }
-                }
-
-                if changed {
-                    let tags_literal = format_tags_array(&merged);
-                    let update_sql = format!(
-                        "UPDATE sys_transactions SET tags = {}, tags_auto_applied = TRUE, updated_at = CURRENT_TIMESTAMP WHERE transaction_id = ?",
-                        tags_literal
-                    );
-                    conn.execute(&update_sql, params![tx_id_str])?;
-
-                    if let Ok(uuid) = Uuid::parse_str(tx_id_str) {
-                        modified.push(uuid);
-                    }
-                }
-            }
-
-            Ok(modified)
+            let changed = stmt
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<duckdb::Result<Vec<_>>>()?;
+            Ok(changed
+                .iter()
+                .filter_map(|id| Uuid::parse_str(id).ok())
+                .collect())
         })
     }
 }
@@ -2773,8 +2685,8 @@ pub struct Integration {
 // Helper functions
 
 fn parse_timestamp(s: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(s)
-        .map(|dt| dt.with_timezone(&Utc))
+    NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f")
+        .map(|time| time.and_utc())
         .unwrap_or_else(|_| Utc::now())
 }
 
@@ -2839,25 +2751,20 @@ fn read_decimal(row: &duckdb::Row, index: usize) -> duckdb::Result<Decimal> {
     }
 }
 
-/// Parse DuckDB array string format: [tag1, tag2] or ['tag1', 'tag2']
-fn parse_duckdb_array(s: &str) -> Vec<String> {
-    let s = s.trim();
-    if s.is_empty() || s == "[]" || s == "NULL" {
-        return Vec::new();
-    }
-
-    // Remove brackets
-    let inner = s.trim_start_matches('[').trim_end_matches(']');
-    if inner.is_empty() {
-        return Vec::new();
-    }
-
-    // Split by comma and clean up each element
-    inner
-        .split(',')
-        .map(|item| item.trim().trim_matches('\'').trim_matches('"').to_string())
-        .filter(|s| !s.is_empty())
-        .collect()
+/// Tags selected as `to_json(tags)::VARCHAR`. duckdb-rs can't read a VARCHAR[],
+/// and its text form can't be taken apart: it doesn't quote every tag.
+fn read_tags(row: &duckdb::Row, index: usize) -> duckdb::Result<Vec<String>> {
+    let Some(json) = row.get::<_, Option<String>>(index)? else {
+        return Ok(Vec::new());
+    };
+    let tags: Vec<Option<String>> = serde_json::from_str(&json).map_err(|e| {
+        duckdb::Error::FromSqlConversionFailure(index, duckdb::types::Type::Text, Box::new(e))
+    })?;
+    Ok(tags
+        .into_iter()
+        .flatten()
+        .filter(|t| !t.is_empty())
+        .collect())
 }
 
 /// Ensure WAL is checkpointed before the connection is dropped.
@@ -2963,22 +2870,22 @@ mod tests {
 
     #[test]
     fn test_valid_select() {
-        assert!(validate_sql_syntax("SELECT * FROM transactions").is_ok());
+        assert!(parse_statements("SELECT * FROM transactions").is_ok());
     }
 
     #[test]
     fn test_valid_select_with_limit() {
-        assert!(validate_sql_syntax("SELECT * FROM transactions LIMIT 10").is_ok());
+        assert!(parse_statements("SELECT * FROM transactions LIMIT 10").is_ok());
     }
 
     #[test]
     fn test_valid_select_with_where() {
-        assert!(validate_sql_syntax("SELECT * FROM transactions WHERE amount > 100").is_ok());
+        assert!(parse_statements("SELECT * FROM transactions WHERE amount > 100").is_ok());
     }
 
     #[test]
     fn test_valid_select_with_join() {
-        assert!(validate_sql_syntax(
+        assert!(parse_statements(
             "SELECT t.*, a.name FROM transactions t JOIN accounts a ON t.account_id = a.id"
         )
         .is_ok());
@@ -2987,26 +2894,23 @@ mod tests {
     #[test]
     fn test_valid_insert() {
         assert!(
-            validate_sql_syntax("INSERT INTO transactions (id, amount) VALUES ('abc', 100)")
-                .is_ok()
+            parse_statements("INSERT INTO transactions (id, amount) VALUES ('abc', 100)").is_ok()
         );
     }
 
     #[test]
     fn test_valid_update() {
-        assert!(
-            validate_sql_syntax("UPDATE transactions SET amount = 200 WHERE id = 'abc'").is_ok()
-        );
+        assert!(parse_statements("UPDATE transactions SET amount = 200 WHERE id = 'abc'").is_ok());
     }
 
     #[test]
     fn test_valid_delete() {
-        assert!(validate_sql_syntax("DELETE FROM transactions WHERE id = 'abc'").is_ok());
+        assert!(parse_statements("DELETE FROM transactions WHERE id = 'abc'").is_ok());
     }
 
     #[test]
     fn test_valid_cte() {
-        assert!(validate_sql_syntax(
+        assert!(parse_statements(
             "WITH monthly AS (SELECT * FROM transactions) SELECT * FROM monthly"
         )
         .is_ok());
@@ -3014,7 +2918,7 @@ mod tests {
 
     #[test]
     fn test_valid_subquery() {
-        assert!(validate_sql_syntax(
+        assert!(parse_statements(
             "SELECT * FROM transactions WHERE account_id IN (SELECT id FROM accounts)"
         )
         .is_ok());
@@ -3022,7 +2926,7 @@ mod tests {
 
     #[test]
     fn test_valid_aggregate() {
-        assert!(validate_sql_syntax(
+        assert!(parse_statements(
             "SELECT account_id, SUM(amount) FROM transactions GROUP BY account_id HAVING SUM(amount) > 1000"
         ).is_ok());
     }
@@ -3032,7 +2936,7 @@ mod tests {
 
     #[test]
     fn test_missing_space_before_limit() {
-        let result = validate_sql_syntax("SELECT * FROM transactionsLIMIT 10");
+        let result = parse_statements("SELECT * FROM transactionsLIMIT 10");
         assert!(result.is_err());
         let err = result.unwrap_err().to_string();
         assert!(!err.contains("sql parser error:")); // Verify cleanup worked
@@ -3041,27 +2945,27 @@ mod tests {
 
     #[test]
     fn test_missing_space_before_where() {
-        let result = validate_sql_syntax("SELECT * FROM transactionsWHERE amount > 100");
+        let result = parse_statements("SELECT * FROM transactionsWHERE amount > 100");
         assert!(result.is_err());
     }
 
     #[test]
     fn test_missing_space_before_order() {
-        let result = validate_sql_syntax("SELECT * FROM transactionsORDER BY date");
+        let result = parse_statements("SELECT * FROM transactionsORDER BY date");
         assert!(result.is_err());
     }
 
     #[test]
     fn test_missing_space_before_group() {
         let result =
-            validate_sql_syntax("SELECT account_id, COUNT(*) FROM transactionsGROUP BY account_id");
+            parse_statements("SELECT account_id, COUNT(*) FROM transactionsGROUP BY account_id");
         assert!(result.is_err());
     }
 
     #[test]
     fn test_missing_space_after_select() {
         // SELECT* is actually valid - * is parsed as "all columns"
-        let result = validate_sql_syntax("SELECT* FROM transactions");
+        let result = parse_statements("SELECT* FROM transactions");
         assert!(result.is_ok());
     }
 
@@ -3069,56 +2973,56 @@ mod tests {
 
     #[test]
     fn test_unclosed_parenthesis() {
-        let result = validate_sql_syntax("SELECT * FROM transactions WHERE (amount > 100");
+        let result = parse_statements("SELECT * FROM transactions WHERE (amount > 100");
         assert!(result.is_err());
     }
 
     #[test]
     fn test_unclosed_string() {
-        let result = validate_sql_syntax("SELECT * FROM transactions WHERE name = 'test");
+        let result = parse_statements("SELECT * FROM transactions WHERE name = 'test");
         assert!(result.is_err());
     }
 
     #[test]
     fn test_missing_from() {
-        let result = validate_sql_syntax("SELECT * transactions");
+        let result = parse_statements("SELECT * transactions");
         assert!(result.is_err());
     }
 
     #[test]
     fn test_missing_table_name() {
-        let result = validate_sql_syntax("SELECT * FROM");
+        let result = parse_statements("SELECT * FROM");
         assert!(result.is_err());
     }
 
     #[test]
     fn test_double_where() {
-        let result = validate_sql_syntax("SELECT * FROM transactions WHERE WHERE amount > 100");
+        let result = parse_statements("SELECT * FROM transactions WHERE WHERE amount > 100");
         assert!(result.is_err());
     }
 
     #[test]
     fn test_invalid_operator() {
         // >> is actually valid (bitshift), use something truly invalid
-        let result = validate_sql_syntax("SELECT * FROM transactions WHERE amount <> > 100");
+        let result = parse_statements("SELECT * FROM transactions WHERE amount <> > 100");
         assert!(result.is_err());
     }
 
     #[test]
     fn test_typo_in_keyword() {
-        let result = validate_sql_syntax("SELEC * FROM transactions");
+        let result = parse_statements("SELEC * FROM transactions");
         assert!(result.is_err());
     }
 
     #[test]
     fn test_missing_values_keyword() {
-        let result = validate_sql_syntax("INSERT INTO transactions (id) ('abc')");
+        let result = parse_statements("INSERT INTO transactions (id) ('abc')");
         assert!(result.is_err());
     }
 
     #[test]
     fn test_missing_set_keyword() {
-        let result = validate_sql_syntax("UPDATE transactions amount = 100");
+        let result = parse_statements("UPDATE transactions amount = 100");
         assert!(result.is_err());
     }
 
@@ -3128,58 +3032,58 @@ mod tests {
     fn test_empty_query() {
         // Empty string parses as valid (zero statements) in sqlparser
         // DuckDB will reject this at execution time, which is fine
-        let result = validate_sql_syntax("");
+        let result = parse_statements("");
         assert!(result.is_ok());
     }
 
     #[test]
     fn test_whitespace_only() {
         // Whitespace-only parses as valid (zero statements)
-        let result = validate_sql_syntax("   ");
+        let result = parse_statements("   ");
         assert!(result.is_ok());
     }
 
     #[test]
     fn test_just_semicolon() {
         // Semicolon alone is valid (empty statement)
-        let result = validate_sql_syntax(";");
+        let result = parse_statements(";");
         assert!(result.is_ok());
     }
 
     #[test]
     fn test_random_text() {
-        let result = validate_sql_syntax("hello world this is not sql");
+        let result = parse_statements("hello world this is not sql");
         assert!(result.is_err());
     }
 
     #[test]
     fn test_partial_statement() {
-        let result = validate_sql_syntax("SELECT");
+        let result = parse_statements("SELECT");
         assert!(result.is_err());
     }
 
     #[test]
     fn test_multiple_statements_valid() {
         // Multiple statements should be valid
-        assert!(validate_sql_syntax("SELECT 1; SELECT 2;").is_ok());
+        assert!(parse_statements("SELECT 1; SELECT 2;").is_ok());
     }
 
     #[test]
     fn test_comment_only() {
         // Comments alone are valid (zero statements after parsing)
-        let result = validate_sql_syntax("-- this is a comment");
+        let result = parse_statements("-- this is a comment");
         assert!(result.is_ok());
     }
 
     #[test]
     fn test_unbalanced_quotes() {
-        let result = validate_sql_syntax("SELECT * FROM t WHERE x = 'abc");
+        let result = parse_statements("SELECT * FROM t WHERE x = 'abc");
         assert!(result.is_err());
     }
 
     #[test]
     fn test_missing_closing_paren() {
-        let result = validate_sql_syntax("SELECT * FROM t WHERE (x = 1 AND y = 2");
+        let result = parse_statements("SELECT * FROM t WHERE (x = 1 AND y = 2");
         assert!(result.is_err());
     }
 
@@ -3187,7 +3091,7 @@ mod tests {
 
     #[test]
     fn test_error_message_format() {
-        let result = validate_sql_syntax("SELECT * FROM transactionsLIMIT 10");
+        let result = parse_statements("SELECT * FROM transactionsLIMIT 10");
         let err = result.unwrap_err().to_string();
 
         // Should NOT contain the redundant "sql parser error:" prefix
@@ -3199,7 +3103,7 @@ mod tests {
 
     #[test]
     fn test_error_contains_location_info() {
-        let result = validate_sql_syntax("SELECT * FROM transactionsLIMIT 10");
+        let result = parse_statements("SELECT * FROM transactionsLIMIT 10");
         let err = result.unwrap_err().to_string();
 
         // Should contain line/column info
@@ -3218,94 +3122,23 @@ mod tests {
     fn test_checkpoint_command() {
         // CHECKPOINT is a valid DuckDB command to force WAL flush
         // sqlparser doesn't recognize it, so we skip validation for this command
-        assert!(validate_sql_syntax("CHECKPOINT").is_ok());
+        assert!(parse_statements("CHECKPOINT").is_ok());
     }
 
     #[test]
     fn test_checkpoint_command_lowercase() {
-        assert!(validate_sql_syntax("checkpoint").is_ok());
+        assert!(parse_statements("checkpoint").is_ok());
     }
 
     #[test]
     fn test_vacuum_command() {
         // VACUUM is a valid DuckDB command to reclaim space
         // sqlparser doesn't recognize it, so we skip validation for this command
-        assert!(validate_sql_syntax("VACUUM").is_ok());
+        assert!(parse_statements("VACUUM").is_ok());
     }
 
     #[test]
     fn test_vacuum_command_lowercase() {
-        assert!(validate_sql_syntax("vacuum").is_ok());
-    }
-
-    // ==================== parse_duckdb_array Tests ====================
-    // These tests ensure VARCHAR[] arrays are correctly parsed from DuckDB string format.
-    // This is critical for auto-tag rules where tags are stored as VARCHAR[].
-
-    #[test]
-    fn test_parse_duckdb_array_empty() {
-        assert_eq!(parse_duckdb_array("[]"), Vec::<String>::new());
-        assert_eq!(parse_duckdb_array(""), Vec::<String>::new());
-        assert_eq!(parse_duckdb_array("NULL"), Vec::<String>::new());
-    }
-
-    #[test]
-    fn test_parse_duckdb_array_single_element() {
-        assert_eq!(parse_duckdb_array("[groceries]"), vec!["groceries"]);
-        assert_eq!(parse_duckdb_array("[test-tag]"), vec!["test-tag"]);
-    }
-
-    #[test]
-    fn test_parse_duckdb_array_multiple_elements() {
-        assert_eq!(
-            parse_duckdb_array("[groceries, food, essentials]"),
-            vec!["groceries", "food", "essentials"]
-        );
-    }
-
-    #[test]
-    fn test_parse_duckdb_array_with_single_quotes() {
-        // DuckDB sometimes returns arrays with single-quoted strings
-        assert_eq!(parse_duckdb_array("['groceries']"), vec!["groceries"]);
-        assert_eq!(
-            parse_duckdb_array("['groceries', 'food']"),
-            vec!["groceries", "food"]
-        );
-    }
-
-    #[test]
-    fn test_parse_duckdb_array_with_double_quotes() {
-        assert_eq!(parse_duckdb_array("[\"groceries\"]"), vec!["groceries"]);
-        assert_eq!(
-            parse_duckdb_array("[\"groceries\", \"food\"]"),
-            vec!["groceries", "food"]
-        );
-    }
-
-    #[test]
-    fn test_parse_duckdb_array_with_whitespace() {
-        assert_eq!(parse_duckdb_array("  [groceries]  "), vec!["groceries"]);
-        assert_eq!(
-            parse_duckdb_array("[  groceries  ,  food  ]"),
-            vec!["groceries", "food"]
-        );
-    }
-
-    #[test]
-    fn test_parse_duckdb_array_preserves_hyphens_and_special_chars() {
-        // Tags can contain hyphens and other characters
-        assert_eq!(
-            parse_duckdb_array("[test-auto-tag, my_tag, tag123]"),
-            vec!["test-auto-tag", "my_tag", "tag123"]
-        );
-    }
-
-    #[test]
-    fn test_parse_duckdb_array_filters_empty_elements() {
-        // Empty elements should be filtered out
-        assert_eq!(
-            parse_duckdb_array("[groceries, , food]"),
-            vec!["groceries", "food"]
-        );
+        assert!(parse_statements("vacuum").is_ok());
     }
 }

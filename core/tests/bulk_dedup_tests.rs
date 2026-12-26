@@ -1219,3 +1219,122 @@ fn test_multiple_providers_no_cross_contamination() {
         .expect("Check failed")
         .is_empty());
 }
+
+fn made_up_transaction(account: Uuid, tags: &[&str]) -> Transaction {
+    let day = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
+    let mut tx = Transaction::new(Uuid::new_v4(), account, Decimal::new(-1234, 2), day);
+    tx.tags = tags.iter().map(|t| t.to_string()).collect();
+    tx.description = Some(r#"O'Reilly, "x" \ [é]"#.to_string());
+    tx.notes = Some("note".to_string());
+    tx.sf_id = Some("sf-1".to_string());
+    tx.sf_extra = Some(json!({"a": ["b", 1]}));
+    tx.lf_amount = Some(Decimal::new(-1234, 2));
+    tx.lf_date = Some(day);
+    tx
+}
+
+#[test]
+fn everything_about_a_transaction_is_saved_in_bulk() {
+    // Encrypted databases are attached under another name, like on a hub.
+    for key in [None, Some("ab".repeat(32))] {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("data.duckdb");
+        let repo = DuckDbRepository::new(&path, key.as_deref()).unwrap();
+        repo.ensure_schema().unwrap();
+        let account = create_test_account(&repo, "Test Account");
+        let tags = [
+            "it's",
+            "a, b",
+            "[c]",
+            r#"say "hi""#,
+            r"back\slash",
+            "null",
+            "",
+            "日本",
+        ];
+        let all = [
+            made_up_transaction(account, &tags),
+            made_up_transaction(account, &[]),
+        ];
+        assert_eq!(repo.bulk_insert_transactions(&all).unwrap(), 2);
+        assert_eq!(repo.bulk_insert_transactions(&all).unwrap(), 0, "again");
+        for tx in &all {
+            let saved = repo.get_transaction_by_id(&tx.id.to_string()).unwrap();
+            let saved = saved.unwrap();
+            // The same as when it's saved by itself
+            let alone = Transaction {
+                id: Uuid::new_v4(),
+                ..tx.clone()
+            };
+            repo.upsert_transaction(&alone).unwrap();
+            let alone = repo.get_transaction_by_id(&alone.id.to_string()).unwrap();
+            let alone = Transaction {
+                id: saved.id,
+                ..alone.unwrap()
+            };
+            assert_eq!(format!("{saved:?}"), format!("{alone:?}"));
+            let tags: Vec<_> = tx.tags.iter().filter(|t| !t.is_empty()).collect();
+            assert_eq!(saved.tags.iter().collect::<Vec<_>>(), tags);
+            assert_eq!(saved.description, tx.description);
+            assert_eq!(saved.amount, tx.amount);
+        }
+    }
+}
+
+#[test]
+fn a_bulk_insert_is_all_or_nothing() {
+    let (_temp_dir, repo, _treeline_dir) = setup_test_env();
+    let account = create_test_account(&repo, "Test Account");
+    let all = [
+        made_up_transaction(account, &[]),
+        made_up_transaction(Uuid::new_v4(), &[]), // no such account
+    ];
+    assert!(repo.bulk_insert_transactions(&all).is_err());
+    assert_eq!(repo.get_transaction_count().unwrap(), 0);
+}
+
+#[test]
+fn tags_with_commas_and_quotes_stay_whole() {
+    let (_temp_dir, repo, _treeline_dir) = setup_test_env();
+    let account = create_test_account(&repo, "Test Account");
+    let tx = made_up_transaction(account, &["kid's stuff"]);
+    let without_tags = made_up_transaction(account, &[]);
+    repo.bulk_insert_transactions(&[tx.clone(), without_tags.clone()])
+        .unwrap();
+    // The app saves split and manual transactions without tags like this.
+    let sql = format!(
+        "UPDATE sys_transactions SET tags = NULL WHERE transaction_id = '{}'",
+        without_tags.id
+    );
+    treeline_core::services::QueryService::new(repo.clone())
+        .execute_sql(&sql)
+        .unwrap();
+    let tags = |id: Uuid| {
+        let tx = repo.get_transaction_by_id(&id.to_string()).unwrap();
+        tx.unwrap().tags
+    };
+
+    let service = treeline_core::services::TagService::new(repo.clone());
+    for tag in ["food, drinks", "new"] {
+        let ids = [tx.id.to_string()];
+        let result = service.apply_tags(&ids, &[tag.to_string()], false).unwrap();
+        assert_eq!(result.succeeded, 1);
+    }
+    assert_eq!(tags(tx.id), ["kid's stuff", "food, drinks", "new"]);
+
+    // A rule only adds what isn't there yet.
+    let ids = [tx.id, without_tags.id];
+    let rule = ["new".to_string(), "it's, [x]".to_string()];
+    let condition = "amount < 0 -- spending";
+    let apply = || {
+        repo.bulk_apply_tags_to_matching(&ids, condition, &rule)
+            .unwrap()
+    };
+    assert_eq!(apply().len(), 2);
+    assert!(apply().is_empty());
+    assert_eq!(
+        tags(tx.id),
+        ["kid's stuff", "food, drinks", "new", "it's, [x]"]
+    );
+    assert_eq!(tags(without_tags.id), rule);
+}

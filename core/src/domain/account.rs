@@ -140,40 +140,4 @@ impl Account {
             typed
         }
     }
-
-    /// Normalize currency code to uppercase
-    pub fn normalize_currency(currency: &str) -> String {
-        currency.trim().to_uppercase()
-    }
-
-    /// Validate account data
-    pub fn validate(&self) -> Result<(), &'static str> {
-        if self.name.trim().is_empty() {
-            return Err("account name cannot be empty");
-        }
-        if self.currency.trim().is_empty() {
-            return Err("currency cannot be empty");
-        }
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_currency_normalization() {
-        assert_eq!(Account::normalize_currency("usd"), "USD");
-        assert_eq!(Account::normalize_currency(" eur "), "EUR");
-    }
-
-    #[test]
-    fn test_account_validation() {
-        let mut account = Account::new(Uuid::new_v4(), "Test Account");
-        assert!(account.validate().is_ok());
-
-        account.name = "".to_string();
-        assert!(account.validate().is_err());
-    }
 }

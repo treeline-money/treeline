@@ -710,3 +710,41 @@ fn calculated_balances_keep_their_cents() {
         .unwrap();
     assert_eq!(bank.balances(), expected);
 }
+
+/// Fingerprints tell which rows were imported before. If they'd change, importing
+/// a file again would add everything in it twice. These are from 26.12.2601.
+#[test]
+fn fingerprints_never_change() {
+    let mut bank = Bank::new("USD");
+    let account = treeline_core::domain::Account::new(
+        "11111111-1111-1111-1111-111111111111".parse().unwrap(),
+        "A",
+    );
+    bank.repo.upsert_account(&account).unwrap();
+    bank.account = account.id.to_string();
+    bank.import(
+        "Date,Description,Amount
+2026-04-01,ACME STORE #42,-50.00
+2026-04-01,null PAYMENT 7208987070 null,-9.5
+2026-04-01,PURCHASE XXXXXXXXXXXX1234 CAFÉ,1200
+2026-04-01,,0
+",
+    );
+    let mut saved: Vec<_> = bank
+        .repo
+        .get_transactions()
+        .unwrap()
+        .into_iter()
+        .map(|t| t.csv_fingerprint.unwrap())
+        .collect();
+    saved.sort();
+    assert_eq!(
+        saved,
+        [
+            "608abc8ae181f25a",
+            "6440d26f611e0e99",
+            "7318e7506938789c",
+            "79d76a2fe247b175"
+        ]
+    );
+}

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context, Result};
 use chrono::{NaiveDate, Utc};
@@ -932,38 +932,24 @@ fn generate_fingerprint(
 /// - Normalize account/phone numbers to last 4 digits
 /// - Remove whitespace and special characters
 fn normalize_description(desc: &str) -> String {
+    static NULL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bnull\b").unwrap());
+    static CARD_MASK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"x{10,}\d{4}").unwrap());
+    static ACCOUNT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[x0-9]{7,12}").unwrap());
+
     let desc = desc.to_lowercase();
-
-    // Remove literal "null" strings (common in CSV exports)
-    let null_re = Regex::new(r"\bnull\b").unwrap();
-    let mut normalized = null_re.replace_all(&desc, "").to_string();
-
-    // Remove card number masks (10+ X's followed by 4 digits)
-    let card_mask_re = Regex::new(r"x{10,}\d{4}").unwrap();
-    normalized = card_mask_re.replace_all(&normalized, "").to_string();
-
-    // Normalize phone/account numbers (7-12 chars of X's and digits)
-    // Keep only last 4 digits
-    let account_re = Regex::new(r"[x0-9]{7,12}").unwrap();
-    normalized = account_re
-        .replace_all(&normalized, |caps: &regex::Captures| {
-            let text = caps.get(0).unwrap().as_str();
-            let digits: String = text.chars().filter(|c| c.is_ascii_digit()).collect();
-            if digits.len() >= 4 {
-                digits[digits.len() - 4..].to_string()
-            } else {
-                text.to_string()
+    let desc = NULL.replace_all(&desc, "");
+    let desc = CARD_MASK.replace_all(&desc, "");
+    let mut desc = ACCOUNT
+        .replace_all(&desc, |found: &regex::Captures| {
+            let digits: String = found[0].chars().filter(char::is_ascii_digit).collect();
+            match digits.len() {
+                4.. => digits[digits.len() - 4..].to_string(),
+                _ => found[0].to_string(),
             }
         })
-        .to_string();
-
-    // Remove whitespace
-    let whitespace_re = Regex::new(r"\s+").unwrap();
-    normalized = whitespace_re.replace_all(&normalized, "").to_string();
-
-    // Remove all special characters, keep only alphanumeric
-    let special_re = Regex::new(r"[^a-z0-9]").unwrap();
-    special_re.replace_all(&normalized, "").to_string()
+        .into_owned();
+    desc.retain(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    desc
 }
 
 /// Result of column auto-detection

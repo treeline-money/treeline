@@ -35,30 +35,4 @@ impl BalanceSnapshot {
             source: None,
         }
     }
-
-    /// Create a snapshot from a sync operation
-    pub fn from_sync(account_id: Uuid, balance: Decimal, snapshot_time: NaiveDateTime) -> Self {
-        let mut snapshot = Self::new(account_id, balance, snapshot_time);
-        snapshot.source = Some("sync".to_string());
-        snapshot
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_balance_snapshot_creation() {
-        let account_id = Uuid::new_v4();
-        let balance = Decimal::new(10000, 2); // 100.00
-        let time =
-            NaiveDateTime::parse_from_str("2025-01-15 10:30:00", "%Y-%m-%d %H:%M:%S").unwrap();
-
-        let snapshot = BalanceSnapshot::from_sync(account_id, balance, time);
-
-        assert_eq!(snapshot.account_id, account_id);
-        assert_eq!(snapshot.balance, balance);
-        assert_eq!(snapshot.source, Some("sync".to_string()));
-    }
 }
