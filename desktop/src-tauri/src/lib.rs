@@ -3462,7 +3462,6 @@ pub fn run() {
         })
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(
             tauri_plugin_updater::Builder::new()
@@ -3561,6 +3560,10 @@ pub fn run() {
             get_hub_conflicts,
             resolve_hub_conflicts
         ]);
+
+    // Tests would leave a tab in the browser each time they link a hub
+    #[cfg(not(feature = "e2e-testing"))]
+    let builder = builder.plugin(tauri_plugin_opener::init());
 
     // WebDriver plugin for e2e testing (only included with --features e2e-testing)
     #[cfg(feature = "e2e-testing")]
