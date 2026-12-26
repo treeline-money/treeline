@@ -9,6 +9,7 @@
     getCsvHeaders,
     importCsvPreview,
     importCsvExecute,
+    undoImport,
     executeQuery,
     getDemoMode,
     listImportProfiles,
@@ -691,17 +692,7 @@
     error = null;
 
     try {
-      // Delete all transactions with this batch_id
-      await executeQuery(
-        `DELETE FROM sys_transactions WHERE csv_batch_id = '${result.batch_id}'`,
-        { readonly: false }
-      );
-      if (result.balance_snapshot_ids.length > 0) {
-        const ids = result.balance_snapshot_ids.map((id) => `'${id}'`).join(", ");
-        await executeQuery(`DELETE FROM sys_balance_snapshots WHERE snapshot_id IN (${ids})`, {
-          readonly: false,
-        });
-      }
+      await undoImport(result);
 
       // Reset and close
       onclose();
@@ -995,7 +986,7 @@
               {#if !statementBalance}
                 Without an anchor, only transactions will be imported. Add a balance to see historical account balances.
               {:else}
-                Treeline will calculate your balance for each day. See the Balance column in preview below.
+                Treeline will calculate your balance for each day in the file, and replace the ones you already have for those days. See the Balance column in preview below.
               {/if}
             </p>
             <div class="balance-inputs">
@@ -1108,6 +1099,13 @@
             {#if result && result.balance_snapshots_created > 0}
               {@const totalSnapshots = result.balance_snapshots_created}
               <p class="done-snapshots">{totalSnapshots} balance snapshot{totalSnapshots > 1 ? 's' : ''} created</p>
+            {/if}
+            {#if result && result.balances_replaced > 0}
+              <p class="done-skipped">
+                {result.balances_replaced === 1
+                  ? "1 balance that didn't agree with the file was replaced"
+                  : `${result.balances_replaced} balances that didn't agree with the file were replaced`}
+              </p>
             {/if}
           </div>
         </div>

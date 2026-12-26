@@ -10,7 +10,7 @@ BALANCES = (
 BEFORE = [["2026-01-15", 5000.0, "manual"], ["2026-04-03", 4000.0, "sync"]]
 
 
-def test_an_ending_balance_fills_in_only_whats_missing(app):
+def test_the_file_is_right_about_the_days_it_covers(app):
     driver = app.driver
     assert app.query(BALANCES) == BEFORE
     wait_text(driver, ".modal-overlay", "Files Ready to Import", timeout=60)
@@ -23,15 +23,19 @@ def test_an_ending_balance_fills_in_only_whats_missing(app):
     click_button(driver, "Import", within=".modal-actions")
     wait_text(driver, ".done-message", "Imported 13 transactions", timeout=60)
 
+    wait_text(driver, ".import-done", "1 balance that didn't agree with the file was replaced")
+
     after = app.query(BALANCES)
-    assert [b for b in after if b[2] != "backfill"] == BEFORE
-    calculated = {day: balance for day, balance, source in after if source == "backfill"}
+    assert after[0] == BEFORE[0], "from before the file"
+    assert {source for _, _, source in after[1:]} == {"backfill"}
+    calculated = {day: balance for day, balance, _ in after[1:]}
+    assert len(calculated) == len(after) - 1, "one balance a day"
     assert calculated["2026-04-15"] == 1000
     assert calculated["2026-04-14"] == 1095.25
-    assert min(calculated) == "2026-04-01" and "2026-04-03" not in calculated
+    assert min(calculated) == "2026-04-01" and calculated["2026-04-03"] != 4000
 
 
-def test_undoing_an_import_removes_its_balances(app):
+def test_undoing_an_import_brings_the_balances_back(app):
     click_button(app.driver, "Undo Import", within=".import-done")
     wait_gone(app.driver, ".import-done")
     assert app.query("SELECT count(*) FROM sys_transactions") == [[0]]

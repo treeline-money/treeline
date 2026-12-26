@@ -1521,6 +1521,16 @@ impl DuckDbRepository {
         })
     }
 
+    /// Delete the transactions of an import
+    pub fn delete_import(&self, batch_id: &str) -> Result<usize> {
+        self.with_connection_write(|conn| {
+            Ok(conn.execute(
+                "DELETE FROM sys_transactions WHERE csv_batch_id = ?",
+                params![batch_id],
+            )?)
+        })
+    }
+
     /// How many of an account's transactions came from a file, for each day
     pub fn count_csv_transactions_by_day(
         &self,
@@ -1853,13 +1863,31 @@ impl DuckDbRepository {
     ///
     /// Returns the number of snapshots inserted.
     pub fn bulk_insert_balance_snapshots(&self, snapshots: &[BalanceSnapshot]) -> Result<usize> {
-        if snapshots.is_empty() {
+        self.replace_balance_snapshots(&[], snapshots)
+    }
+
+    /// Delete some balance snapshots and add others. Either all of it happens, or
+    /// nothing. Returns the number of snapshots inserted.
+    pub fn replace_balance_snapshots(
+        &self,
+        old: &[Uuid],
+        new: &[BalanceSnapshot],
+    ) -> Result<usize> {
+        if old.is_empty() && new.is_empty() {
             return Ok(0);
         }
 
         self.with_connection_write(|conn| {
+            // Rolled back when it's dropped before the commit
+            let conn = conn.unchecked_transaction()?;
+            for id in old {
+                conn.execute(
+                    "DELETE FROM sys_balance_snapshots WHERE snapshot_id = ?",
+                    params![id.to_string()],
+                )?;
+            }
             let mut count = 0;
-            for snapshot in snapshots {
+            for snapshot in new {
                 let rows_changed = conn.execute(
                     "INSERT INTO sys_balance_snapshots (snapshot_id, account_id, balance, snapshot_time, source, created_at, updated_at)
                      VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -1877,22 +1905,8 @@ impl DuckDbRepository {
                     count += 1;
                 }
             }
+            conn.commit()?;
             Ok(count)
-        })
-    }
-
-    pub fn delete_balance_snapshots(&self, ids: &[Uuid]) -> Result<()> {
-        if ids.is_empty() {
-            return Ok(());
-        }
-        self.with_connection_write(|conn| {
-            for id in ids {
-                conn.execute(
-                    "DELETE FROM sys_balance_snapshots WHERE snapshot_id = ?",
-                    params![id.to_string()],
-                )?;
-            }
-            Ok(())
         })
     }
 

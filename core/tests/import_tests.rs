@@ -374,26 +374,70 @@ fn save_balance(bank: &Bank, day: &str, balance: &str, source: &str) {
     bank.repo.add_balance_snapshot(&snapshot).unwrap();
 }
 
-#[test]
-fn importing_again_corrects_a_balance_that_an_import_got_wrong() {
-    let bank = Bank::new("USD");
-    bank.import(NEWEST_FIRST);
-    // What was saved before for files that start with the newest transaction
-    bank.repo
-        .execute_sql("UPDATE sys_balance_snapshots SET balance = 80 WHERE balance = 70")
-        .unwrap();
-    save_balance(&bank, "2026-04-02", "75", "manual");
+/// Every balance with its source
+fn sources(bank: &Bank) -> Vec<String> {
+    bank.rows(
+        "SELECT snapshot_time::DATE::VARCHAR, balance::DECIMAL(18,2)::VARCHAR, source
+         FROM sys_balance_snapshots ORDER BY 1, 2",
+    )
+}
 
-    let again = bank.import(NEWEST_FIRST);
-    assert_eq!((again.imported, again.balance_snapshots_created), (0, 1));
-    // Undoing this import mustn't take the balance away.
-    assert!(again.balance_snapshot_ids.is_empty());
-    assert_eq!(
-        bank.balances(),
-        ["2026-04-01 100.00", "2026-04-02 70.00", "2026-04-02 75.00"]
-    );
-    bank.import(NEWEST_FIRST);
-    assert_eq!(bank.balances().len(), 3);
+#[test]
+fn a_file_is_right_about_the_days_it_covers() {
+    let with_balances = "Date,Amount,Description,Balance
+2026-04-01,100.00,pay,600.00
+2026-04-02,-20.00,morning,580.00
+2026-04-05,-5.50,snack,574.50
+";
+    let without = "Date,Amount,Description\n2026-04-01,100.00,pay\n2026-04-02,-20.00,morning\n2026-04-05,-5.50,snack\n";
+    for (csv, anchor, source) in [
+        (with_balances, None, "csv_import"),
+        (without, Some("574.50"), "backfill"),
+    ] {
+        let bank = Bank::new("USD");
+        save_balance(&bank, "2026-01-15", "5000", "manual"); // before the file
+        save_balance(&bank, "2026-04-01", "600", "sync"); // agrees
+        save_balance(&bank, "2026-04-02", "40", "sync");
+        save_balance(&bank, "2026-04-03", "580", "sync"); // agrees, no transactions
+        save_balance(&bank, "2026-04-04", "75", "manual");
+        save_balance(&bank, "2026-04-05", "80", "csv_import");
+        save_balance(&bank, "2026-04-20", "900", "sync"); // after it
+        let before = sources(&bank);
+
+        let options = || ImportOptions {
+            anchor_balance: anchor.map(|b| b.parse().unwrap()),
+            anchor_date: "2026-04-05".parse().ok(),
+            ..Default::default()
+        };
+        let result = bank.try_import(csv, options(), false).unwrap();
+        assert_eq!(result.balances_replaced, 3);
+        let after = [
+            "2026-01-15 5000.00 manual".to_string(),
+            "2026-04-01 600.00 sync".to_string(),
+            format!("2026-04-02 580.00 {source}"),
+            "2026-04-03 580.00 sync".to_string(),
+            format!("2026-04-05 574.50 {source}"),
+            "2026-04-20 900.00 sync".to_string(),
+        ];
+        assert_eq!(sources(&bank), after, "{csv}");
+
+        // Again: nothing left to do.
+        let again = bank.try_import(csv, options(), false).unwrap();
+        assert_eq!(
+            (
+                again.imported,
+                again.balance_snapshots_created,
+                again.balances_replaced
+            ),
+            (0, 0, 0)
+        );
+
+        bank.service.undo(&again.undo.unwrap()).unwrap();
+        assert_eq!(sources(&bank), after);
+        bank.service.undo(&result.undo.unwrap()).unwrap();
+        assert_eq!(sources(&bank), before);
+        assert!(bank.transactions().is_empty());
+    }
 }
 
 #[test]
@@ -413,44 +457,29 @@ fn a_file_with_half_a_day_doesnt_correct_the_whole_day() {
 }
 
 #[test]
-fn an_ending_balance_fills_in_only_days_without_one() {
+fn a_corrected_ending_balance_corrects_the_days_before_it() {
     let bank = Bank::new("USD");
-    save_balance(&bank, "2026-01-15", "5000", "manual");
-    save_balance(&bank, "2026-04-02", "40", "sync");
-    let csv =
-        "Date,Amount,Description\n2026-04-01,100.00,A\n2026-04-02,-20.00,B\n2026-04-03,-5.00,C\n";
-    let import = |balance: &str| {
+    let csv = "Date,Amount\n2026-04-01,100.00\n2026-04-03,-5.00\n";
+    // Between the file and the balance there's a transaction from elsewhere.
+    bank.import("Date,Amount\n2026-04-04,-1.00\n");
+    for (balance, expected) in [
+        ("500", ["506.00", "501.00", "500.00", "500.00"]),
+        ("600", ["606.00", "601.00", "600.00", "600.00"]),
+    ] {
         let options = ImportOptions {
             anchor_balance: balance.parse().ok(),
             anchor_date: "2026-04-05".parse().ok(),
             ..Default::default()
         };
-        bank.try_import(csv, options, false).unwrap()
-    };
-    let result = import("500");
-    assert_eq!(result.balance_snapshot_ids.len(), 3);
-    assert_eq!(
-        bank.balances(),
-        [
-            "2026-01-15 5000.00",
-            "2026-04-01 525.00",
-            "2026-04-02 40.00",
-            "2026-04-03 500.00",
-            "2026-04-05 500.00"
-        ]
-    );
-    // A corrected ending balance replaces what was calculated from the first.
-    import("600");
-    assert_eq!(
-        bank.balances(),
-        [
-            "2026-01-15 5000.00",
-            "2026-04-01 625.00",
-            "2026-04-02 40.00",
-            "2026-04-03 600.00",
-            "2026-04-05 600.00"
-        ]
-    );
+        bank.try_import(csv, options, false).unwrap();
+        let days = ["2026-04-01", "2026-04-03", "2026-04-04", "2026-04-05"];
+        let expected: Vec<_> = days
+            .iter()
+            .zip(expected)
+            .map(|(d, b)| format!("{d} {b}"))
+            .collect();
+        assert_eq!(bank.balances(), expected);
+    }
 }
 
 #[test]

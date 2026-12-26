@@ -1,6 +1,6 @@
 //! Import service - CSV transaction import
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use chrono::{NaiveDate, Utc};
 use regex::Regex;
 use rust_decimal::Decimal;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -17,7 +17,7 @@ use crate::config::{ColumnMappings, Config, ImportOptions as ConfigImportOptions
 use crate::domain::{Account, BalanceSnapshot, Transaction};
 use crate::services::balance::end_of_day;
 use crate::services::csv_file::{find_header, parse_amount, Amount, CsvFile, DateFormat};
-use crate::services::{BalanceService, CompactService, TagService};
+use crate::services::{CompactService, TagService};
 
 /// Number format for parsing amounts
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -236,10 +236,12 @@ impl ImportService {
             .collect();
         let transactions: Vec<Transaction> = parsed.into_iter().map(|(tx, _)| tx).collect();
 
-        // How many transactions the file has for each day
+        // How many transactions the file has for each day, and what they add up to
         let mut in_file: HashMap<NaiveDate, usize> = HashMap::new();
+        let mut file_changes: HashMap<NaiveDate, Decimal> = HashMap::new();
         for tx in &transactions {
             *in_file.entry(tx.transaction_date).or_default() += 1;
+            *file_changes.entry(tx.transaction_date).or_default() += tx.amount;
         }
 
         // Track discovered count (valid transactions before deduplication)
@@ -334,7 +336,8 @@ impl ImportService {
                 first_unreadable,
                 fingerprints_checked: 0,      // Not checking in preview
                 balance_snapshots_created: 0, // Not creating in preview
-                balance_snapshot_ids: Vec::new(),
+                balances_replaced: 0,
+                undo: None,
                 preview: true,
                 transactions: Some(
                     sorted_indices
@@ -427,19 +430,28 @@ impl ImportService {
             let _ = self.tag_service.apply_auto_tag_rules(&new_tx_ids);
         }
 
-        let (balance_snapshots_created, balance_snapshot_ids) =
-            if let (true, Some(balance), Some(date), Some(from)) = (
-                end_of_day_balances.is_empty(),
-                options.anchor_balance,
-                options.anchor_date,
-                in_file.keys().min(),
-            ) {
-                let new = BalanceService::new(self.repository.clone())
-                    .fill_in(account_id, balance, date, *from)?;
-                (new.len() as i64, new)
-            } else {
-                self.save_balances(account_uuid, &end_of_day_balances, &in_file)?
-            };
+        // A file can stop halfway through its last day. If another one has more of
+        // that day, it knows better how the day ended.
+        let in_account = self.repository.count_csv_transactions_by_day(account_id)?;
+        let whole_day = |date: &NaiveDate| {
+            in_file
+                .get(date)
+                .is_none_or(|n| Some(n) >= in_account.get(date))
+        };
+
+        let known = options.anchor_balance.zip(options.anchor_date);
+        let (balances, source) = match known {
+            Some((balance, date)) if end_of_day_balances.is_empty() => (
+                self.work_out_balances(account_id, balance, date, &file_changes, whole_day)?,
+                "backfill",
+            ),
+            _ => {
+                let days = end_of_day_balances.into_iter();
+                (days.filter(|(d, _)| whole_day(d)).collect(), "csv_import")
+            }
+        };
+        let (balances_added, balances_replaced) =
+            self.save_balances(account_uuid, &balances, source, whole_day)?;
 
         // Best-effort auto-compact after a real import. Failures here shouldn't
         // bubble up and fail the import itself.
@@ -448,72 +460,120 @@ impl ImportService {
         }
 
         Ok(ImportResult {
-            batch_id,
+            batch_id: batch_id.clone(),
             discovered,
             imported,
             skipped: unreadable + duplicate_count,
             unreadable,
             first_unreadable,
             fingerprints_checked,
-            balance_snapshots_created,
-            balance_snapshot_ids,
+            balance_snapshots_created: balances_added.len() as i64,
+            balances_replaced: balances_replaced.len() as i64,
+            undo: Some(UndoImport {
+                batch_id,
+                balances_added,
+                balances_replaced,
+            }),
             preview: false,
             transactions: None,
         })
     }
 
-    /// Save the balance each day ended on. Returns how many were saved, and the
-    /// ids of those for days that had none from a file.
+    /// Work backwards from a known balance to what each day of the file ended on.
+    fn work_out_balances(
+        &self,
+        account_id: &str,
+        known_balance: Decimal,
+        known_date: NaiveDate,
+        file_changes: &HashMap<NaiveDate, Decimal>,
+        whole_day: impl Fn(&NaiveDate) -> bool,
+    ) -> Result<BTreeMap<NaiveDate, Decimal>> {
+        let first = file_changes.keys().min().copied().unwrap_or(known_date);
+        let last = file_changes.keys().max().copied().unwrap_or(known_date);
+
+        let mut changes: BTreeMap<NaiveDate, Decimal> = file_changes
+            .iter()
+            .filter(|(date, _)| whole_day(date))
+            .map(|(date, change)| (*date, *change))
+            .collect();
+        // What the file doesn't say: the days up to the known balance, and those
+        // that another file has more of.
+        for tx in self.repository.get_transactions_by_account(account_id)? {
+            let date = tx.transaction_date;
+            let part = file_changes.contains_key(&date) && !whole_day(&date);
+            if date > last || (part && tx.csv_fingerprint.is_some()) {
+                *changes.entry(date).or_default() += tx.amount;
+            }
+        }
+        changes.entry(known_date).or_default();
+
+        let mut balances = BTreeMap::new();
+        let mut balance = known_balance;
+        for (&date, change) in changes.range(first.min(known_date)..=known_date).rev() {
+            balances.insert(date, balance);
+            balance -= change;
+        }
+        Ok(balances)
+    }
+
+    /// Save what the days in a file ended on. For those days the file is right:
+    /// other balances in between that don't agree with it are replaced, or the
+    /// history would jump back and forth. Balances from before the file stay.
+    ///
+    /// Returns the ids of the new balances, and the ones they replaced.
     fn save_balances(
         &self,
         account_id: Uuid,
-        balances: &HashMap<NaiveDate, Decimal>,
-        in_file: &HashMap<NaiveDate, usize>,
-    ) -> Result<(i64, Vec<Uuid>)> {
-        if balances.is_empty() {
-            return Ok((0, Vec::new()));
-        }
-        let account = account_id.to_string();
-        let existing = self.repository.get_balance_snapshots(Some(&account))?;
-        let in_account = self.repository.count_csv_transactions_by_day(&account)?;
+        balances: &BTreeMap<NaiveDate, Decimal>,
+        source: &str,
+        whole_day: impl Fn(&NaiveDate) -> bool,
+    ) -> Result<(Vec<Uuid>, Vec<BalanceSnapshot>)> {
+        let (Some(first), Some(last)) = (
+            balances.keys().next().copied(),
+            balances.keys().next_back().copied(),
+        ) else {
+            return Ok((Vec::new(), Vec::new()));
+        };
 
-        let (mut save, mut outdated, mut ids) = (Vec::new(), Vec::new(), Vec::new());
-        for (&date, &balance) in balances {
-            let same = |s: &&BalanceSnapshot| (s.balance - balance).abs() < Decimal::new(1, 2);
-            let that_day = || existing.iter().filter(|s| s.snapshot_time.date() == date);
-            let wrong: Vec<Uuid> = that_day()
-                .filter(|s| s.source.as_deref() == Some("csv_import") && !same(s))
-                .map(|s| s.id)
-                .collect();
-            if !wrong.is_empty() {
-                // Two files disagree. The one with the whole day knows best how it
-                // ended: a file can stop halfway through its last day.
-                if in_file.get(&date) < in_account.get(&date) {
-                    continue;
-                }
-                outdated.extend(&wrong);
-            }
-            if that_day().any(|s| same(&s)) {
-                continue;
-            }
-            let id = Uuid::new_v4();
-            if wrong.is_empty() {
-                ids.push(id);
-            }
-            save.push(BalanceSnapshot {
-                id,
+        let existing = self
+            .repository
+            .get_balance_snapshots(Some(&account_id.to_string()))?;
+        let (agree, replaced): (Vec<_>, Vec<_>) = existing
+            .into_iter()
+            .filter(|s| (first..=last).contains(&s.snapshot_time.date()))
+            .partition(|s| {
+                let date = s.snapshot_time.date();
+                // A day without transactions ends like the one before.
+                let (_, balance) = balances.range(..=date).next_back().unwrap();
+                !whole_day(&date) || (s.balance - balance).abs() < Decimal::new(1, 2)
+            });
+
+        let has_one = |date| agree.iter().any(|s| s.snapshot_time.date() == date);
+        let new: Vec<BalanceSnapshot> = balances
+            .iter()
+            .filter(|(date, _)| !has_one(**date))
+            .map(|(&date, &balance)| BalanceSnapshot {
+                id: Uuid::new_v4(),
                 account_id,
                 balance,
                 snapshot_time: end_of_day(date),
-                source: Some("csv_import".to_string()),
+                source: Some(source.to_string()),
                 created_at: Utc::now(),
                 updated_at: Utc::now(),
-            });
-        }
+            })
+            .collect();
 
-        let saved = self.repository.bulk_insert_balance_snapshots(&save)?;
-        self.repository.delete_balance_snapshots(&outdated)?;
-        Ok((saved as i64, ids))
+        let old: Vec<Uuid> = replaced.iter().map(|s| s.id).collect();
+        self.repository.replace_balance_snapshots(&old, &new)?;
+        Ok((new.iter().map(|s| s.id).collect(), replaced))
+    }
+
+    /// Put everything back to how it was before an import.
+    pub fn undo(&self, undo: &UndoImport) -> Result<()> {
+        self.repository.delete_import(&undo.batch_id)?;
+        self.repository
+            .replace_balance_snapshots(&undo.balances_added, &undo.balances_replaced)?;
+        Ok(())
     }
 
     /// Save an import profile
@@ -866,13 +926,23 @@ pub struct ImportResult {
     pub fingerprints_checked: i64,
     /// Number of balance snapshots created from running balance column
     pub balance_snapshots_created: i64,
-    /// The new balances, for undoing the import. Corrected ones aren't listed.
-    pub balance_snapshot_ids: Vec<Uuid>,
+    /// Number of balances that didn't agree with the file
+    pub balances_replaced: i64,
+    /// What `undo` needs to put everything back
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undo: Option<UndoImport>,
     /// Whether this was a preview (no changes applied)
     pub preview: bool,
     /// Transaction previews (only in preview mode)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transactions: Option<Vec<TransactionPreview>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UndoImport {
+    pub batch_id: String,
+    pub balances_added: Vec<Uuid>,
+    pub balances_replaced: Vec<BalanceSnapshot>,
 }
 
 /// Where to look in the file. Never the text itself, which is private.

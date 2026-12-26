@@ -53,9 +53,11 @@ Treeline works out the date format from the whole file. If a file could be read 
 
 If your file has a running balance, map it to **Balance**. Treeline saves what each day ended on.
 
-If it doesn't, enter the balance the file ends with, and Treeline works out the days before it. Only days without a balance are filled in: balances from your bank, or that you entered yourself, stay as they are.
+If it doesn't, enter the balance the file ends with, and Treeline works out the days before it.
 
-**Undo Import** removes the transactions and the balances the import added.
+For the days it covers, the file is taken as right. Balances you already have for those days are replaced if they don't agree with it. Balances from before the file stay as they are. To work out the whole account again, use **Recalculate Balances**.
+
+**Undo Import** removes the transactions and brings back the balances that were replaced.
 
 ## Import Profiles
 

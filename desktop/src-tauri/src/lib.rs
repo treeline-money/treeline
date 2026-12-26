@@ -1310,6 +1310,28 @@ async fn import_csv_execute(
     Ok(result)
 }
 
+/// Put everything back to how it was before an import
+#[tauri::command]
+async fn undo_import(
+    undo: treeline_core::services::import::UndoImport,
+    encryption_state: State<'_, EncryptionState>,
+    context_state: State<'_, TreelineContextState>,
+) -> Result<(), String> {
+    let key = get_encryption_key(&encryption_state)?;
+    let repository = {
+        let ctx_guard = get_or_create_context(&context_state, key)?;
+        ctx_guard.as_ref().unwrap().repository.clone()
+    };
+    let treeline_dir = get_treeline_dir()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        treeline_core::services::ImportService::new(repository, treeline_dir)
+            .undo(&undo)
+            .map_err(|e| format!("{:#}", e))
+    })
+    .await
+    .map_err(|e| format!("Task failed: {}", e))?
+}
+
 /// Open file picker dialog for CSV files
 #[tauri::command]
 async fn pick_csv_file(app: AppHandle) -> Result<Option<String>, String> {
@@ -3437,6 +3459,7 @@ pub fn run() {
             fetch_plugin_manifest,
             import_csv_preview,
             import_csv_execute,
+            undo_import,
             pick_csv_file,
             get_csv_headers,
             list_pending_imports,

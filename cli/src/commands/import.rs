@@ -254,6 +254,12 @@ pub fn run(
                 result.balance_snapshots_created
             );
         }
+        if result.balances_replaced > 0 {
+            println!(
+                "  Replaced:    {} balances that didn't agree with the file",
+                result.balances_replaced
+            );
+        }
         println!();
         println!("  Batch: {}", result.batch_id);
     }

@@ -523,8 +523,10 @@ export interface ImportExecuteResult {
   fingerprints_checked: number;
   /** Number of balance snapshots created from running balance column */
   balance_snapshots_created: number;
-  /** The new ones, for undoing the import */
-  balance_snapshot_ids: string[];
+  /** Balances that didn't agree with the file */
+  balances_replaced: number;
+  /** For undoImport */
+  undo: unknown;
 }
 
 /**
@@ -613,6 +615,13 @@ export async function importCsvExecute(
     anchorDate: anchorDate || null,
   });
   return JSON.parse(jsonString) as ImportExecuteResult;
+}
+
+/**
+ * Put everything back to how it was before an import
+ */
+export async function undoImport(result: ImportExecuteResult): Promise<void> {
+  await invoke("undo_import", { undo: result.undo });
 }
 
 // ============================================================================
