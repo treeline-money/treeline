@@ -181,6 +181,41 @@ fn different_changes_on_both_devices_are_merged() {
     }
 }
 
+/// What a bank sync adds: the same transaction, but with an id of its own.
+fn sync_with_bank(device: &Treeline, sf_id: &str, day: &str) {
+    device.tl(&[
+        "query",
+        "--allow-writes",
+        &format!(
+            "INSERT INTO sys_transactions (transaction_id, account_id, amount, description, transaction_date, posted_date, tags, sf_id, created_at, updated_at)
+             SELECT uuid()::VARCHAR, account_id, -12.5, 'Bakery', '{day}', '{day}', [], '{sf_id}', now()::TIMESTAMP, now()::TIMESTAMP
+             FROM sys_accounts LIMIT 1"
+        ),
+    ]);
+}
+
+#[test]
+fn a_transaction_both_devices_got_from_the_bank_is_there_once() {
+    let (_hub, laptop, desktop) = hub_with_two_devices();
+    for device in [&laptop, &desktop] {
+        sync_with_bank(device, "TRN-1", "2026-05-04");
+    }
+    sync_with_bank(&desktop, "TRN-2", "2026-05-05");
+    tag(&laptop, "Bakery", "food");
+
+    laptop.tl(&["hub", "push"]);
+    desktop.tl(&["hub", "push"]);
+    laptop.tl(&["hub", "pull"]);
+    for device in [&laptop, &desktop] {
+        assert_eq!(
+            device.number("SELECT count(*) FROM sys_transactions WHERE sf_id = 'TRN-1'"),
+            1
+        );
+        assert_eq!(device.number("SELECT count(*) FROM sys_transactions"), 5);
+        assert_eq!(tags(device, "Bakery"), "food");
+    }
+}
+
 #[test]
 fn conflicting_changes_wait_for_a_decision() {
     let (_hub, laptop, desktop) = hub_with_two_devices();
