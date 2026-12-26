@@ -231,11 +231,14 @@ impl EncryptionService {
                 )
             })?;
 
-        // From here on nothing should be readable without the password.
+        // From here on nothing should be readable without the password. None of
+        // this can fail the encryption, which is done.
         self.rewrite_hub_copy(None, Some(&key_hex));
-        backup_service.delete(&backup.name)?;
+        if let Err(e) = backup_service.delete(&backup.name) {
+            eprintln!("{e:#}"); // It's encrypted with the others instead.
+        }
         let mut unencrypted_backups = Vec::new();
-        for older in backup_service.list()? {
+        for older in backup_service.list().unwrap_or_default() {
             if let Err(e) = self.encrypt_backup(backup_service, &older.name, &key_hex) {
                 eprintln!("Couldn't encrypt the backup {}: {e:#}", older.name);
                 unencrypted_backups.push(older.name);
