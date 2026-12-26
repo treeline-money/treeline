@@ -9,6 +9,7 @@
     formatUserCurrency,
     AddOrUpdateAccountForm,
     OWED_HINT,
+    parseAmount,
     parseOptionalAmount,
     typedBalance,
     type AddAccountFormData,
@@ -28,6 +29,7 @@
     setAccountProfileMapping,
     moveImportedFile,
     toast,
+    type CsvImport,
     type ImportColumnMapping,
     type ImportPreviewResult,
     type ImportExecuteResult,
@@ -490,6 +492,22 @@
     return null;
   }
 
+  /** Everything that's chosen in this window */
+  function csvImport(filePath: string, accountId: string): CsvImport {
+    return {
+      filePath,
+      accountId,
+      ...columnMapping,
+      flipSigns,
+      debitNegative,
+      skipRows,
+      numberFormat,
+      anchorBalance: parseAmount(statementBalance),
+      anchorDate: statementBalanceDate || null,
+      keepBalances,
+    };
+  }
+
   async function loadPreview() {
     if (!filePath || !selectedAccountId) return;
 
@@ -507,21 +525,7 @@
 
     isLoadingPreview = true;
     try {
-      // Parse anchor balance if provided (for balance calculation in preview)
-      const anchorBalanceNum = statementBalance ? parseFloat(statementBalance) : undefined;
-      const anchorDateStr = statementBalanceDate || undefined;
-
-      preview = await importCsvPreview(
-        filePath,
-        selectedAccountId,
-        columnMapping,
-        flipSigns,
-        debitNegative,
-        skipRows,
-        numberFormat,
-        !isNaN(anchorBalanceNum ?? NaN) ? anchorBalanceNum : undefined,
-        anchorDateStr
-      );
+      preview = await importCsvPreview(csvImport(filePath, selectedAccountId));
       // At the top, because there's no preview to put it next to.
       error =
         preview.preview.length === 0 && preview.first_unreadable
@@ -640,21 +644,9 @@
 
     isImporting = true;
     error = null;
-    const endingBalance = parseFloat(statementBalance);
 
     try {
-      result = await importCsvExecute(
-        filePath,
-        selectedAccountId,
-        columnMapping,
-        flipSigns,
-        debitNegative,
-        skipRows,
-        numberFormat,
-        isNaN(endingBalance) ? undefined : endingBalance,
-        statementBalanceDate,
-        keepBalances
-      );
+      result = await importCsvExecute(csvImport(filePath, selectedAccountId));
       currentStep = "done";
       // Fetch the actual date range from imported transactions
       // Note: auto-tag rules are already applied by ImportService in treeline-core

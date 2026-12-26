@@ -495,16 +495,25 @@ export interface UnreadableRow {
   problem: string;
 }
 
+/** How to read a file, as chosen in the import window */
+export interface CsvImport extends ImportColumnMapping {
+  filePath: string;
+  accountId: string;
+  flipSigns: boolean;
+  debitNegative: boolean;
+  skipRows: number;
+  numberFormat: NumberFormat;
+  /** A known balance and its day, to work out each day's balance */
+  anchorBalance: number | null;
+  anchorDate: string | null;
+  /** Import only the transactions, and leave the account's balances alone */
+  keepBalances: boolean;
+}
+
 export interface ImportPreviewResult {
-  file: string;
-  flip_signs: boolean;
-  debit_negative: boolean;
-  skip_rows: number;
-  number_format: NumberFormat;
   /** Rows that can't be read, and won't be imported */
   unreadable: number;
   first_unreadable?: UnreadableRow;
-  new_balances: number;
   /** Balances that don't agree with the file. Without a new one, they're only removed. */
   balance_changes: Array<{
     date: string;
@@ -516,7 +525,7 @@ export interface ImportPreviewResult {
     date: string;
     description: string | null;
     amount: number;
-    balance?: number | null;
+    balance: number | null;
   }>;
 }
 
@@ -557,75 +566,40 @@ export async function getCsvHeaders(
   return invoke<string[]>("get_csv_headers", { filePath, skipRows });
 }
 
-/**
- * Preview CSV import (detect columns, show first few transactions)
- * If anchorBalance and anchorDate are provided, calculates historical balances in preview
- */
-export async function importCsvPreview(
-  filePath: string,
-  accountId: string,
-  columnMapping: ImportColumnMapping = {},
-  flipSigns: boolean = false,
-  debitNegative: boolean = false,
-  skipRows: number = 0,
-  numberFormat: NumberFormat = "us",
-  anchorBalance?: number,
-  anchorDate?: string
-): Promise<ImportPreviewResult> {
-  const jsonString = await invoke<string>("import_csv_preview", {
-    filePath,
-    accountId,
-    dateColumn: columnMapping.dateColumn || null,
-    amountColumn: columnMapping.amountColumn || null,
-    descriptionColumn: columnMapping.descriptionColumn || null,
-    debitColumn: columnMapping.debitColumn || null,
-    creditColumn: columnMapping.creditColumn || null,
-    balanceColumn: columnMapping.balanceColumn || null,
-    flipSigns,
-    debitNegative,
-    skipRows,
-    numberFormat,
-    anchorBalance: anchorBalance ?? null,
-    anchorDate: anchorDate ?? null,
-  });
-  return JSON.parse(jsonString) as ImportPreviewResult;
+function importCsv<T>(csv: CsvImport, preview: boolean): Promise<T> {
+  // A column that isn't chosen is an empty string.
+  const chosen = Object.entries(csv).map(([key, value]) => [key, value === "" ? null : value]);
+  return invoke<T>("import_csv", { import: Object.fromEntries(chosen), preview });
 }
 
-/**
- * Execute CSV import
- */
-export async function importCsvExecute(
-  filePath: string,
-  accountId: string,
-  columnMapping: ImportColumnMapping = {},
-  flipSigns: boolean = false,
-  debitNegative: boolean = false,
-  skipRows: number = 0,
-  numberFormat: NumberFormat = "us",
-  /** A known balance and its day, to work out each day's balance */
-  anchorBalance?: number,
-  anchorDate?: string,
-  /** Import only the transactions, and leave the account's balances alone */
-  keepBalances: boolean = false
-): Promise<ImportExecuteResult> {
-  const jsonString = await invoke<string>("import_csv_execute", {
-    filePath,
-    accountId,
-    dateColumn: columnMapping.dateColumn || null,
-    amountColumn: columnMapping.amountColumn || null,
-    descriptionColumn: columnMapping.descriptionColumn || null,
-    debitColumn: columnMapping.debitColumn || null,
-    creditColumn: columnMapping.creditColumn || null,
-    balanceColumn: columnMapping.balanceColumn || null,
-    flipSigns,
-    debitNegative,
-    skipRows,
-    numberFormat,
-    anchorBalance: anchorBalance ?? null,
-    anchorDate: anchorDate || null,
-    keepBalances,
-  });
-  return JSON.parse(jsonString) as ImportExecuteResult;
+/** What an import would do */
+export async function importCsvPreview(csv: CsvImport): Promise<ImportPreviewResult> {
+  // Amounts are text in the core's results.
+  const result = await importCsv<{
+    unreadable: number;
+    first_unreadable?: UnreadableRow;
+    balance_changes?: { date: string; existing: string; existing_source: string | null; balance: string | null }[];
+    transactions: { date: string; description: string | null; amount: string; balance?: string }[];
+  }>(csv, true);
+  const balance = (text?: string | null) => (text == null ? null : Number(text));
+  return {
+    unreadable: result.unreadable,
+    first_unreadable: result.first_unreadable,
+    balance_changes: (result.balance_changes ?? []).map((change) => ({
+      ...change,
+      existing: Number(change.existing),
+      balance: balance(change.balance),
+    })),
+    preview: result.transactions.map((row) => ({
+      ...row,
+      amount: Number(row.amount),
+      balance: balance(row.balance),
+    })),
+  };
+}
+
+export function importCsvExecute(csv: CsvImport): Promise<ImportExecuteResult> {
+  return importCsv(csv, false);
 }
 
 /**

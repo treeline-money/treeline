@@ -21,8 +21,8 @@ use treeline_core::config::ColumnMappings;
 use treeline_core::services::{
     AccountFields, AccountMode, AccountService, BackfillExecuteResult, BackupService,
     BalanceService, BalanceSnapshotPreview, DemoService, EncryptionService, ImportOptions,
-    KeychainService, NumberFormat, PluginService, RuleFields, SplitPart, SyncService, TagChange,
-    TagService, TransactionFields, TransactionService,
+    ImportResult, ImportService, KeychainService, NumberFormat, PluginService, RuleFields,
+    SplitPart, SyncService, TagChange, TagService, TransactionFields, TransactionService,
 };
 use treeline_core::{DuckDbRepository, Transaction, TreelineContext};
 
@@ -1107,12 +1107,10 @@ async fn fetch_plugin_manifest(url: String, version: Option<String>) -> Result<S
     .map_err(|e| format!("Task failed: {}", e))?
 }
 
-/// Preview CSV import using treeline-core ImportService
-/// Returns JSON with detected columns and preview transactions
-/// Format matches frontend ImportPreviewResult interface
-/// Uses spawn_blocking to avoid blocking the UI thread
-#[tauri::command]
-async fn import_csv_preview(
+/// How to read a file, as chosen in the import window
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CsvImport {
     file_path: String,
     account_id: String,
     date_column: Option<String>,
@@ -1123,163 +1121,47 @@ async fn import_csv_preview(
     balance_column: Option<String>,
     flip_signs: bool,
     debit_negative: bool,
-    skip_rows: Option<u32>,
-    number_format: Option<String>,
-    anchor_balance: Option<f64>,
-    anchor_date: Option<String>,
-    encryption_state: State<'_, EncryptionState>,
-    context_state: State<'_, TreelineContextState>,
-) -> Result<String, String> {
-    let treeline_dir = get_treeline_dir()?;
-
-    in_core(&encryption_state, &context_state, move |repository| {
-        let import_service = treeline_core::services::ImportService::new(repository, treeline_dir);
-
-        let mappings = ColumnMappings {
-            date: date_column.unwrap_or_else(|| "Date".to_string()),
-            amount: amount_column.unwrap_or_else(|| "Amount".to_string()),
-            description: description_column,
-            debit: debit_column,
-            credit: credit_column,
-            balance: balance_column,
-        };
-
-        let skip_rows_val = skip_rows.unwrap_or(0);
-        let number_format_val = number_format.unwrap_or_else(|| "us".to_string());
-
-        // Parse anchor balance and date for preview balance calculation
-        let parsed_anchor_balance =
-            anchor_balance.and_then(|b| b.to_string().parse::<rust_decimal::Decimal>().ok());
-        let parsed_anchor_date = match anchor_date {
-            Some(d) => Some(
-                chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d")
-                    .map_err(|e| format!("Invalid anchor date '{}': {}", d, e))?,
-            ),
-            None => None,
-        };
-
-        let options = ImportOptions {
-            flip_signs,
-            debit_negative,
-            skip_rows: skip_rows_val,
-            number_format: NumberFormat::from_str(&number_format_val),
-            anchor_balance: parsed_anchor_balance,
-            anchor_date: parsed_anchor_date,
-            keep_balances: false,
-        };
-
-        let result = import_service
-            .import(
-                std::path::Path::new(&file_path),
-                &account_id,
-                &mappings,
-                &options,
-                true, // preview_only
-            )
-            .map_err(|e| e.to_string())?;
-
-        // Transform treeline-core ImportResult to frontend ImportPreviewResult format
-        let preview_transactions: Vec<serde_json::Value> = result
-            .transactions
-            .unwrap_or_default()
-            .into_iter()
-            .map(|tx| {
-                let amount: f64 = tx.amount.parse().unwrap_or(0.0);
-                let balance: Option<f64> = tx.balance.as_ref().and_then(|b| b.parse().ok());
-                serde_json::json!({
-                    "date": tx.date,
-                    "description": tx.description,
-                    "amount": amount,
-                    "balance": balance
-                })
-            })
-            .collect();
-
-        let preview_result = serde_json::json!({
-            "file": file_path,
-            "flip_signs": flip_signs,
-            "debit_negative": debit_negative,
-            "skip_rows": skip_rows_val,
-            "number_format": number_format_val,
-            "unreadable": result.unreadable,
-            "first_unreadable": result.first_unreadable,
-            "new_balances": result.balance_snapshots_created,
-            "balance_changes": result.balance_changes.iter().map(|c| serde_json::json!({
-                "date": c.date,
-                "existing": c.existing.parse::<f64>().unwrap_or(0.0),
-                "existing_source": c.existing_source,
-                "balance": c.balance.as_ref().and_then(|b| b.parse::<f64>().ok()),
-            })).collect::<Vec<_>>(),
-            "preview": preview_transactions
-        });
-
-        serde_json::to_string(&preview_result).map_err(|e| e.to_string())
-    })
-    .await
+    skip_rows: u32,
+    number_format: String,
+    anchor_balance: Option<rust_decimal::Decimal>,
+    anchor_date: Option<chrono::NaiveDate>,
+    keep_balances: bool,
 }
 
-/// Execute CSV import using treeline-core ImportService
-/// Uses spawn_blocking to avoid blocking the UI thread
+/// Import a CSV, or with `preview` only say what that would do.
 #[tauri::command]
-async fn import_csv_execute(
-    file_path: String,
-    account_id: String,
-    date_column: Option<String>,
-    amount_column: Option<String>,
-    description_column: Option<String>,
-    debit_column: Option<String>,
-    credit_column: Option<String>,
-    balance_column: Option<String>,
-    flip_signs: bool,
-    debit_negative: bool,
-    skip_rows: Option<u32>,
-    number_format: Option<String>,
-    anchor_balance: Option<f64>,
-    anchor_date: Option<String>,
-    keep_balances: bool,
+async fn import_csv(
+    import: CsvImport,
+    preview: bool,
     encryption_state: State<'_, EncryptionState>,
     context_state: State<'_, TreelineContextState>,
-) -> Result<String, String> {
+) -> Result<ImportResult, String> {
     let treeline_dir = get_treeline_dir()?;
-
     in_core(&encryption_state, &context_state, move |repository| {
-        let import_service = treeline_core::services::ImportService::new(repository, treeline_dir);
-
         let mappings = ColumnMappings {
-            date: date_column.unwrap_or_else(|| "Date".to_string()),
-            amount: amount_column.unwrap_or_else(|| "Amount".to_string()),
-            description: description_column,
-            debit: debit_column,
-            credit: credit_column,
-            balance: balance_column,
+            date: import.date_column.unwrap_or_else(|| "Date".to_string()),
+            amount: import.amount_column.unwrap_or_else(|| "Amount".to_string()),
+            description: import.description_column,
+            debit: import.debit_column,
+            credit: import.credit_column,
+            balance: import.balance_column,
         };
-
         let options = ImportOptions {
-            flip_signs,
-            debit_negative,
-            skip_rows: skip_rows.unwrap_or(0),
-            number_format: NumberFormat::from_str(
-                &number_format.unwrap_or_else(|| "us".to_string()),
-            ),
-            anchor_balance: anchor_balance.and_then(|b| b.to_string().parse().ok()),
-            anchor_date: anchor_date
-                .map(|d| d.parse())
-                .transpose()
-                .map_err(|e| format!("Invalid anchor date: {}", e))?,
-            keep_balances,
+            flip_signs: import.flip_signs,
+            debit_negative: import.debit_negative,
+            skip_rows: import.skip_rows,
+            number_format: NumberFormat::from_str(&import.number_format),
+            anchor_balance: import.anchor_balance,
+            anchor_date: import.anchor_date,
+            keep_balances: import.keep_balances,
         };
-
-        let result = import_service
-            .import(
-                std::path::Path::new(&file_path),
-                &account_id,
-                &mappings,
-                &options,
-                false, // preview_only = false, actually execute
-            )
-            .map_err(|e| e.to_string())?;
-
-        serde_json::to_string(&result).map_err(|e| e.to_string())
+        ImportService::new(repository, treeline_dir).import(
+            std::path::Path::new(&import.file_path),
+            &import.account_id,
+            &mappings,
+            &options,
+            preview,
+        )
     })
     .await
 }
@@ -1293,7 +1175,7 @@ async fn undo_import(
 ) -> Result<(), String> {
     let treeline_dir = get_treeline_dir()?;
     in_core(&encryption_state, &context_state, move |repository| {
-        treeline_core::services::ImportService::new(repository, treeline_dir)
+        ImportService::new(repository, treeline_dir)
             .undo(&undo)
             .map_err(|e| format!("{:#}", e))
     })
@@ -3610,8 +3492,7 @@ pub fn run() {
             upgrade_plugin,
             check_plugin_update,
             fetch_plugin_manifest,
-            import_csv_preview,
-            import_csv_execute,
+            import_csv,
             undo_import,
             create_account,
             edit_account,

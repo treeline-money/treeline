@@ -136,6 +136,7 @@ export type {
   AppSettings,
   SyncResult,
   ImportColumnMapping,
+  CsvImport,
   ImportPreviewResult,
   ImportExecuteResult,
   UnreadableRow,
