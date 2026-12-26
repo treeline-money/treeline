@@ -276,14 +276,22 @@ jobs:
           zip -r Treeline.zip Treeline.app
           cd -
 
+          # Usually takes half a minute, but sometimes Apple never answers.
+          notarize() {
+            for try in 1 2 3; do
+              perl -e 'alarm shift; exec @ARGV' 900 \
+                xcrun notarytool submit "$1" \
+                --key ${{ runner.temp }}/AuthKey.p8 \
+                --key-id ${{ secrets.APPLE_API_KEY }} \
+                --issuer ${{ secrets.APPLE_API_ISSUER }} \
+                --wait && return
+              echo "Attempt $try failed"
+            done
+            return 1
+          }
+
           echo "Submitting for notarization..."
-          xcrun notarytool submit \
-            desktop/src-tauri/target/release/bundle/macos/Treeline.zip \
-            --key ${{ runner.temp }}/AuthKey.p8 \
-            --key-id ${{ secrets.APPLE_API_KEY }} \
-            --issuer ${{ secrets.APPLE_API_ISSUER }} \
-            --wait \
-            --timeout 30m
+          notarize desktop/src-tauri/target/release/bundle/macos/Treeline.zip
 
           echo "Stapling notarization ticket to app..."
           xcrun stapler staple "$APP_PATH"
@@ -299,12 +307,7 @@ jobs:
           codesign --force --timestamp --sign "$SIGNING_IDENTITY" "$DMG_PATH/$DMG_NAME"
 
           # Notarize and staple the DMG
-          xcrun notarytool submit "$DMG_PATH/$DMG_NAME" \
-            --key ${{ runner.temp }}/AuthKey.p8 \
-            --key-id ${{ secrets.APPLE_API_KEY }} \
-            --issuer ${{ secrets.APPLE_API_ISSUER }} \
-            --wait \
-            --timeout 30m
+          notarize "$DMG_PATH/$DMG_NAME"
 
           xcrun stapler staple "$DMG_PATH/$DMG_NAME"
 
