@@ -19,6 +19,7 @@ It never touches the real ~/.treeline, the keychain, or a real bank.
 """
 
 import argparse
+import base64
 import collections
 import copy
 import datetime as dt
@@ -66,17 +67,19 @@ def money(value):
 
 
 class Bank:
-    """Knows everything about its accounts. Answers like Lunch Flow does."""
+    """Knows everything about its accounts. Answers like Lunch Flow or SimpleFIN does."""
 
-    def __init__(self, rng, first_day, days):
-        self.today = first_day
+    def __init__(self, rng, first_day, days, provider):
+        self.today, self.provider = first_day, provider
+        # A first sync with SimpleFIN goes 90 days back. Here, it always gets everything.
+        history = 120 if provider == "lunchflow" else 85 - days
         self.accounts, self.transactions, self.down = {}, {}, {}
         for i, (name, kind) in enumerate([("Checking", "asset"), ("Savings", "asset"), ("Visa", "liability")]):
             number = str(100 + i)
             opening = Decimal(rng.randint(-90000, 900000)) / 100
             self.accounts[number] = {"name": name, "kind": kind, "opening": opening}
             busy = [0.9, 0.15, 0.6][i]
-            for d in range(-120, days + 1):
+            for d in range(-history, days + 1):
                 day = first_day + dt.timedelta(days=d)
                 while rng.random() < busy / 2:
                     tx_id = f"{number}-{len(self.transactions)}"
@@ -92,14 +95,19 @@ class Bank:
                                      first_day + dt.timedelta(days=start + rng.choice([2, 6, 12, 20])))
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self.handler())
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/api/v1"
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/" + ("api/v1" if provider == "lunchflow" else "simplefin")
 
     def is_down(self, number):
         start, end = self.down.get(number, (None, None))
         return start is not None and start <= self.today < end
 
+    def known_until(self, number):
+        """SimpleFIN goes on with what it had before the bank asked for a new sign-in."""
+        return self.down[number][0] - dt.timedelta(days=1) if self.is_down(number) else self.today
+
     def settled(self, number):
-        return {i: t for i, t in self.transactions.items() if t["account"] == number and t["settled"] <= self.today}
+        day = self.known_until(number)
+        return {i: t for i, t in self.transactions.items() if t["account"] == number and t["settled"] <= day}
 
     def balance(self, number):
         return money(self.accounts[number]["opening"] + sum(Decimal(t["amount"]) for t in self.settled(number).values()))
@@ -111,10 +119,19 @@ class Bank:
 
             def do_GET(self):
                 url = urllib.parse.urlparse(self.path)
-                parts = url.path.removeprefix("/api/v1").strip("/").split("/")
                 asked = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
-                status, body = bank.answer(parts, asked)
-                data = json.dumps(body).encode()
+                if url.path == "/simplefin/accounts":
+                    self.say(200, json.dumps(bank.simplefin(asked)))
+                    return
+                status, body = bank.answer(url.path.removeprefix("/api/v1").strip("/").split("/"), asked)
+                self.say(status, json.dumps(body))
+
+            def do_POST(self):
+                """SimpleFIN gives the real address for a setup token."""
+                self.say(200, bank.url.replace("http://", "http://me:secret@"))
+
+            def say(self, status, text):
+                data = text.encode()
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
@@ -143,6 +160,23 @@ class Bank:
         return 200, {"transactions": rows, "total": len(rows)}
 
 
+    def simplefin(self, asked):
+        problems, accounts = [], []
+        at = lambda day: int(dt.datetime.combine(day, dt.time(12), dt.timezone.utc).timestamp())
+        first, last = int(asked.get("start-date", 0)), int(asked.get("end-date", 0))
+        if first and last - first > 45 * 86400:
+            problems.append({"code": "gen.api", "msg": "Requested date range exceeds recommended range of 45 days. In the future, this may be capped."})
+        for n, a in self.accounts.items():
+            if self.is_down(n):
+                problems.append({"code": "con.auth", "msg": f"Sign in to {a['name']} again", "conn_id": f"c-{n}"})
+            posted = {i: at(dt.date.fromisoformat(t["date"])) for i, t in self.settled(n).items()}
+            rows = [{"id": i, "posted": when, "amount": self.transactions[i]["amount"], "description": self.transactions[i]["description"]}
+                    for i, when in posted.items() if first <= when <= last]
+            accounts.append({"id": n, "conn_id": f"c-{n}", "name": a["name"], "currency": "USD", "balance": self.balance(n),
+                             "balance-date": at(self.known_until(n)), "transactions": rows})
+        return {"errlist": problems, "connections": [{"conn_id": f"c-{n}", "name": "First Bank"} for n in self.accounts], "accounts": accounts}
+
+
 class Paper:
     """An account whose bank only offers files to download."""
 
@@ -166,10 +200,10 @@ class Paper:
 STATE = """SELECT
  (SELECT coalesce(list(t), []) FROM (SELECT transaction_id AS id, account_id AS account, amount::VARCHAR AS amount,
     description, notes, transaction_date::VARCHAR AS date, posted_date::VARCHAR AS posted, coalesce(tags, []) AS tags,
-    deleted_at::VARCHAR AS deleted, parent_transaction_id AS parent, lf_id, csv_batch_id AS batch,
+    deleted_at::VARCHAR AS deleted, parent_transaction_id AS parent, coalesce(lf_id, sf_id) AS lf_id, csv_batch_id AS batch,
     csv_fingerprint AS fingerprint, coalesce(tags_auto_applied, false) AS auto FROM sys_transactions) t)::JSON::VARCHAR,
  (SELECT coalesce(list(a), []) FROM (SELECT account_id AS id, name, nickname, account_type AS type, classification,
-    institution_name AS institution, currency, coalesce(is_manual, false) AS manual, lf_id FROM sys_accounts) a)::JSON::VARCHAR,
+    institution_name AS institution, currency, coalesce(is_manual, false) AS manual, coalesce(lf_id, sf_id) AS lf_id FROM sys_accounts) a)::JSON::VARCHAR,
  (SELECT coalesce(list(b), []) FROM (SELECT snapshot_id AS id, account_id AS account, balance::VARCHAR AS balance,
     snapshot_time::VARCHAR AS time, source FROM sys_balance_snapshots) b)::JSON::VARCHAR,
  (SELECT coalesce(list(r), []) FROM (SELECT rule_id AS id, name, sql_condition AS condition, tags, enabled
@@ -268,6 +302,7 @@ class Place:
             "TMPDIR": family.tmp, "TL_KEYCHAIN_SERVICE": "treeline-test", "TREELINE_DISABLE_UPDATE_CHECKS": "1",
         }
         self.env["TL_DB_PASSWORD"] = family.PASSWORD
+        self.env["TL_PRETEND_NOW"] = family.clock
         self.books = empty()  # What should be in here
         self.common = None  # What this computer and the hub last had in common
         self.restored = False  # Whether a backup was restored here since then
@@ -357,7 +392,6 @@ class Hub(Place):
             return e.headers, b""
 
     def sign_in(self):
-        import base64
         import hashlib
         back = "http://localhost/cb"
         client = self.post("/register", {"redirect_uris": [back], "client_name": "AI"})["client_id"]
@@ -515,6 +549,8 @@ def merge(bank, base, mine, theirs, restored, winner=None):
                         questions.append(f"{table}: one side removed {short(b)}, the other changed it")
                         if table == "transactions":
                             disputed_families.add(family_of(b))
+                        elif i in {"mine": mine, "theirs": theirs}.get(winner, base)[table]:
+                            result[table][i] = m or t
                 continue
             row = dict(b)
             for k in t:
@@ -574,12 +610,14 @@ class Family:
         shutil.rmtree(self.dir, ignore_errors=True)
         self.tmp = os.path.join(self.dir, "tmp")
         os.makedirs(self.tmp)
+        self.clock = os.path.join(self.dir, "now")  # A file with the time, for syncing
         self.days, self.diary, self.hub = days, [], None
         # Whether they have one. Not on a Mac: turning it on saves the key in the keychain,
         # and macOS may ask whoever is at this computer whether that's all right.
         self.passwords = sys.platform != "darwin"
         first = dt.date.today() - dt.timedelta(days=days - 1)
-        self.bank = Bank(self.rng, first, days)
+        # An older version only knows the real SimpleFIN.
+        self.bank = Bank(self.rng, first, days, self.rng.choice(["lunchflow", "simplefin"]) if not old else "lunchflow")
         self.paper = Paper(self.rng, first, days)
         self.fingerprints = {}
         zones = self.rng.sample(["America/Denver", "Pacific/Honolulu", "Asia/Tokyo", "Europe/Berlin", "UTC"], 3)
@@ -599,7 +637,11 @@ class Family:
         actual = place.look()
         wrong = differences(expected, actual)
         if wrong:
-            raise Wrong(f"after {what} on the {place.name}:\n  " + "\n  ".join(wrong[:25]))
+            ids = {line.split('"lf_id": "')[1].split('"')[0] for line in wrong if '"lf_id": "' in line}
+            before = [f"{short(t)} posted {t['posted']}" for t in place.books["transactions"].values() if t["lf_id"] in ids]
+            raise Wrong(f"after {what} on the {place.name}:\n  " + "\n  ".join(wrong[:25])
+                        + "\n  what was there before of these:\n  " + "\n  ".join(before[:25] or ["nothing"])
+                        + f"\n  the banks: {json.dumps(place.books['banks'])}")
         self.always_true(place, actual)
         place.books = actual
 
@@ -666,7 +708,7 @@ class Family:
 
     def after_bank_sync(self, state):
         state = copy.deepcopy(state)
-        modes = state["banks"]["lunchflow"]["accounts"]
+        modes = state["banks"][self.bank.provider]["accounts"]
         numbers = {a["lf_id"]: i for i, a in state["accounts"].items() if a["lf_id"]}
         there = {t["lf_id"] for t in state["transactions"].values()}
         for number, account in self.bank.accounts.items():
@@ -680,7 +722,7 @@ class Family:
                     "institution": "First Bank", "currency": "USD", "manual": False, "lf_id": number}
             else:
                 state["accounts"][numbers[number]].update(name=account["name"], institution="First Bank")
-            if self.bank.is_down(number):
+            if self.bank.is_down(number) and self.bank.provider == "lunchflow":
                 continue
             state["balances"][f"?{number}"] = {"id": f"?{number}", "account": numbers[number], "source": "sync",
                                                "balance": self.bank.balance(number), "time": "?"}
@@ -693,19 +735,24 @@ class Family:
         return state
 
     def bank_sync(self, place):
-        if "lunchflow" not in place.books["banks"]:
+        if self.bank.provider not in place.books["banks"]:
             return
         expected = self.after_bank_sync(place.books)
         if place is self.hub:
             self.note("the AI syncs with the bank on the hub")
-            place.tool("sync")
+            said = place.tool("sync")
             self.check(place, expected, "a bank sync")
         else:
             # Interrupted, it may have part of it. The next sync gets the rest.
-            self.do(place, "syncs with the bank", lambda k: place.tl("sync", "--json", kill_after=k), lambda _: expected, whole=False)
+            said = self.do(place, "syncs with the bank", lambda k: place.tl("sync", "--json", kill_after=k), lambda _: expected, whole=False)
+            said = said and json.loads(said)
+        if said and not any(map(self.bank.is_down, self.bank.accounts)):
+            for result in said["results"]:
+                if result["provider_warnings"]:
+                    raise Wrong(f"syncing with a bank that's fine on the {place.name} gave {result['provider_warnings']}")
         latest = self.latest_balances(place.books)
         for i, a in place.books["accounts"].items():
-            mode = place.books["banks"]["lunchflow"]["accounts"].get(a["lf_id"], {})
+            mode = place.books["banks"][self.bank.provider]["accounts"].get(a["lf_id"], {})
             if a["lf_id"] and not self.bank.is_down(a["lf_id"]) and not mode.get("disabled") and "interrupted" not in self.diary[-1]:
                 if latest[i]["balance"] != self.bank.balance(a["lf_id"]) and latest[i]["source"] == "sync":
                     raise Wrong(f"{a['name']} has {latest[i]['balance']} on the {place.name}, the bank says {self.bank.balance(a['lf_id'])}")
@@ -838,14 +885,14 @@ class Family:
                 after[table] = {i: r for i, r in after[table].items() if r["account"] != a["id"]}
             # That's a few steps, because DuckDB can't do it in one. Removing it again gets the rest.
             self.do(place, f"removes {a['name']}", lambda k: self.click(place, "remove_account", k, id=a["id"]), lambda _: after, whole=False)
-        elif what == "mode" and "lunchflow" in place.books["banks"]:
+        elif what == "mode" and self.bank.provider in place.books["banks"]:
             number, mode = self.rng.choice(sorted(self.bank.accounts)), self.rng.choice(["full", "full", "balances_only", "disabled"])
-            modes = after["banks"]["lunchflow"]["accounts"]
+            modes = after["banks"][self.bank.provider]["accounts"]
             modes.pop(number, None)
             if mode != "full":
                 modes[number] = {"balancesOnly": True} if mode == "balances_only" else {"disabled": True}
             self.do(place, f"sets {self.bank.accounts[number]['name']} to {mode}",
-                    lambda k: self.click(place, "account_mode", k, bank="lunchflow", account=number, mode=mode), lambda _: after)
+                    lambda k: self.click(place, "account_mode", k, bank=self.bank.provider, account=number, mode=mode), lambda _: after)
 
     def balance(self, place):
         accounts = [a["id"] for a in self.in_order(place.books["accounts"].values())]
@@ -1006,7 +1053,7 @@ class Family:
         """The app and `tl` do something at the same moment."""
         accounts = [a["id"] for a in self.in_order(place.books["accounts"].values())]
         rows = self.visible(place)
-        if not accounts or not rows or "lunchflow" not in place.books["banks"]:
+        if not accounts or not rows or self.bank.provider not in place.books["banks"]:
             return
         t, account = self.rng.choice(rows), self.rng.choice(accounts)
         after = copy.deepcopy(place.books)
@@ -1021,6 +1068,12 @@ class Family:
             for job in jobs:
                 job.result()
         self.check(place, after, "doing three things at once")
+
+    def new_day(self, day):
+        self.bank.today = day
+        with open(self.clock + ".new", "w") as f:
+            f.write(f"{day}T18:00:00Z")
+        os.replace(self.clock + ".new", self.clock)
 
     def change_password(self, place):
         """Turn it on or off."""
@@ -1147,7 +1200,11 @@ class Family:
 
     def live(self):
         r = self.rng
-        self.laptop.tl("setup", "lunchflow", "a-key", "--base-url", self.bank.url)
+        self.new_day(self.bank.today)
+        if self.bank.provider == "lunchflow":
+            self.laptop.tl("setup", "lunchflow", "a-key", "--base-url", self.bank.url)
+        else:
+            self.laptop.tl("setup", "simplefin", base64.b64encode(self.bank.url.encode()).decode())
         self.laptop.books = self.laptop.look()
         if self.rng.random() < 0.15 and self.passwords:  # Always one roll, so that a family is the same everywhere
             self.change_password(self.laptop)
@@ -1176,7 +1233,7 @@ class Family:
                     action = r.choices([a for a, _ in actions], [w for _, w in actions])[0]
                 action(place)
             if self.bank.today < dt.date.today():
-                self.bank.today += dt.timedelta(days=1)
+                self.new_day(self.bank.today + dt.timedelta(days=1))
         self.reunion()
         if "evening" not in self.skip:
             self.evening()
@@ -1244,7 +1301,7 @@ def one(seed, args):
     start = time.time()
     try:
         family.live()
-        print(f"family {seed}: fine, {len(family.diary)} steps in {time.time() - start:.0f}s", flush=True)
+        print(f"family {seed}: fine, {family.bank.provider}, {len(family.diary)} steps in {time.time() - start:.0f}s", flush=True)
         ok = True
     except Exception as e:
         ok = False
