@@ -119,9 +119,10 @@ class Bank:
 
             def do_GET(self):
                 url = urllib.parse.urlparse(self.path)
-                asked = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
+                every = urllib.parse.parse_qs(url.query)
+                asked = {k: v[0] for k, v in every.items()}
                 if url.path == "/simplefin/accounts":
-                    self.say(200, json.dumps(bank.simplefin(asked)))
+                    self.say(200, json.dumps(bank.simplefin(asked, every.get("account", bank.accounts))))
                     return
                 status, body = bank.answer(url.path.removeprefix("/api/v1").strip("/").split("/"), asked)
                 self.say(status, json.dumps(body))
@@ -160,13 +161,13 @@ class Bank:
         return 200, {"transactions": rows, "total": len(rows)}
 
 
-    def simplefin(self, asked):
+    def simplefin(self, asked, numbers):
         problems, accounts = [], []
         at = lambda day: int(dt.datetime.combine(day, dt.time(12), dt.timezone.utc).timestamp())
         first, last = int(asked.get("start-date", 0)), int(asked.get("end-date", 0))
         if first and last - first > 45 * 86400:
             problems.append({"code": "gen.api", "msg": "Requested date range exceeds recommended range of 45 days. In the future, this may be capped."})
-        for n, a in self.accounts.items():
+        for n, a in ((n, a) for n, a in self.accounts.items() if n in numbers):
             if self.is_down(n):
                 problems.append({"code": "con.auth", "msg": f"Sign in to {a['name']} again", "conn_id": f"c-{n}"})
             posted = {i: at(dt.date.fromisoformat(t["date"])) for i, t in self.settled(n).items()}
@@ -636,6 +637,8 @@ class Family:
         """Compare a place with the books, then go on with what's really there."""
         actual = place.look()
         wrong = differences(expected, actual)
+        if place.old:  # That could leave out what the bank sent. The new version gets it later.
+            wrong = [line for line in wrong if not (line.startswith("transactions: missing") and '"lf_id"' in line)]
         if wrong:
             ids = {line.split('"lf_id": "')[1].split('"')[0] for line in wrong if '"lf_id": "' in line}
             before = [f"{short(t)} posted {t['posted']}" for t in place.books["transactions"].values() if t["lf_id"] in ids]

@@ -307,6 +307,15 @@ fn statement_is_read_only(s: &sqlparser::ast::Statement) -> bool {
     }
 }
 
+/// Up to which day an account has something from its bank
+#[derive(Debug, Clone, Copy)]
+pub struct SyncedUntil {
+    pub day: NaiveDate,
+    /// Whether it's certain that nothing from before is missing. Without that, `day` is
+    /// the day of the latest transaction.
+    pub complete: bool,
+}
+
 /// DuckDB repository implementation
 ///
 /// Uses per-operation filesystem locking for safe multi-process access.
@@ -838,31 +847,33 @@ impl DuckDbRepository {
         })
     }
 
-    /// Up to which day each account has everything from this provider. Accounts that
-    /// never got anything aren't in here.
+    /// Up to which day each account has something from this provider. Accounts that never
+    /// got anything aren't in here.
     pub fn synced_until(
         &self,
         provider: &str,
-    ) -> Result<std::collections::HashMap<String, NaiveDate>> {
+    ) -> Result<std::collections::HashMap<String, SyncedUntil>> {
         let from_bank = match provider {
             "simplefin" => "sf_id",
             "lunchflow" => "lf_id",
             _ => "transaction_id",
         };
         self.with_connection(|conn| {
-            // Before Treeline kept track, it was the day of the latest transaction.
             let mut stmt = conn.prepare(&format!(
-                "SELECT account_id, last_synced_at::DATE::VARCHAR FROM sys_account_syncs
+                "SELECT account_id, last_synced_at::DATE::VARCHAR, true FROM sys_account_syncs
                  UNION ALL
-                 SELECT account_id, max(posted_date)::VARCHAR FROM sys_transactions
+                 SELECT account_id, max(posted_date)::VARCHAR, false FROM sys_transactions
                  WHERE {from_bank} IS NOT NULL
                    AND account_id NOT IN (SELECT account_id FROM sys_account_syncs)
                  GROUP BY account_id"
             ))?;
-            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get(0)?, row.get::<_, String>(1)?, row.get(2)?))
+            })?;
             rows.map(|row| {
-                let (account, day) = row?;
-                Ok((account, day.parse()?))
+                let (account, day, complete) = row?;
+                let day = day.parse()?;
+                Ok((account, SyncedUntil { day, complete }))
             })
             .collect()
         })

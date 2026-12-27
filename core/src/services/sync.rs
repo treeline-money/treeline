@@ -318,7 +318,16 @@ impl SyncService {
             account_id.and_then(|id| synced_until.get(id)),
         ) {
             (Some(days), _) => end_date - Duration::days(days),
-            (None, Some(until)) => end_date.min(*until) - Duration::days(OVERLAP_DAYS),
+            (None, Some(until)) => {
+                let start = end_date.min(until.day) - Duration::days(OVERLAP_DAYS);
+                // Versions that didn't keep track could leave something out. Get it, once.
+                let whole = end_date - Duration::days(FIRST_SYNC_DAYS);
+                if until.complete {
+                    start
+                } else {
+                    start.min(whole)
+                }
+            }
             // Lunch Flow gives all it has. SimpleFIN has a limit.
             (None, None) if name == "lunchflow" => LUNCHFLOW_HISTORY_START,
             (None, None) => end_date - Duration::days(FIRST_SYNC_DAYS),
@@ -616,7 +625,7 @@ impl SyncService {
                     .iter()
                     .filter(|id| !incomplete.contains(*id))
                     // With a short lookback there can be days in between.
-                    .filter(|id| known(id).is_none_or(|until| start_of(id) <= until))
+                    .filter(|id| known(id).is_none_or(|until| start_of(id) <= until.day))
                     .filter_map(|id| Some((external_to_internal.get(id)?, provider_until.get(id)?)))
                     .map(|(account, until)| (account.clone(), *until))
                     .collect();

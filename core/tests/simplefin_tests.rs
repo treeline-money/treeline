@@ -190,6 +190,24 @@ fn quiet_accounts_dont_make_every_sync_a_long_one() {
 }
 
 #[test]
+fn what_an_older_version_left_out_comes_with_the_first_sync() {
+    let accounts = vec![account("Checking", &[70, 40, 2]), account("Savings", &[80])];
+    let treeline = Treeline::new(accounts);
+    treeline.sync(None);
+    treeline.sql("DELETE FROM sys_account_syncs");
+    let lost = format!(
+        "DELETE FROM sys_transactions WHERE posted_date = '{}'",
+        day(40)
+    );
+    treeline.sql(&lost);
+    assert_eq!(treeline.sync(None), [""; 0]);
+    assert_eq!(treeline.asked(), [45, 45]);
+    treeline.everything_is_there();
+    treeline.sync(None);
+    assert_eq!(treeline.asked(), [8]);
+}
+
+#[test]
 fn a_bank_to_sign_in_to_again_catches_up_and_doesnt_slow_down_the_others() {
     let accounts = vec![
         account("Checking", &[1, 3]),
