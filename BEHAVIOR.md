@@ -40,6 +40,9 @@ If a change needs one of them to be different, ask first.
   rows and one is already there, two are added.
 - **Syncing only adds.** A transaction that's already here is never changed by a
   later sync, so your edits are safe.
+- **Nothing the bank has gets left out.** Each account continues where it stopped,
+  however long it was away, and whatever the other accounts have. Its own latest
+  transaction from the bank counts, not one that was typed in or imported.
 - **Only settled transactions are synced.** Pending ones are left out, because
   they can change, disappear, or come back under another id and be here twice.
   Handling them needs a plan first: how a pending one is matched to the settled
@@ -62,6 +65,10 @@ If a change needs one of them to be different, ask first.
 - Changes from different computers are merged.
 - **A transaction or account both got from the bank is there once**, with the tags
   and notes from both.
+- That also holds if one of them got it again, after a backup was restored or an
+  account removed.
+- **Restoring a backup takes back what people did since then, not what the bank
+  sent.** On the next sync with the hub, those transactions come back.
 - If both changed the same thing, you're asked. Treeline never picks a side.
 - **You're only asked about what people did.** For sync times, the bank's balance
   and the day's investments, the newest wins.

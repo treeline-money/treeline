@@ -1,0 +1,78 @@
+name: Household
+
+# A made-up family uses Treeline for months, with a made-up bank, two computers and a
+# hub. See scripts/household.py. Every night it's other families, so this finds things
+# nobody thought of. When it fails, the log says what's wrong and how to repeat it.
+on:
+  schedule:
+    - cron: '41 8 * * *'
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: 'How long to go on'
+        default: '60'
+      seed:
+        description: 'Only this family'
+        default: ''
+  pull_request:
+    paths:
+      - '.github/workflows/household.yml'
+      - 'scripts/household.py'
+      - 'core/examples/as_the_app.rs'
+
+concurrency:
+  group: household-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  TREELINE_DISABLE_UPDATE_CHECKS: "1"
+  # Same profile as ci.yml's core tests, to share their cache.
+  CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  live:
+    name: Live for months
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev
+
+      - name: Get cache key
+        id: cache-key
+        run: echo "week=$(date -u +%Y-%W)" >> $GITHUB_OUTPUT
+
+      # Same cache as ci.yml's core tests, read-only.
+      - name: Restore Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: "ci-core-${{ steps.cache-key.outputs.week }}"
+          shared-key: "test-core-cli"
+          save-if: false
+
+      - name: Build
+        run: |
+          cargo build -p treeline-cli
+          cargo build -p treeline-core --example as_the_app
+
+      - name: Live
+        env:
+          SEED: ${{ inputs.seed }}
+          MINUTES: ${{ inputs.minutes || (github.event_name == 'pull_request' && '10' || '60') }}
+        run: |
+          python3 scripts/household.py --jobs 4 --diary 40 ${SEED:+--seed "$SEED"} --minutes "$MINUTES" | tee household.txt
+          exit "${PIPESTATUS[0]}"
+
+      - name: Say what happened
+        if: always()
+        run: grep -E 'WRONG|families' household.txt | cut -c1-300 >> "$GITHUB_STEP_SUMMARY" || true
