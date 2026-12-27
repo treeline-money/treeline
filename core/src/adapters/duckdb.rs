@@ -185,10 +185,23 @@ pub(crate) fn is_encrypted_file(db_path: &Path) -> bool {
 /// using the table's indexes, DuckDB (1.4.5, also 1.5.6) forgets to add it to those:
 /// `WHERE sf_id = ...` doesn't find the row anymore, and the next sync adds it again.
 /// A `CHECKPOINT` right after opening does it properly.
-fn has_unfinished_changes(db_path: &Path) -> bool {
+pub fn has_unfinished_changes(db_path: &Path) -> bool {
+    std::fs::metadata(wal_path(db_path)).is_ok_and(|file| file.len() > 0)
+}
+
+/// Before the database file is replaced by another one: DuckDB would make the
+/// unfinished changes to that one instead. The caller holds the lock.
+pub(crate) fn drop_unfinished_changes(db_path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(wal_path(db_path)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+fn wal_path(db_path: &Path) -> PathBuf {
     let mut wal = db_path.as_os_str().to_owned();
     wal.push(".wal");
-    std::fs::metadata(wal).is_ok_and(|file| file.len() > 0)
+    wal.into()
 }
 
 /// The start of a database file says whether the rest is encrypted.

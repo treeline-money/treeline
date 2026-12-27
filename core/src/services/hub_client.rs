@@ -20,7 +20,7 @@ use diffy_duck::{Diff3ChangeOrigin, Diff3RowChange, Diff3Side};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 
-use crate::adapters::duckdb::{check_key, is_encrypted_file, WRONG_KEY};
+use crate::adapters::duckdb::{check_key, has_unfinished_changes, is_encrypted_file, WRONG_KEY};
 use crate::config::HubConfig;
 use crate::services::hub::{
     acquire_db_lock, acquire_db_lock_shared, atomic_write, compute_bytes_hash, compute_file_hash,
@@ -1117,6 +1117,7 @@ impl HubClient {
                 // One side is actively being written; give it a moment to
                 // go quiet before downloading and merging again.
                 std::thread::sleep(Duration::from_secs(1 << attempt.min(3)));
+                ctx.repository.checkpoint()?;
             }
             match self.merge_and_push(ctx, hub, &base_db_path, winner)? {
                 MergeAttempt::Done(outcome) => return Ok(outcome),
@@ -1185,7 +1186,9 @@ impl HubClient {
         let local_db_path = self.treeline_dir.join("treeline.duckdb");
         {
             let _lock = acquire_db_lock(&self.treeline_dir)?;
-            if compute_file_hash(&local_db_path)? != local_hash_at_merge {
+            if compute_file_hash(&local_db_path)? != local_hash_at_merge
+                || has_unfinished_changes(&local_db_path)
+            {
                 return Ok(MergeAttempt::LocalMoved);
             }
             // The hub makes its own before it accepts a push.

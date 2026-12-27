@@ -30,6 +30,7 @@ use tokio::sync::RwLock;
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 
+use treeline_core::adapters::duckdb::has_unfinished_changes;
 use treeline_core::services::hub::{HubService, TokenSource};
 use treeline_core::services::oauth::{
     ExchangeError, OAuthStore, RefreshError, ValidateError, ValidatedToken,
@@ -306,6 +307,16 @@ pub fn run(host: &str, port: u16) -> Result<()> {
     let config = treeline_core::config::Config::load(&treeline_dir).unwrap_or_default();
     let hub_service = HubService::new(treeline_dir.clone(), config.db_filename().to_string());
     let has_db = hub_service.has_database();
+    if has_db {
+        // It can have been stopped halfway through a change. If devices don't hear that
+        // something is different here, one could put its own data in its place.
+        if has_unfinished_changes(&treeline_dir.join(config.db_filename())) {
+            if let Err(e) = super::get_context() {
+                eprintln!("Couldn't finish saving the last changes: {e:#}");
+            }
+        }
+        hub_service.compute_and_store_hash()?;
+    }
     let oauth_store = Arc::new(OAuthStore::new(treeline_dir.clone()));
 
     let state = Arc::new(AppState::new(treeline_dir, hub_service, oauth_store));

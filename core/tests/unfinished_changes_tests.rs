@@ -9,6 +9,8 @@ use std::path::PathBuf;
 use duckdb::Connection;
 use tempfile::TempDir;
 use treeline_core::adapters::duckdb::DuckDbRepository;
+use treeline_core::services::hub::SyncBundle;
+use treeline_core::services::BackupService;
 
 const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
@@ -105,4 +107,22 @@ fn an_index_with_something_missing_is_made_again_once() {
     treeline.open().ensure_schema().unwrap();
     assert_eq!(treeline.found().len(), 3);
     assert_eq!(count(), before);
+}
+
+/// DuckDB doesn't notice that they belong to another database.
+#[test]
+fn unfinished_changes_dont_end_up_in_the_database_that_replaces_it() {
+    let (treeline, other) = (Treeline::new(None), Treeline::new(None));
+    let folder = |t: &Treeline| t.path.parent().unwrap().to_path_buf();
+    let backups = BackupService::new(folder(&treeline), "treeline.duckdb".into());
+    let backup = backups.create(None).unwrap();
+
+    treeline.is_stopped();
+    backups.restore(&backup.name).unwrap();
+    assert_eq!(treeline.found().len(), 2, "after restoring a backup");
+
+    treeline.is_stopped();
+    let bundle = SyncBundle::create(&folder(&other)).unwrap();
+    SyncBundle::extract(&bundle, &folder(&treeline)).unwrap();
+    assert_eq!(treeline.found().len(), 2, "after getting the hub's data");
 }

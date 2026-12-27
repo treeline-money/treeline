@@ -14,7 +14,7 @@ use serde::Serialize;
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
-use crate::adapters::duckdb::{lock_database, DuckDbRepository};
+use crate::adapters::duckdb::{drop_unfinished_changes, lock_database, DuckDbRepository};
 use crate::config::HubConfig;
 use crate::domain::BackupMetadata;
 
@@ -273,6 +273,8 @@ impl BackupService {
                 format!("treeline-pre-restore-{}-{:06}.zip", timestamp, micros);
             self.write_zip(&self.backups_dir().join(&pre_restore_backup))?;
         }
+
+        drop_unfinished_changes(&db_path)?;
 
         // Restore based on backup format
         if backup_name.ends_with(".zip") {

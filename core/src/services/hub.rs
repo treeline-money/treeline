@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 
-use crate::adapters::duckdb::is_encrypted_file;
+use crate::adapters::duckdb::{drop_unfinished_changes, is_encrypted_file};
 use crate::services::BackupService;
 
 /// Files the producer includes in sync bundles.
@@ -286,6 +286,9 @@ impl SyncBundle {
             } else if is_top_level {
                 let mut buf = Vec::new();
                 file.read_to_end(&mut buf)?;
+                if name == "treeline.duckdb" {
+                    drop_unfinished_changes(&target)?;
+                }
                 atomic_write(&target, &buf)?;
             } else {
                 if let Some(parent) = target.parent() {
