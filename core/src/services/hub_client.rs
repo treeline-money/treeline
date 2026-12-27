@@ -654,12 +654,6 @@ impl HubClient {
 
         SyncBundle::extract(&bytes, &self.treeline_dir)?;
 
-        // This describes the database that was just replaced. If the new one
-        // isn't encrypted, it would make Treeline ask for a password.
-        if db_path.exists() && !is_encrypted_file(&db_path) {
-            let _ = std::fs::remove_file(self.treeline_dir.join("encryption.json"));
-        }
-
         // Hash + base snapshot come from the bundle's own DB bytes — the
         // same bytes the hub hashed — not from the live file, which a local
         // write may already have moved past by now.

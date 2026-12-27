@@ -287,10 +287,22 @@ fn test_bundle_includes_encryption_json() {
     .unwrap();
 
     let bundle = SyncBundle::create(temp_dir.path()).unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bundle)).unwrap();
+    assert!(zip.by_name("encryption.json").is_ok());
+}
 
-    let dest = TempDir::new().unwrap();
-    SyncBundle::extract(&bundle, dest.path()).unwrap();
-    assert!(dest.path().join("encryption.json").exists());
+/// Otherwise the hub would try to open its data with the password from before.
+#[test]
+fn a_push_without_a_password_turns_it_off_on_the_hub() {
+    let (device, hub) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    create_test_repo(&device);
+    create_test_repo(&hub);
+    let about_the_password = hub.path().join("encryption.json");
+    std::fs::write(&about_the_password, r#"{"encrypted":true,"salt":"abc"}"#).unwrap();
+
+    let bundle = SyncBundle::create(device.path()).unwrap();
+    create_hub_service(&hub).accept_push(&bundle, None).unwrap();
+    assert!(!about_the_password.exists());
 }
 
 #[test]
@@ -676,8 +688,7 @@ fn bundle_with_only_db() -> Vec<u8> {
 
 #[test]
 fn test_extract_preserves_top_level_files_not_in_bundle() {
-    // Bundle has only the DB; local already has settings.json and encryption.json.
-    // Those locally-present top-level files must survive.
+    // Bundle has only the DB; local already has settings.json, which must survive.
     let bundle = bundle_with_only_db();
 
     let dest = TempDir::new().unwrap();
@@ -686,16 +697,10 @@ fn test_extract_preserves_top_level_files_not_in_bundle() {
         r#"{"app":{"theme":"dark"}}"#,
     )
     .unwrap();
-    std::fs::write(
-        dest.path().join("encryption.json"),
-        r#"{"encrypted":false}"#,
-    )
-    .unwrap();
 
     SyncBundle::extract(&bundle, dest.path()).unwrap();
 
     assert!(dest.path().join("settings.json").exists());
-    assert!(dest.path().join("encryption.json").exists());
     assert_eq!(
         std::fs::read_to_string(dest.path().join("settings.json")).unwrap(),
         r#"{"app":{"theme":"dark"}}"#,

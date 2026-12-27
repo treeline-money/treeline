@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 
+use crate::adapters::duckdb::is_encrypted_file;
 use crate::services::BackupService;
 
 /// Files the producer includes in sync bundles.
@@ -175,7 +176,8 @@ impl SyncBundle {
     /// **Receive semantics (asymmetric vs. the producer):**
     ///
     /// - **Top-level files**: the receiver writes whatever the bundle
-    ///   contains; it never deletes a top-level file the bundle omits. Path
+    ///   contains; it never deletes a top-level file the bundle omits, except
+    ///   `encryption.json` when the new database has no password. Path
     ///   safety + `DEVICE_LOCAL_DENYLIST` are enforced.
     /// - **`settings.json`**: special-cased. Shared paths
     ///   (`SHARED_SETTING_PATHS`) overwrite the local value; per-device paths
@@ -296,6 +298,13 @@ impl SyncBundle {
 
         if let Some(bytes) = bundled_settings {
             merge_settings_into_local(&bytes, treeline_dir)?;
+        }
+
+        // This describes the database that was just replaced. If the new one has no
+        // password, Treeline would try to open it with the one before.
+        let db_path = treeline_dir.join("treeline.duckdb");
+        if db_path.exists() && !is_encrypted_file(&db_path) {
+            let _ = fs::remove_file(treeline_dir.join("encryption.json"));
         }
 
         Ok(())
