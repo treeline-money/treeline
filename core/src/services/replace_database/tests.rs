@@ -366,3 +366,34 @@ fn what_isnt_a_whole_database_never_removes_anything() {
     assert_eq!(has_password(&open), Some(false));
     assert_eq!(has_password(&locked.database()), Some(true));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_normal_sync_doesnt_touch_encryption_json() {
+    use std::os::unix::fs::MetadataExt;
+    let locked = data("locked", Some("correct horse"));
+    let hub = locked.copy();
+    let of_hub = hub.path().join(ENCRYPTION);
+    // Not replaced, not written, not even its permissions
+    let looks = || {
+        let file = fs::metadata(&of_hub).unwrap();
+        (
+            file.ino(),
+            file.mtime_nsec(),
+            file.ctime_nsec(),
+            file.mode(),
+        )
+    };
+    let before = looks();
+    for _ in 0..3 {
+        HubService::new(hub.path().into(), DATABASE.into())
+            .accept_push(&locked.bundle(), None)
+            .unwrap();
+        finish_replacing(hub.path()).unwrap();
+        EncryptionService::new(hub.path().into(), hub.path().join(DATABASE))
+            .get_status()
+            .unwrap();
+    }
+    assert_eq!(looks(), before);
+    assert_eq!(whose(hub.path(), &[locked]).unwrap(), "locked");
+}

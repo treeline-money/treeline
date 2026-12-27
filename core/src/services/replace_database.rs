@@ -92,6 +92,8 @@ pub(super) fn follow_note(treeline_dir: &Path) -> Result<()> {
         if database.exists() && compute_file_hash(&database)? == note.database {
             let path = treeline_dir.join(ENCRYPTION);
             match note.encryption {
+                // The same password as before: it isn't even touched.
+                Some(text) if fs::read(&path).is_ok_and(|now| now == text.as_bytes()) => {}
                 Some(text) => crate::files::save(&path, text)?,
                 None => remove(&path)?,
             }
