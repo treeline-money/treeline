@@ -408,6 +408,18 @@ fn save(repo: &DuckDbRepository, account: &str, day: &str, s: &HoldingsSnapshot)
 }
 
 #[test]
+fn a_removed_account_takes_its_holdings_with_it() {
+    let (_dir, repo) = repo_only();
+    let one = snap(vec![pos("Fund", Some("111111111"), "1")]);
+    for account in ["a1", "a2"] {
+        save(&repo, account, "2026-05-04", &one);
+    }
+    repo.delete_account("a1").unwrap();
+    let left = q(&repo, "SELECT account_id FROM holdings");
+    assert_eq!(left, [["a2"]]);
+}
+
+#[test]
 fn retention_keeps_90_days_then_last_snapshot_per_month() {
     let (_t, repo) = repo_only();
     let a = "brokerage";

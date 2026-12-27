@@ -731,7 +731,13 @@ impl DuckDbRepository {
                 params![account_id],
             )?;
 
-            // 3. Delete the account
+            // 3. Delete what was invested
+            conn.execute(
+                "DELETE FROM sys_holding_snapshots WHERE account_id = ?",
+                params![account_id],
+            )?;
+
+            // 4. Delete the account
             conn.execute(
                 "DELETE FROM sys_accounts WHERE account_id = ?",
                 params![account_id],
