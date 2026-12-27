@@ -483,6 +483,30 @@ fn restoring_a_backup_loses_nothing_the_bank_sent() {
 }
 
 #[test]
+fn restoring_a_backup_from_before_an_account_keeps_the_account() {
+    let base = start().0;
+    let mut local = base.copy();
+    local.restored = true;
+    let by_hand = |device: &Device, name: &str| {
+        let fields = AccountFields::new(name, None);
+        let service = AccountService::new(device.repo.clone());
+        service.create(fields, "USD", None).unwrap()
+    };
+    base.sync("NEW", &NEW);
+    by_hand(&base, "Cash");
+    let hub = base.copy();
+    let result = merged(&base, &local, &hub);
+    // What people did since the backup is taken back.
+    let names = "SELECT name FROM sys_accounts ORDER BY 1";
+    assert_eq!(result.rows(names), ["Bank ACT", "Bank NEW"]);
+    assert_eq!(result.seen(), hub.seen());
+    for table in ["sys_balance_snapshots", "sys_holding_snapshots"] {
+        let count = format!("SELECT count(*) FROM {table}");
+        assert_eq!(result.rows(&count), hub.rows(&count));
+    }
+}
+
+#[test]
 fn a_transaction_deleted_with_sql_stays_deleted() {
     let (base, local, hub) = start();
     local.sql("DELETE FROM sys_transactions WHERE sf_id = '2'");
@@ -536,8 +560,11 @@ fn an_account_removed_and_found_again_is_there_once() {
             false => (&local, &hub),
         };
         one.repo.delete_account(&one.bank_account("ACT")).unwrap();
-        one.sync("ACT", &[("1", -20, "Bakery"), ("2", -50, "Shop")]);
         other.tag("Bakery", &["food", "bread"]);
+        // The bank is there, but doesn't send any transactions yet.
+        one.sync("ACT", &[]);
+        assert_eq!(merged(&base, &local, &hub).seen(), other.seen());
+        one.sync("ACT", &[("1", -20, "Bakery"), ("2", -50, "Shop")]);
         let result = merged(&base, &local, &hub);
         for table in ["sys_accounts", "sys_holding_snapshots"] {
             assert_eq!(result.rows(&format!("SELECT count(*) FROM {table}")), ["1"]);

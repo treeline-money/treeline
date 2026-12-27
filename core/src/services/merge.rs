@@ -53,7 +53,7 @@ impl Merge {
             DuckDbRepository::new(path, key)?.ensure_schema()?;
         }
         files
-            .match_rows()
+            .match_rows(restored)
             .context("Failed to match the databases")?;
 
         let mut report = diffy_duck::diff3(
@@ -63,7 +63,7 @@ impl Merge {
             &DiffOptions::default(),
         )
         .map_err(|e| anyhow::anyhow!("Failed to diff databases: {}", e))?;
-        let ask = Ask::find(&report, restored);
+        let ask = Ask::find(&report);
         ask.mark(&mut report);
         report.resolve(|table, conflict| ask.settle(table, conflict));
         let parts = files.parts()?;
@@ -149,7 +149,7 @@ impl Files {
     /// it an id of their own. Give this device's the hub's id, and act as if both had
     /// started with what the bank sent. Then they're one row, with what people
     /// changed on either side.
-    fn match_rows(&self) -> Result<()> {
+    fn match_rows(&self, restored: bool) -> Result<()> {
         let conn = Connection::open_in_memory_with_flags(base_config()?)?;
         if self.key.is_some() {
             ensure_encryption_support(&conn)?;
@@ -165,7 +165,14 @@ impl Files {
             conn.execute_batch(&format!("ATTACH '{path}' AS {name}{key}"))?;
         }
 
-        if same_from_bank(&conn, "sys_accounts", "account_id")? > 0 {
+        let same = same_from_bank(&conn, "sys_accounts", "account_id")?;
+        conn.execute_batch(
+            "CREATE TEMP TABLE found_again AS
+             SELECT theirs AS account_id,
+                    CASE WHEN b.account_id = mine THEN 'hub' ELSE 'local' END AS side
+             FROM same JOIN base.sys_accounts b ON b.account_id IN (mine, theirs)",
+        )?;
+        if same > 0 {
             for name in ["local", "base"] {
                 // An id that's referred to can't be changed.
                 conn.execute_batch(&format!(
@@ -232,8 +239,42 @@ impl Files {
                 ],
             )?;
         }
+        if restored {
+            started_over(&conn, "local", "true")?;
+        }
+        for side in ["local", "hub"] {
+            let accounts = format!("SELECT account_id FROM found_again WHERE side = '{side}'");
+            started_over(&conn, side, &format!("account_id IN ({accounts})"))?;
+        }
         merge_bank_settings(&conn)
     }
+}
+
+/// One side restored a backup, or removed an account and found it at the bank again.
+/// What the bank sent before that isn't there, or not yet. That doesn't mean somebody
+/// deleted it, so act as if only the other side ever had it.
+fn started_over(conn: &Connection, side: &str, accounts: &str) -> Result<()> {
+    conn.execute_batch(&format!(
+        "CREATE OR REPLACE TEMP TABLE gone_accounts AS
+         SELECT account_id FROM base.sys_accounts
+         WHERE coalesce(sf_id, lf_id) IS NOT NULL AND {accounts}
+           AND account_id NOT IN (SELECT account_id FROM {side}.sys_accounts);
+         CREATE OR REPLACE TEMP TABLE gone AS
+         SELECT transaction_id FROM base.sys_transactions
+         WHERE coalesce(sf_id, lf_id) IS NOT NULL AND {accounts}
+           AND transaction_id NOT IN (SELECT transaction_id FROM {side}.sys_transactions);
+         DELETE FROM base.sys_transactions
+         WHERE transaction_id IN (FROM gone) OR parent_transaction_id IN (FROM gone)
+            OR account_id IN (FROM gone_accounts);
+         DELETE FROM base.sys_balance_snapshots
+         WHERE account_id IN (FROM gone_accounts) OR (source = 'sync' AND {accounts}
+           AND snapshot_id NOT IN (SELECT snapshot_id FROM {side}.sys_balance_snapshots));
+         DELETE FROM base.sys_holding_snapshots
+         WHERE account_id IN (FROM gone_accounts) OR ({accounts}
+           AND (account_id, as_of) NOT IN (SELECT (account_id, as_of) FROM {side}.sys_holding_snapshots));
+         DELETE FROM base.sys_accounts WHERE account_id IN (FROM gone_accounts);"
+    ))?;
+    Ok(())
 }
 
 /// The settings of all of a bank's accounts are in one column. If both sides changed
@@ -468,12 +509,10 @@ struct Ask {
     accounts: HashSet<String>,
     /// Transactions that either side split
     split: HashSet<String>,
-    /// Transactions from the bank that this device lost by restoring a backup
-    lost: HashSet<String>,
 }
 
 impl Ask {
-    fn find(report: &Diff3Report, restored: bool) -> Self {
+    fn find(report: &Diff3Report) -> Self {
         // An account somebody still used on the other side
         let removed = removed_accounts(report);
         let mut used: HashSet<String> = HashSet::new();
@@ -502,10 +541,6 @@ impl Ask {
         Self {
             accounts: used,
             split: parents(report),
-            lost: match restored {
-                true => lost_from_bank(report, &removed),
-                false => HashSet::new(),
-            },
         }
     }
 
@@ -525,20 +560,6 @@ impl Ask {
                         && *origin != Origin::Conflict
                         && self.accounts.contains(&text(row, "account_id")) =>
                     {
-                        match origin {
-                            Origin::OnlyA => table.summary.removed_a -= 1,
-                            _ => table.summary.removed_b -= 1,
-                        }
-                        *origin = Origin::Conflict;
-                        *modified_row = Some(row.clone());
-                        table.summary.conflicts += 1;
-                    }
-                    Diff3RowChange::Removed {
-                        row,
-                        origin,
-                        modified_row,
-                        ..
-                    } if matches!(origin, Origin::OnlyA | Origin::OnlyB) && self.is_lost(row) => {
                         match origin {
                             Origin::OnlyA => table.summary.removed_a -= 1,
                             _ => table.summary.removed_b -= 1,
@@ -582,12 +603,6 @@ impl Ask {
         report.summary.total_non_conflicting -= added;
     }
 
-    /// Also when it's part of a split, because then it would be missing from the whole.
-    fn is_lost(&self, row: &Row) -> bool {
-        let is = |column| self.lost.contains(&text(row, column));
-        is("transaction_id") || is("parent_transaction_id")
-    }
-
     /// Decide what nobody needs to be asked about.
     fn settle(&self, table: &TableRef, conflict: Diff3Conflict) -> Option<Side> {
         match conflict {
@@ -623,9 +638,6 @@ impl Ask {
                 let time = times.into_iter().find(|t| a.contains_key(*t))?;
                 same.then(|| newer(a.get(time), b.get(time)))
             }
-            Diff3Conflict::Removed {
-                row, removed_by, ..
-            } if self.is_lost(row) => Some(other(removed_by)),
             Diff3Conflict::Removed {
                 row,
                 removed_by,
@@ -669,31 +681,6 @@ fn parents(report: &Diff3Report) -> HashSet<String> {
             _ => None,
         })
         .filter(|id| !id.is_empty())
-        .collect()
-}
-
-/// Transactions from the bank that this device doesn't have, although it has the
-/// account. If a backup was restored here, it's from before they were there, and the
-/// bank may not send them again.
-fn lost_from_bank(
-    report: &Diff3Report,
-    removed_accounts: &HashMap<String, (Side, bool)>,
-) -> HashSet<String> {
-    let tables = report.tables.iter();
-    tables
-        .filter(|t| t.table.name == "sys_transactions")
-        .flat_map(|t| &t.changes)
-        .filter_map(|change| match change {
-            Diff3RowChange::Removed {
-                row,
-                removed_by: Some(Side::A),
-                ..
-            } => Some(row),
-            _ => None,
-        })
-        .filter(|row| !text(row, "sf_id").is_empty() || !text(row, "lf_id").is_empty())
-        .filter(|row| !removed_accounts.contains_key(&text(row, "account_id")))
-        .map(|row| text(row, "transaction_id"))
         .collect()
 }
 

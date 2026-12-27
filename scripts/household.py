@@ -307,15 +307,17 @@ class Hub(Place):
     """`tl serve`, and an AI that's connected to it."""
 
     TOKEN = "a-master-token-for-the-household-test"
+    port = None  # Picked once: the computers remember where it is
 
     def start(self):
         env = {**self.env, "TL_HUB_TOKEN": self.TOKEN}
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
-        self.url = f"http://127.0.0.1:{port}"
+        if not self.port:
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                self.port = s.getsockname()[1]
+        self.url = f"http://127.0.0.1:{self.port}"
         log = open(os.path.join(self.family.dir, "hub.log"), "a")
-        self.server = subprocess.Popen([self.tl_path, "serve", "--host", "127.0.0.1", "--port", str(port)],
+        self.server = subprocess.Popen([self.tl_path, "serve", "--host", "127.0.0.1", "--port", str(self.port)],
                                        env=env, stdout=log, stderr=log)
         for _ in range(300):
             try:
@@ -406,6 +408,9 @@ def merge(bank, base, mine, theirs, restored, winner=None):
             return {r["lf_id"]: r for i, r in side[table].items() if r["lf_id"] and i not in other[table]}
         ours, yours = only_on(mine, theirs), only_on(theirs, mine)
         renamed = {ours[n]["id"]: yours[n]["id"] for n in ours.keys() & yours.keys()}
+        # If it was there before, then one side removed it and found it again.
+        again = [(yours[n]["id"], theirs if ours[n]["id"] in base[table] else mine) for n in ours.keys() & yours.keys()
+                 if ours[n]["id"] in base[table] or yours[n]["id"] in base[table]]
         for n in ours.keys() & yours.keys():
             row = mine[table].pop(ours[n]["id"])
             base[table].pop(row["id"], None)
@@ -417,8 +422,9 @@ def merge(bank, base, mine, theirs, restored, winner=None):
                 for row in side[rows].values():
                     row[column] = renamed.get(row.get(column), row.get(column))
         if table == "transactions":
-            again = set(renamed.values())
-            base[table] = {i: t for i, t in base[table].items() if t["parent"] not in again}
+            matched = set(renamed.values())
+            base[table] = {i: t for i, t in base[table].items() if t["parent"] not in matched}
+        return again
 
     def account_from_bank(number, a, b):
         return {**b, "name": bank.accounts[number]["name"], "nickname": None, "type": None,
@@ -431,8 +437,23 @@ def merge(bank, base, mine, theirs, restored, winner=None):
         return {**b, "amount": sent["amount"], "description": sent["description"], "date": sent["date"], "notes": None,
                 "deleted": None, "tags": by_rule}
 
-    match("accounts", account_from_bank)
+    found_again = match("accounts", account_from_bank)
     match("transactions", transaction_from_bank)
+
+    def started_over(side, accounts):
+        """What the bank sent before that is missing on this side, but nobody deleted it."""
+        gone_accounts = {i for i in accounts if i in base["accounts"] and base["accounts"][i]["lf_id"] and i not in side["accounts"]}
+        gone = {i for i, t in base["transactions"].items() if t["lf_id"] and t["account"] in accounts and i not in side["transactions"]}
+        base["transactions"] = {i: t for i, t in base["transactions"].items()
+                                if i not in gone and t["parent"] not in gone and t["account"] not in gone_accounts}
+        base["balances"] = {i: b for i, b in base["balances"].items() if b["account"] not in gone_accounts and not (
+            b["source"] == "sync" and b["account"] in accounts and i not in side["balances"])}
+        base["accounts"] = {i: a for i, a in base["accounts"].items() if i not in gone_accounts}
+
+    if restored:
+        started_over(mine, set(base["accounts"]))
+    for account, side in found_again:
+        started_over(side, {account})
 
     questions = []
     result = empty()
@@ -442,6 +463,7 @@ def merge(bank, base, mine, theirs, restored, winner=None):
     # A split is one decision: the original and all of its parts.
     def family_of(row):
         return row["parent"] or row["id"]
+    with_parts = {t["parent"] for side in (base, mine, theirs) for t in side["transactions"].values() if t["parent"]}
     split_now = set()
     for side in (mine, theirs):
         for i, row in side["transactions"].items():
@@ -454,9 +476,6 @@ def merge(bank, base, mine, theirs, restored, winner=None):
         if len(gone) == 1:
             removed[i] = gone[0]
     disputed_accounts, disputed_families = set(), set()
-
-    def bank_id(i):
-        return next((side["transactions"][i]["lf_id"] for side in (base, mine, theirs) if i in side["transactions"]), None)
 
     def used_by_hand(table, row, before):
         if before is not None:
@@ -477,12 +496,6 @@ def merge(bank, base, mine, theirs, restored, winner=None):
                     disputed_accounts.add(account)
                 continue
             if b is None or m is None or t is None:
-                from_bank = b and table == "transactions" and (b["lf_id"] or bank_id(b["parent"]))
-                if from_bank and restored and t and not m:
-                    whole = b["parent"] or i
-                    if b["lf_id"] or whole not in mine[table] or whole not in theirs[table]:
-                        result[table][i] = t
-                        continue
                 if b is None:
                     if m and t and content(table, m) != content(table, t):
                         questions.append(f"{table}: both added {i}")
@@ -515,7 +528,7 @@ def merge(bank, base, mine, theirs, restored, winner=None):
                         or (yours and not ours and t["deleted"] and changed(table, b, m)):
                     questions.append(f"{table}: {short(b)} is hidden on one side and changed on the other")
                     row["deleted"] = {"mine": m, "theirs": t}.get(winner, b)["deleted"]
-                    if family_of(b) in split_now:
+                    if family_of(b) in with_parts:
                         disputed_families.add(family_of(b))
             result[table][i] = row
 
@@ -620,7 +633,13 @@ class Family:
 
     def visible(self, place, only=lambda t: True):
         rows = place.books["transactions"].values()
-        return sorted((t for t in rows if not t["deleted"] and only(t)), key=lambda t: t["id"])
+        return self.in_order(t for t in rows if not t["deleted"] and only(t))
+
+    @staticmethod
+    def in_order(rows):
+        """By what they say. Their ids are different every time."""
+        chance = {"id", "account", "parent", "batch", "fingerprint", "deleted", "time"}
+        return sorted(rows, key=lambda row: json.dumps({k: v for k, v in row.items() if k not in chance}, sort_keys=True))
 
     def by_rules(self, state, row):
         row = {**row, "tags": list(row["tags"])}
@@ -766,7 +785,7 @@ class Family:
         self.do(place, f"undoes the split of {parent[:8]}", lambda k: self.click(place, "unsplit", k, id=parent), lambda _: after)
 
     def add_transaction(self, place):
-        accounts = sorted(place.books["accounts"])
+        accounts = [a["id"] for a in self.in_order(place.books["accounts"].values())]
         if not accounts:
             return
         account, day = self.rng.choice(accounts), self.bank.today - dt.timedelta(days=self.rng.randint(0, 9))
@@ -781,7 +800,7 @@ class Family:
                 lambda k: self.click(place, "add_transaction", k, account=account, fields=fields), lambda _: after)
 
     def account(self, place):
-        accounts = sorted(place.books["accounts"])
+        accounts = [a["id"] for a in self.in_order(place.books["accounts"].values())]
         after = copy.deepcopy(place.books)
         what = self.rng.choice(["add", "nickname", "type", "remove", "mode"])
         if what == "add" or not accounts:
@@ -820,11 +839,11 @@ class Family:
                     lambda k: self.click(place, "account_mode", k, bank="lunchflow", account=number, mode=mode), lambda _: after)
 
     def balance(self, place):
-        accounts = sorted(place.books["accounts"])
+        accounts = [a["id"] for a in self.in_order(place.books["accounts"].values())]
         if not accounts:
             return
         a, after = place.books["accounts"][self.rng.choice(accounts)], copy.deepcopy(place.books)
-        mine = sorted(i for i, b in place.books["balances"].items() if b["account"] == a["id"])
+        mine = [b["id"] for b in self.in_order(b for b in place.books["balances"].values() if b["account"] == a["id"])]
         if mine and self.rng.random() < 0.2:
             one = self.rng.choice(mine)
             after["balances"].pop(one)
@@ -932,7 +951,7 @@ class Family:
             self.do(place, "undoes the import", lambda k: self.click(place, "undo_import", k, undo=undo), lambda _: back)
 
     def recalculate(self, place):
-        accounts = [i for i, a in sorted(place.books["accounts"].items()) if a["name"] == "Paper" or a["manual"]]
+        accounts = [a["id"] for a in self.in_order(place.books["accounts"].values()) if a["name"] == "Paper" or a["manual"]]
         if not accounts:
             return
         a = place.books["accounts"][self.rng.choice(accounts)]
@@ -976,7 +995,7 @@ class Family:
 
     def at_once(self, place):
         """The app and `tl` do something at the same moment."""
-        accounts = sorted(place.books["accounts"])
+        accounts = [a["id"] for a in self.in_order(place.books["accounts"].values())]
         rows = self.visible(place)
         if not accounts or not rows or "lunchflow" not in place.books["banks"]:
             return
