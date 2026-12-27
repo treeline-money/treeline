@@ -425,7 +425,7 @@ impl SyncService {
         // Process accounts. Upserts are collected and written over a single
         // connection below: one connection per account was the main cost of a
         // sync on encrypted databases and small hub VMs.
-        let mut accounts_synced = 0i64;
+        let mut new_accounts = std::collections::HashSet::new();
         let mut accounts_to_upsert = Vec::new();
         for mut account in accounts_result.accounts {
             // Get external ID from provider-specific column
@@ -456,11 +456,12 @@ impl SyncService {
                 account.id = existing_id.clone();
             } else {
                 // New account
+                new_accounts.insert(ext_id.clone());
                 external_to_internal.insert(ext_id, account.id.clone());
-                accounts_synced += 1;
             }
             accounts_to_upsert.push(account);
         }
+        let accounts_synced = new_accounts.len() as i64;
         if !dry_run {
             self.repository.bulk_upsert_accounts(&accounts_to_upsert)?;
         }
@@ -584,12 +585,14 @@ impl SyncService {
                 combined
             } else {
                 // The same days for all accounts, from the earliest any of them needs. Not
-                // for those that wouldn't get anything now: a bank to sign in to again, or
-                // an account that isn't at the provider anymore.
+                // for those that wouldn't get anything more now: a bank to sign in to
+                // again, or an account that isn't at the provider anymore.
                 let limit = end_date - Duration::days(lookback_days.unwrap_or(FIRST_SYNC_DAYS));
                 let there = ext_account_ids.iter();
                 let there = there.filter(|id| provider_until.contains_key(*id));
-                let working = there.clone().filter(|id| !incomplete.contains(*id));
+                let working = there
+                    .clone()
+                    .filter(|id| !incomplete.contains(*id) || new_accounts.contains(*id));
                 let first = working.map(start_of).min();
                 let first = first.or_else(|| there.map(start_of).min()).unwrap_or(limit);
                 let mut result = provider.get_transactions(

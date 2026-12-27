@@ -230,6 +230,23 @@ fn a_bank_to_sign_in_to_again_catches_up_and_doesnt_slow_down_the_others() {
 }
 
 #[test]
+fn a_new_account_gets_everything_even_if_its_bank_has_a_problem() {
+    let accounts = vec![account("Checking", &[1]), account("Visa", &[75, 40, 2])];
+    let treeline = Treeline::new(accounts);
+    treeline.sync(None);
+    // Removed by hand, or added at SimpleFIN later
+    let visa = treeline.value("SELECT account_id FROM sys_accounts WHERE sf_id = 'Visa'");
+    let visa = visa.as_str().unwrap();
+    treeline.repo.delete_account(visa).unwrap();
+    treeline.change(1, |visa| visa.needs_sign_in = true);
+    treeline.sync(None);
+    assert_eq!(treeline.asked(), [45, 45]);
+    treeline.everything_is_there();
+    treeline.sync(None);
+    assert_eq!(treeline.asked(), [8]);
+}
+
+#[test]
 fn a_bank_that_falls_behind_without_saying_so_catches_up() {
     let accounts = vec![account("Checking", &[1]), account("Visa", &[25, 12, 2])];
     let treeline = Treeline::new(accounts);

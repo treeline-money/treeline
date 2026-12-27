@@ -43,7 +43,8 @@ If a change needs one of them to be different, ask first.
 - **Nothing the bank has gets left out.** Each account continues where it stopped,
   however long it was away, and whatever the other accounts have. That's up to when
   the bank gave everything it had, not the account's latest transaction: a quiet
-  account doesn't make every sync a long one.
+  account doesn't make every sync a long one. A new account gets everything, also
+  one you removed that comes back.
 - **A sync asks no more than it has to**, and never SimpleFIN for more than 45 days
   at once. When nothing is wrong with the banks, there are no warnings.
 - **Only settled transactions are synced.** Pending ones are left out, because
