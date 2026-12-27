@@ -120,3 +120,20 @@ fn a_new_account_is_like_one_added_in_the_app() {
     let saved = tl.value("SELECT currency || ' ' || is_manual FROM sys_accounts");
     assert_eq!(saved, "EUR true");
 }
+
+#[test]
+fn a_name_two_accounts_have_doesnt_make_a_third_one() {
+    let tl = Treeline::new();
+    let csv = "Date,Amount\n2026-04-01,-9.00\n";
+    assert!(import(&tl, csv, &[]).status.success());
+    tl.tl(&[
+        "query",
+        "--allow-writes",
+        "INSERT INTO sys_accounts SELECT * REPLACE ('other' AS account_id) FROM sys_accounts",
+    ]);
+    let out = import(&tl, csv, &[]);
+    assert!(!out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(said.contains("Multiple accounts match"), "{said}");
+    assert_eq!(tl.number("SELECT count(*) FROM sys_accounts"), 2);
+}

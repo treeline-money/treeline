@@ -246,7 +246,7 @@ impl ImportService {
         let fingerprints_checked = discovered;
 
         // Generate batch ID for this import
-        let batch_id = format!("import_{}", chrono::Utc::now().format("%Y%m%d_%H%M%S"));
+        let batch_id = format!("import_{}", chrono::Utc::now().format("%Y%m%d_%H%M%S%6f"));
 
         let anchor = options
             .anchor_balance
@@ -597,80 +597,55 @@ impl ImportService {
         Ok(config.import_profiles.get(name).cloned())
     }
 
-    /// Resolve an account identifier (id or name) to an account id.
-    ///
-    /// Accepts:
-    /// - An account id
-    /// - An exact account name or nickname (case-insensitive)
-    /// - A substring match (if exactly one account matches)
-    ///
-    /// Returns the account id, or an error with available accounts listed.
-    pub fn resolve_account(&self, account: &str) -> Result<String> {
+    /// Find an account by its id, its name or nickname (in any case), or a part of
+    /// those. None if there's no such account. If there are several, that's an error
+    /// that lists them.
+    pub fn find_account(&self, account: &str) -> Result<Option<String>> {
         let accounts = self.repository.get_accounts()?;
         if accounts.iter().any(|a| a.id == account) {
-            return Ok(account.to_string());
+            return Ok(Some(account.to_string()));
         }
         let query = account.to_lowercase();
-
-        // Exact match on name or nickname
-        let exact: Vec<_> = accounts
-            .iter()
-            .filter(|a| {
-                a.name.to_lowercase() == query
-                    || a.nickname
-                        .as_ref()
-                        .map(|n| n.to_lowercase() == query)
-                        .unwrap_or(false)
-            })
-            .collect();
-
-        if exact.len() == 1 {
-            return Ok(exact[0].id.to_string());
+        let matching = |is_match: fn(&str, &str) -> bool| -> Vec<_> {
+            accounts
+                .iter()
+                .filter(|a| {
+                    let names = [Some(&a.name), a.nickname.as_ref()];
+                    let mut names = names.into_iter().flatten();
+                    names.any(|name| is_match(&name.to_lowercase(), &query))
+                })
+                .collect()
+        };
+        let mut found = matching(|name, query| name == query);
+        if found.is_empty() {
+            found = matching(|name, query| name.contains(query));
         }
-        if exact.len() > 1 {
-            let list = format_account_list(&exact);
-            anyhow::bail!(
-                "Multiple accounts match '{}'. Use the UUID:\n{}",
+        match found.as_slice() {
+            [] => Ok(None),
+            [one] => Ok(Some(one.id.clone())),
+            several => anyhow::bail!(
+                "Multiple accounts match '{}'. Be more specific or use the UUID:\n{}",
                 account,
-                list
+                format_account_list(several)
+            ),
+        }
+    }
+
+    /// Like `find_account`, but it has to be there.
+    pub fn resolve_account(&self, account: &str) -> Result<String> {
+        if let Some(id) = self.find_account(account)? {
+            return Ok(id);
+        }
+        let accounts = self.repository.get_accounts()?;
+        if accounts.is_empty() {
+            anyhow::bail!(
+                "No accounts found. Create an account first with 'tl sync' or import to a new account."
             );
         }
-
-        // Substring match as fallback
-        let partial: Vec<_> = accounts
-            .iter()
-            .filter(|a| {
-                a.name.to_lowercase().contains(&query)
-                    || a.nickname
-                        .as_ref()
-                        .map(|n| n.to_lowercase().contains(&query))
-                        .unwrap_or(false)
-            })
-            .collect();
-
-        if partial.len() == 1 {
-            return Ok(partial[0].id.to_string());
-        }
-
-        if partial.is_empty() {
-            if accounts.is_empty() {
-                anyhow::bail!(
-                    "No accounts found. Create an account first with 'tl sync' or import to a new account."
-                );
-            }
-            let list = format_account_list(&accounts.iter().collect::<Vec<_>>());
-            anyhow::bail!(
-                "No account matching '{}'. Available accounts:\n{}",
-                account,
-                list
-            );
-        }
-
-        let list = format_account_list(&partial);
         anyhow::bail!(
-            "Multiple accounts match '{}'. Be more specific or use the UUID:\n{}",
+            "No account matching '{}'. Available accounts:\n{}",
             account,
-            list
+            format_account_list(&accounts.iter().collect::<Vec<_>>())
         );
     }
 

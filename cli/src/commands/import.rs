@@ -139,17 +139,18 @@ pub fn run(
     };
 
     // Resolve account by UUID or name, creating if --create-if-not-exists
-    let (account_id, created) = match ctx.import_service.resolve_account(account) {
-        Ok(id) => (id, false),
-        Err(_) if create_if_not_exists => {
-            let id = AccountService::new(ctx.repository.clone()).create(
-                AccountFields::new(account, account_type),
-                currency.unwrap_or("USD"),
-                None,
-            )?;
-            (id, true)
-        }
-        Err(e) => return Err(e),
+    let found = match create_if_not_exists {
+        true => ctx.import_service.find_account(account)?,
+        false => Some(ctx.import_service.resolve_account(account)?),
+    };
+    let created = found.is_none();
+    let account_id = match found {
+        Some(id) => id,
+        None => AccountService::new(ctx.repository.clone()).create(
+            AccountFields::new(account, account_type),
+            currency.unwrap_or("USD"),
+            None,
+        )?,
     };
 
     // Run import (preview or execute)
