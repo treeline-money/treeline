@@ -502,7 +502,8 @@ def merge(bank, base, mine, theirs, restored, winner=None):
     questions = []
     result = empty()
     tidy = lambda v: sorted(v) if isinstance(v, list) else v
-    changed = lambda table, a, b: any(tidy(a[k]) != tidy(b[k]) for k in BY_HAND[table])
+    changed = lambda table, a, b, but=None: any(
+        tidy(a[k]) != tidy(b[k]) and (but is None or tidy(but[k]) != tidy(b[k])) for k in BY_HAND[table])
 
     # A split is one decision: the original and all of its parts.
     def family_of(row):
@@ -544,7 +545,7 @@ def merge(bank, base, mine, theirs, restored, winner=None):
                     if m and t and content(table, m) != content(table, t):
                         questions.append(f"{table}: both added {i}")
                         disputed_families.add(i)
-                    result[table][i] = m or t
+                    result[table][i] = t if m is None or (t and winner == "theirs") else m
                 elif m or t:
                     if used_by_hand(table, m or t, b):
                         questions.append(f"{table}: one side removed {short(b)}, the other changed it")
@@ -570,8 +571,8 @@ def merge(bank, base, mine, theirs, restored, winner=None):
                 row["deleted"] = m["deleted"] if ours else t["deleted"]
                 both = ours and yours
                 if (both and (bool(m["deleted"]) != bool(t["deleted"]) or family_of(b) in split_now) and m["deleted"] != t["deleted"]) \
-                        or (ours and not yours and m["deleted"] and changed(table, b, t)) \
-                        or (yours and not ours and t["deleted"] and changed(table, b, m)):
+                        or (ours and not yours and m["deleted"] and changed(table, b, t, but=m)) \
+                        or (yours and not ours and t["deleted"] and changed(table, b, m, but=t)):
                     questions.append(f"{table}: {short(b)} is hidden on one side and changed on the other")
                     row["deleted"] = {"mine": m, "theirs": t}.get(winner, b)["deleted"]
                     if family_of(b) in with_parts:
@@ -1324,13 +1325,13 @@ def main():
     p.add_argument("--tl", default=os.path.join(built, "tl"))
     p.add_argument("--app", default=os.path.join(built, "examples", "as_the_app"))
     p.add_argument("--old", help="an older `tl`, that half of the families start with")
-    p.add_argument("--seed", type=int, help="only this family")
+    p.add_argument("--seed", type=int, nargs="+", help="only this family, or these")
     p.add_argument("--first", type=int, default=int(dt.date.today().strftime("%y%m%d")) * 1000, help="the first seed")
     p.add_argument("--families", type=int, default=8)
     p.add_argument("--minutes", type=float, help="keep starting families for this long")
     p.add_argument("--jobs", type=int, default=3, help="how many at once")
     p.add_argument("--days", type=int, default=60)
-    p.add_argument("--diary", type=int, default=25, help="how many steps to print when something's wrong")
+    p.add_argument("--diary", type=int, default=1000, help="how many steps to print when something's wrong")
     p.add_argument("--skip", nargs="*", default=[], choices=["evening"],
                    help="leave out what's known to be wrong: a balance typed in the evening")
     p.add_argument("--keep", action="store_true", help="keep the folder of a family with a problem")
@@ -1342,16 +1343,15 @@ def main():
     os.nice(10)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     try:
-        if args.seed is not None:
-            sys.exit(0 if one(args.seed, args) else 1)
-        until = time.time() + args.minutes * 60 if args.minutes else None
-        lock, results, next_seed = threading.Lock(), [], iter(range(args.first, 10**12))
+        until = time.time() + args.minutes * 60 if args.minutes and not args.seed else None
+        last = 10**12 if until else args.first + args.families
+        lock, results, seeds = threading.Lock(), [], iter(args.seed or range(args.first, last))
 
         def work():
-            while time.time() < until if until else True:
+            while not until or time.time() < until:
                 with lock:
-                    seed = next(next_seed)
-                if not until and seed >= args.first + args.families:
+                    seed = next(seeds, None)
+                if seed is None:
                     return
                 results.append((seed, one(seed, args)))
 
