@@ -316,10 +316,16 @@ fn a_day_ends_with_its_last_balance() {
 2026-04-02,-10.00,evening,70.00
 2026-04-02,-20.00,morning,80.00
 ";
+    let same_amounts = "Date,Amount,Description,Balance
+2026-04-02,-5.00,evening,70.00
+2026-04-02,-5.00,noon,75.00
+2026-04-02,-5.00,morning,80.00
+";
     for (csv, expected) in [
         (OLDEST_FIRST, vec!["2026-04-01 100.00", "2026-04-02 70.00"]),
         (NEWEST_FIRST, vec!["2026-04-01 100.00", "2026-04-02 70.00"]),
         (one_day, vec!["2026-04-02 70.00"]),
+        (same_amounts, vec!["2026-04-02 70.00"]),
     ] {
         let bank = Bank::new("USD");
         bank.import(csv);

@@ -212,7 +212,7 @@ impl ImportService {
             parsed.push((tx, balance_idx.and_then(amount_at).map(Amount::value)));
         }
 
-        if newest_first(&parsed) {
+        if newest_first(&parsed, account.is_liability()) {
             parsed.reverse();
         }
         let existing = self.repository.get_balance_snapshots(Some(account_id))?;
@@ -827,13 +827,20 @@ fn writes_day_first(account: &Account, numbers: NumberFormat, delimiter: u8) -> 
 
 /// Whether a file starts with the newest transaction, as most banks' do. The
 /// running balance shows it best, because some only turn the days around.
-fn newest_first(rows: &[(Transaction, Option<Decimal>)]) -> bool {
-    let mut votes = 0;
+fn newest_first(rows: &[(Transaction, Option<Decimal>)], is_liability: bool) -> bool {
+    let (mut votes, mut signed_votes) = (0, 0);
     for pair in rows.windows(2) {
         if let [(a, Some(before)), (b, Some(after))] = pair {
-            let change = (after - before).abs();
-            votes += (change == a.amount.abs()) as i32 - (change == b.amount.abs()) as i32;
+            let change = after - before;
+            votes += (change.abs() == a.amount.abs()) as i32;
+            votes -= (change.abs() == b.amount.abs()) as i32;
+            signed_votes += (change == -a.amount) as i32 - (change == b.amount) as i32;
         }
+    }
+    // The same amount every time. Then the sign tells, but not for a debt: that can go
+    // up or down with spending.
+    if votes == 0 && !is_liability {
+        votes = signed_votes;
     }
     match (votes, rows.first(), rows.last()) {
         (0, Some((first, _)), Some((last, _))) => first.transaction_date > last.transaction_date,
