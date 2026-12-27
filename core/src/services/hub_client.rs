@@ -418,6 +418,7 @@ impl DeviceCodeLink {
                 last_push: None,
                 last_pull: None,
                 base_hash: None,
+                restored: false,
                 // The URL the user pointed the modal at — preserved separately
                 // because Pro's `/token` overwrites `url` with the hub's
                 // direct URL (so sync can bypass Pro), which loses the signal
@@ -536,7 +537,7 @@ impl HubClient {
 
         let new_hash = body["hash"].as_str().map(|s| s.to_string());
         hub.last_push = Some(chrono::Utc::now());
-        hub.base_hash = new_hash.clone();
+        hub.synced(new_hash.clone());
         hub.save(&self.treeline_dir)?;
         save_base_snapshot_from_bundle(&self.treeline_dir, &bundle)?;
 
@@ -563,7 +564,7 @@ impl HubClient {
             return Ok(None);
         }
         if hub_contents.is_some() && hub_contents == self.local_contents(ctx)? {
-            hub.base_hash = Some(hub_snap.db_hash);
+            hub.synced(Some(hub_snap.db_hash));
             hub.save(&self.treeline_dir)?;
             save_base_snapshot_from_bundle(&self.treeline_dir, &hub_snap.bundle)?;
             return Ok(Some(PushOutcome::NoChanges));
@@ -658,7 +659,7 @@ impl HubClient {
 
         let mut hub = HubConfig::load(&self.treeline_dir)?.unwrap();
         hub.last_pull = Some(chrono::Utc::now());
-        hub.base_hash = new_hash.clone();
+        hub.synced(new_hash.clone());
         hub.save(&self.treeline_dir)?;
 
         Ok(PullOutcome {
@@ -1089,7 +1090,8 @@ impl HubClient {
         };
         let local_snap = self.snapshot_local_db()?;
         let key = ctx.repository.encryption_key();
-        let merge = Merge::new(&base_db_path, &local_snap.db_path, &hub_snap.db_path, key)?;
+        let files = [&*base_db_path, &local_snap.db_path, &hub_snap.db_path];
+        let merge = Merge::new(files, key, hub.restored)?;
         Ok(build_conflict_report(merge.report(), hub_snap.db_hash))
     }
 
@@ -1142,7 +1144,8 @@ impl HubClient {
         let local_hash_at_merge = local_snap.hash.clone();
 
         let key = ctx.repository.encryption_key();
-        let merge = Merge::new(base_db_path, &local_snap.db_path, &hub_snap.db_path, key)?;
+        let files = [base_db_path, &local_snap.db_path, &hub_snap.db_path];
+        let merge = Merge::new(files, key, hub.restored)?;
         let report = merge.report();
 
         if !merge.has_changes() {
@@ -1151,7 +1154,7 @@ impl HubClient {
             // state as the new base so the watcher stops seeing a phantom
             // divergence every poll.
             let mut hub_cfg = HubConfig::load(&self.treeline_dir)?.unwrap();
-            hub_cfg.base_hash = Some(hub_snap.db_hash);
+            hub_cfg.synced(Some(hub_snap.db_hash));
             hub_cfg.save(&self.treeline_dir)?;
             save_base_snapshot_from_bundle(&self.treeline_dir, &hub_snap.bundle)?;
             return Ok(MergeAttempt::Done(PushOutcome::NoChanges));
@@ -1211,7 +1214,7 @@ impl HubClient {
         let new_hash = body["hash"].as_str().map(|s| s.to_string());
         let mut hub_cfg = HubConfig::load(&self.treeline_dir)?.unwrap();
         hub_cfg.last_push = Some(chrono::Utc::now());
-        hub_cfg.base_hash = new_hash.clone();
+        hub_cfg.synced(new_hash.clone());
         hub_cfg.save(&self.treeline_dir)?;
         save_base_snapshot_from_bundle(&self.treeline_dir, &merged_bundle)?;
 
@@ -1355,9 +1358,27 @@ struct LocalSnapshot {
 
 /// Map a diffy-duck three-way report to the user-facing `ConflictReport`.
 /// In our diff order A = local, B = hub.
+/// A bank's settings are stored together with the key to it, which isn't for showing.
+fn without_secrets(column: &str, value: &serde_json::Value) -> serde_json::Value {
+    if column != "integration_settings" {
+        return value.clone();
+    }
+    let settings = match value.as_str() {
+        Some(text) => serde_json::from_str(text).unwrap_or_default(),
+        None => value.clone(),
+    };
+    serde_json::json!({
+        "accountSettings": settings["accountSettings"],
+        "paused": settings["paused"],
+    })
+}
+
 fn build_conflict_report(report: &diffy_duck::Diff3Report, hub_hash: String) -> ConflictReport {
-    let to_value =
-        |row: &diffy_duck::Row| serde_json::to_value(row).unwrap_or(serde_json::Value::Null);
+    let to_value = |row: &diffy_duck::Row| {
+        let columns = row.iter();
+        let columns = columns.map(|(name, value)| (name.clone(), without_secrets(name, value)));
+        serde_json::Value::Object(columns.collect())
+    };
 
     let mut tables = Vec::new();
     let mut local_only = 0usize;
@@ -1381,9 +1402,9 @@ fn build_conflict_report(report: &diffy_duck::Diff3Report, hub_hash: String) -> 
                         .filter(|c| c.origin == Diff3ChangeOrigin::Conflict)
                         .map(|c| ColumnConflict {
                             column: c.column.clone(),
-                            base: c.ancestor_value.clone(),
-                            local: c.a_value.clone(),
-                            hub: c.b_value.clone(),
+                            base: without_secrets(&c.column, &c.ancestor_value),
+                            local: without_secrets(&c.column, &c.a_value),
+                            hub: without_secrets(&c.column, &c.b_value),
                         })
                         .collect();
                     if !columns.is_empty() {

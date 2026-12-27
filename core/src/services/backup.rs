@@ -15,6 +15,7 @@ use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
 use crate::adapters::duckdb::{lock_database, DuckDbRepository};
+use crate::config::HubConfig;
 use crate::domain::BackupMetadata;
 
 /// Files that are still being made start with this. They only outlive that when
@@ -297,8 +298,9 @@ impl BackupService {
                     self.treeline_dir.join(&name)
                 };
 
-                let mut outfile = File::create(&target_path)?;
-                std::io::copy(&mut file, &mut outfile)?;
+                let mut contents = Vec::new();
+                file.read_to_end(&mut contents)?;
+                crate::files::save(&target_path, contents)?;
             }
 
             // Remove config files that were NOT in the backup
@@ -318,7 +320,16 @@ impl BackupService {
             if enc_path.exists() {
                 fs::remove_file(&enc_path)?;
             }
-            fs::copy(&backup_path, &db_path).context("Failed to restore backup")?;
+            crate::files::save(&db_path, fs::read(&backup_path)?)
+                .context("Failed to restore backup")?;
+        }
+
+        // The next sync has to know that what's missing here wasn't deleted.
+        if self.db_filename == "treeline.duckdb" {
+            if let Some(mut hub) = HubConfig::load(&self.treeline_dir)? {
+                hub.restored = true;
+                hub.save(&self.treeline_dir)?;
+            }
         }
 
         Ok(())

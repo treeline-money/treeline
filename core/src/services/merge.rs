@@ -4,7 +4,7 @@
 //! rows are the same thing, what's only bookkeeping, and which changes belong
 //! together. Nobody is asked about anything they didn't do themselves.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -13,6 +13,7 @@ use diffy_duck::{
     Diff3Side as Side, DiffOptions, Merge3Strategy, Row, TableRef,
 };
 use duckdb::Connection;
+use serde_json::Value;
 
 use crate::adapters::duckdb::{base_config, ensure_encryption_support, DuckDbRepository};
 
@@ -36,7 +37,8 @@ struct Files {
 impl Merge {
     /// Compare both versions with the last one they had in common. `local` and
     /// `hub` have to be copies, because they get changed.
-    pub fn new(base: &Path, local: &Path, hub: &Path, key: Option<&str>) -> Result<Self> {
+    /// `restored`: whether a backup was restored on this device since then.
+    pub fn new([base, local, hub]: [&Path; 3], key: Option<&str>, restored: bool) -> Result<Self> {
         let dir = tempfile::TempDir::new()?;
         let files = Files {
             merged: dir.path().join("merged.duckdb"),
@@ -61,7 +63,7 @@ impl Merge {
             &DiffOptions::default(),
         )
         .map_err(|e| anyhow::anyhow!("Failed to diff databases: {}", e))?;
-        let ask = Ask::find(&report);
+        let ask = Ask::find(&report, restored);
         ask.mark(&mut report);
         report.resolve(|table, conflict| ask.settle(table, conflict));
         let parts = files.parts()?;
@@ -164,16 +166,18 @@ impl Files {
         }
 
         if same_from_bank(&conn, "sys_accounts", "account_id")? > 0 {
-            // An id that's referred to can't be changed.
-            conn.execute_batch(
-                "INSERT INTO local.sys_accounts
-                 SELECT a.* REPLACE (theirs AS account_id)
-                 FROM local.sys_accounts a JOIN same ON account_id = mine",
-            )?;
-            change_ids(&conn, "account_id", &["account_id"], "sys_accounts")?;
-            conn.execute_batch(
-                "DELETE FROM local.sys_accounts WHERE account_id IN (SELECT mine FROM same)",
-            )?;
+            for name in ["local", "base"] {
+                // An id that's referred to can't be changed.
+                conn.execute_batch(&format!(
+                    "INSERT INTO {name}.sys_accounts
+                     SELECT a.* REPLACE (theirs AS account_id)
+                     FROM {name}.sys_accounts a JOIN same ON account_id = mine"
+                ))?;
+                change_ids(&conn, name, "account_id", &["account_id"], "sys_accounts")?;
+                conn.execute_batch(&format!(
+                    "DELETE FROM {name}.sys_accounts WHERE account_id IN (SELECT mine FROM same)"
+                ))?;
+            }
             start_from_bank(
                 &conn,
                 "sys_accounts",
@@ -189,7 +193,14 @@ impl Files {
         }
         if same_from_bank(&conn, "sys_transactions", "transaction_id")? > 0 {
             let columns = ["transaction_id", "parent_transaction_id"];
-            change_ids(&conn, "transaction_id", &columns, "")?;
+            for name in ["local", "base"] {
+                change_ids(&conn, name, "transaction_id", &columns, "")?;
+            }
+            // One side starts again with the whole. The other may have split it.
+            conn.execute_batch(
+                "DELETE FROM base.sys_transactions
+                 WHERE parent_transaction_id IN (SELECT theirs FROM same)",
+            )?;
             // Rules tag on both sides, maybe not in the same order.
             conn.execute_batch(
                 "UPDATE local.sys_transactions AS l SET tags = h.tags
@@ -221,20 +232,78 @@ impl Files {
                 ],
             )?;
         }
-        Ok(())
+        merge_bank_settings(&conn)
     }
 }
 
-/// Find what both sides got from the bank since the last common version. Fills the
-/// table `same` with this device's and the hub's id for each. Returns how many.
+/// The settings of all of a bank's accounts are in one column. If both sides changed
+/// them, but not for the same account, give both all of it.
+fn merge_bank_settings(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare(
+        "SELECT integration_name, b.integration_settings::VARCHAR,
+                l.integration_settings::VARCHAR, h.integration_settings::VARCHAR
+         FROM base.sys_integrations b
+         JOIN local.sys_integrations l USING (integration_name)
+         JOIN hub.sys_integrations h USING (integration_name)",
+    )?;
+    let banks = stmt
+        .query_map([], |row| {
+            Ok((row.get(0)?, [row.get(1)?, row.get(2)?, row.get(3)?]))
+        })?
+        .collect::<duckdb::Result<Vec<(String, [String; 3])>>>()?;
+    for (bank, settings) in banks {
+        let [base, local, hub] = settings.map(|text| serde_json::from_str(&text));
+        let Some(merged) = merge_json(&base?, &local?, &hub?) else {
+            continue; // That's a question
+        };
+        for side in ["local", "hub"] {
+            conn.execute(
+                &format!(
+                    "UPDATE {side}.sys_integrations SET integration_settings = ?
+                     WHERE integration_name = ?"
+                ),
+                [&merged.to_string(), &bank],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// None if both changed the same thing, to something else.
+fn merge_json(base: &Value, a: &Value, b: &Value) -> Option<Value> {
+    // Off is the same as never set.
+    let same = |x: &Value, y: &Value| {
+        let off = |v: &Value| v.is_null() || *v == Value::Bool(false);
+        x == y || (off(x) && off(y))
+    };
+    if same(a, b) || same(a, base) {
+        return Some(b.clone());
+    }
+    if same(b, base) {
+        return Some(a.clone());
+    }
+    let (a, b) = (a.as_object()?, b.as_object()?);
+    let keys: BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+    let of = |object: &serde_json::Map<String, Value>, key| object.get(key).cloned();
+    keys.into_iter()
+        .map(|key| {
+            let [a, b] = [a, b].map(|side| of(side, key).unwrap_or_default());
+            Some((key.clone(), merge_json(&base[key.as_str()], &a, &b)?))
+        })
+        .collect::<Option<serde_json::Map<_, _>>>()
+        .map(|merged| Value::Object(merged.into_iter().filter(|(_, v)| !v.is_null()).collect()))
+}
+
+/// Find what both sides got from the bank, but have under another id. Mostly that's
+/// new since the last common version. If a backup was restored or an account removed,
+/// one side can also have got something from before again. Fills the table `same` with
+/// this device's and the hub's id for each. Returns how many.
 fn same_from_bank(conn: &Connection, table: &str, id: &str) -> Result<usize> {
-    let new = |side: &str, other: &str| {
+    let only_on = |side: &str, other: &str| {
         format!(
             "SELECT {id} AS id, coalesce('sf:' || sf_id, 'lf:' || lf_id) AS bank_id
              FROM {side}.{table}
-             WHERE bank_id IS NOT NULL
-               AND {id} NOT IN (SELECT {id} FROM base.{table})
-               AND {id} NOT IN (SELECT {id} FROM {other}.{table})
+             WHERE bank_id IS NOT NULL AND {id} NOT IN (SELECT {id} FROM {other}.{table})
              QUALIFY row_number() OVER (PARTITION BY bank_id ORDER BY {id}) = 1"
         )
     };
@@ -242,39 +311,51 @@ fn same_from_bank(conn: &Connection, table: &str, id: &str) -> Result<usize> {
         "CREATE OR REPLACE TEMP TABLE same AS
          SELECT l.id AS mine, h.id AS theirs, bank_id
          FROM ({}) l JOIN ({}) h USING (bank_id)
-         WHERE bank_id NOT IN (
-             SELECT coalesce('sf:' || sf_id, 'lf:' || lf_id, '') FROM base.{table}
-         )",
-        new("local", "hub"),
-        new("hub", "local"),
+         WHERE (SELECT count(*) FROM base.{table} WHERE {id} IN (l.id, h.id)) < 2",
+        only_on("local", "hub"),
+        only_on("hub", "local"),
     ))?;
     Ok(conn.query_row("SELECT count(*) FROM same", [], |row| row.get(0))?)
 }
 
 /// Replace this device's ids by the hub's, in every table with one of these columns,
 /// also the plugins'.
-fn change_ids(conn: &Connection, id: &str, columns: &[&str], except: &str) -> Result<()> {
+fn change_ids(
+    conn: &Connection,
+    database: &str,
+    id: &str,
+    columns: &[&str],
+    except: &str,
+) -> Result<()> {
     let mut stmt = conn.prepare(
         "SELECT c.schema_name, c.table_name, c.column_name
          FROM duckdb_columns() c JOIN duckdb_tables() t USING (database_name, schema_name, table_name)
-         WHERE c.database_name = 'local' AND c.table_name <> ?",
+         WHERE c.database_name = ? AND c.table_name <> ?",
     )?;
     let found = stmt
-        .query_map([except], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .query_map([database, except], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
         .collect::<duckdb::Result<Vec<(String, String, String)>>>()?;
     for (schema, table, column) in found {
         if columns.contains(&column.as_str()) {
-            conn.execute_batch(&format!(
-                "UPDATE local.\"{schema}\".\"{table}\" SET \"{column}\" = theirs
-                 FROM same WHERE \"{column}\" = mine"
-            ))
-            .with_context(|| format!("Failed to change {id} in {schema}.{table}"))?;
+            let table = format!("{database}.\"{schema}\".\"{table}\"");
+            let change = format!(
+                "UPDATE {table} SET \"{column}\" = theirs FROM same WHERE \"{column}\" = mine"
+            );
+            // Something can still be there from before the account was removed. What's
+            // newer takes its place.
+            let make_room =
+                format!("DELETE FROM {table} WHERE \"{column}\" IN (SELECT theirs FROM same)");
+            conn.execute_batch(&change)
+                .or_else(|_| conn.execute_batch(&format!("{make_room}; {change}")))
+                .with_context(|| format!("Failed to change {id} in {table}"))?;
         }
     }
     Ok(())
 }
 
-/// Add rows both sides got from the bank to the last common version: with what both
+/// Put rows both sides got from the bank in the last common version: with what both
 /// agree on, and otherwise what it was before anybody changed it.
 fn start_from_bank(
     conn: &Connection,
@@ -303,12 +384,22 @@ fn start_from_bank(
             format!("CASE WHEN l.{name} IS NOT DISTINCT FROM h.{name} THEN h.{name} ELSE {original} END")
         })
         .collect();
-    conn.execute_batch(&format!(
-        "INSERT INTO base.{table} ({})
-         SELECT {}
-         FROM same
+    let rows = format!(
+        "FROM same
          JOIN local.{table} l ON l.{id} = theirs
-         JOIN hub.{table} h ON h.{id} = theirs",
+         JOIN hub.{table} h ON h.{id} = theirs"
+    );
+    let changes: Vec<String> = names
+        .iter()
+        .zip(&values)
+        .filter(|(name, _)| **name != id)
+        .map(|(name, value)| format!("{name} = {value}"))
+        .collect();
+    conn.execute_batch(&format!(
+        "UPDATE base.{table} SET {} {rows} WHERE base.{table}.{id} = theirs;
+         INSERT INTO base.{table} ({}) SELECT {} {rows}
+         WHERE theirs NOT IN (SELECT {id} FROM base.{table})",
+        changes.join(", "),
         names.join(", "),
         values.join(", ")
     ))?;
@@ -377,10 +468,12 @@ struct Ask {
     accounts: HashSet<String>,
     /// Transactions that either side split
     split: HashSet<String>,
+    /// Transactions from the bank that this device lost by restoring a backup
+    lost: HashSet<String>,
 }
 
 impl Ask {
-    fn find(report: &Diff3Report) -> Self {
+    fn find(report: &Diff3Report, restored: bool) -> Self {
         // An account somebody still used on the other side
         let removed = removed_accounts(report);
         let mut used: HashSet<String> = HashSet::new();
@@ -409,6 +502,10 @@ impl Ask {
         Self {
             accounts: used,
             split: parents(report),
+            lost: match restored {
+                true => lost_from_bank(report, &removed),
+                false => HashSet::new(),
+            },
         }
     }
 
@@ -428,6 +525,20 @@ impl Ask {
                         && *origin != Origin::Conflict
                         && self.accounts.contains(&text(row, "account_id")) =>
                     {
+                        match origin {
+                            Origin::OnlyA => table.summary.removed_a -= 1,
+                            _ => table.summary.removed_b -= 1,
+                        }
+                        *origin = Origin::Conflict;
+                        *modified_row = Some(row.clone());
+                        table.summary.conflicts += 1;
+                    }
+                    Diff3RowChange::Removed {
+                        row,
+                        origin,
+                        modified_row,
+                        ..
+                    } if matches!(origin, Origin::OnlyA | Origin::OnlyB) && self.is_lost(row) => {
                         match origin {
                             Origin::OnlyA => table.summary.removed_a -= 1,
                             _ => table.summary.removed_b -= 1,
@@ -471,6 +582,12 @@ impl Ask {
         report.summary.total_non_conflicting -= added;
     }
 
+    /// Also when it's part of a split, because then it would be missing from the whole.
+    fn is_lost(&self, row: &Row) -> bool {
+        let is = |column| self.lost.contains(&text(row, column));
+        is("transaction_id") || is("parent_transaction_id")
+    }
+
     /// Decide what nobody needs to be asked about.
     fn settle(&self, table: &TableRef, conflict: Diff3Conflict) -> Option<Side> {
         match conflict {
@@ -506,6 +623,9 @@ impl Ask {
                 let time = times.into_iter().find(|t| a.contains_key(*t))?;
                 same.then(|| newer(a.get(time), b.get(time)))
             }
+            Diff3Conflict::Removed {
+                row, removed_by, ..
+            } if self.is_lost(row) => Some(other(removed_by)),
             Diff3Conflict::Removed {
                 row,
                 removed_by,
@@ -549,6 +669,31 @@ fn parents(report: &Diff3Report) -> HashSet<String> {
             _ => None,
         })
         .filter(|id| !id.is_empty())
+        .collect()
+}
+
+/// Transactions from the bank that this device doesn't have, although it has the
+/// account. If a backup was restored here, it's from before they were there, and the
+/// bank may not send them again.
+fn lost_from_bank(
+    report: &Diff3Report,
+    removed_accounts: &HashMap<String, (Side, bool)>,
+) -> HashSet<String> {
+    let tables = report.tables.iter();
+    tables
+        .filter(|t| t.table.name == "sys_transactions")
+        .flat_map(|t| &t.changes)
+        .filter_map(|change| match change {
+            Diff3RowChange::Removed {
+                row,
+                removed_by: Some(Side::A),
+                ..
+            } => Some(row),
+            _ => None,
+        })
+        .filter(|row| !text(row, "sf_id").is_empty() || !text(row, "lf_id").is_empty())
+        .filter(|row| !removed_accounts.contains_key(&text(row, "account_id")))
+        .map(|row| text(row, "transaction_id"))
         .collect()
 }
 

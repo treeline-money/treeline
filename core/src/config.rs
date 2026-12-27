@@ -42,6 +42,10 @@ pub struct HubConfig {
     /// Used for conflict detection — "what version am I based on?"
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_hash: Option<String>,
+    /// A backup was restored here since the last sync. Then what the bank sent after
+    /// that backup is only missing here. Nobody deleted it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restored: bool,
     /// The URL the user originally pointed at when linking — typically
     /// `pro.treeline.money` for Pro-orchestrated links, or the same as `url`
     /// for self-hosted hubs. After Pro's link flow completes, `url` gets
@@ -74,6 +78,12 @@ impl HubConfig {
     pub fn save(&self, treeline_dir: &Path) -> Result<()> {
         let path = treeline_dir.join("hub.json");
         crate::files::save(&path, serde_json::to_string_pretty(self)?)
+    }
+
+    /// This device and the hub have the same now.
+    pub fn synced(&mut self, hash: Option<String>) {
+        self.base_hash = hash;
+        self.restored = false;
     }
 
     /// Remove hub config from treeline directory
@@ -274,6 +284,7 @@ mod tests {
             last_push: None,
             last_pull: None,
             base_hash: None,
+            restored: false,
             link_origin: None,
             extra: Default::default(),
         };
@@ -300,6 +311,7 @@ mod tests {
             last_push: Some(now),
             last_pull: Some(now),
             base_hash: None,
+            restored: false,
             link_origin: None,
             extra: Default::default(),
         };
@@ -364,6 +376,7 @@ mod tests {
             last_push: None,
             last_pull: None,
             base_hash: None,
+            restored: false,
             link_origin: None,
             extra: Default::default(),
         };
@@ -391,6 +404,7 @@ mod tests {
             last_push: None,
             last_pull: None,
             base_hash: None,
+            restored: false,
             link_origin: None,
             extra: Default::default(),
         };

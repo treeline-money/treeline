@@ -15,6 +15,8 @@ struct Device {
     dir: tempfile::TempDir,
     repo: Arc<DuckDbRepository>,
     key: Option<&'static str>,
+    /// Whether this is what's in a backup
+    restored: bool,
 }
 
 impl Device {
@@ -31,7 +33,12 @@ impl Device {
             std::fs::write(&path, database).unwrap();
         }
         let repo = Arc::new(DuckDbRepository::new(&path, key).unwrap());
-        Self { dir, repo, key }
+        Self {
+            dir,
+            repo,
+            key,
+            restored: false,
+        }
     }
 
     fn path(&self) -> PathBuf {
@@ -39,7 +46,11 @@ impl Device {
     }
 
     fn copy(&self) -> Self {
-        Self::of(Some(&std::fs::read(self.path()).unwrap()), self.key)
+        let copy = Self::of(Some(&std::fs::read(self.path()).unwrap()), self.key);
+        Self {
+            restored: self.restored,
+            ..copy
+        }
     }
 
     fn sql(&self, sql: &str) {
@@ -175,7 +186,8 @@ impl Comparison {
 fn compare(base: &Device, local: &Device, hub: &Device) -> Comparison {
     let copies = [local.copy(), hub.copy()];
     let [local, hub] = &copies;
-    let merge = Merge::new(&base.path(), &local.path(), &hub.path(), base.key).unwrap();
+    let files = [&*base.path(), &local.path(), &hub.path()];
+    let merge = Merge::new(files, base.key, local.restored).unwrap();
     Comparison {
         merge,
         key: base.key,
@@ -453,6 +465,103 @@ fn a_duplicate_from_before_stays_as_it_is() {
 }
 
 #[test]
+fn restoring_a_backup_loses_nothing_the_bank_sent() {
+    let old = start().0;
+    let base = old.copy();
+    base.sync("ACT", &NEW);
+    base.split("Kiosk", &[("Half", -4), ("Rest", -5)]);
+    base.tag("Bakery 2", &["snack"]);
+    let hub = base.copy();
+    let mut local = old.copy();
+    local.restored = true;
+    assert_eq!(merged(&base, &local, &hub).seen(), base.seen());
+    // Or the bank sent the last few again, with new ids. On either side.
+    local.sync("ACT", &NEW);
+    assert_eq!(merged(&base, &local, &hub).seen(), base.seen());
+    local.restored = false;
+    assert_eq!(merged(&base, &hub, &local).seen(), base.seen());
+}
+
+#[test]
+fn a_transaction_deleted_with_sql_stays_deleted() {
+    let (base, local, hub) = start();
+    local.sql("DELETE FROM sys_transactions WHERE sf_id = '2'");
+    hub.sync("ACT", &NEW);
+    let result = merged(&base, &local, &hub).seen().join(", ");
+    assert_eq!(result, "Bakery -20 [food], Bakery 2 -7 [food], Kiosk -9 []");
+}
+
+#[test]
+fn settings_of_different_bank_accounts_are_no_question() {
+    let (base, local, hub) = start();
+    let set = |device: &Device, settings: &str| {
+        device.sql(&format!(
+            "UPDATE sys_integrations SET integration_settings = '{settings}'"
+        ))
+    };
+    let saved = "SELECT integration_settings::VARCHAR FROM sys_integrations";
+    let skip =
+        |account| format!(r#"{{"accountSettings":{{"{account}":{{"disabled":true}}}},"k":1}}"#);
+    for device in [&base, &local, &hub] {
+        set(device, r#"{"k":1}"#);
+    }
+    set(&local, &skip("A"));
+    set(&hub, &skip("B"));
+    assert_eq!(
+        merged(&base, &local, &hub).rows(saved),
+        [r#"{"accountSettings":{"A":{"disabled":true},"B":{"disabled":true}},"k":1}"#]
+    );
+    set(
+        &hub,
+        r#"{"accountSettings":{"A":{"balancesOnly":true,"disabled":true}},"k":1}"#,
+    );
+    merged(&base, &local, &hub);
+    // Both changed the key
+    set(&local, r#"{"k":2}"#);
+    set(&hub, r#"{"k":3}"#);
+    assert_eq!(
+        questions(&compare(&base, &local, &hub)),
+        ["sys_integrations: integration_settings"]
+    );
+}
+
+#[test]
+fn an_account_removed_and_found_again_is_there_once() {
+    let base = start().0;
+    base.tag("Shop", &["home"]);
+    for removed_on_hub in [false, true] {
+        let (local, hub) = (base.copy(), base.copy());
+        let (one, other) = match removed_on_hub {
+            true => (&hub, &local),
+            false => (&local, &hub),
+        };
+        one.repo.delete_account(&one.bank_account("ACT")).unwrap();
+        one.sync("ACT", &[("1", -20, "Bakery"), ("2", -50, "Shop")]);
+        other.tag("Bakery", &["food", "bread"]);
+        let result = merged(&base, &local, &hub);
+        for table in ["sys_accounts", "sys_holding_snapshots"] {
+            assert_eq!(result.rows(&format!("SELECT count(*) FROM {table}")), ["1"]);
+        }
+        assert_eq!(
+            result.seen(),
+            ["Bakery -20 [bread, food]", "Shop -50 [home]"]
+        );
+    }
+}
+
+#[test]
+fn text_that_looks_like_a_number_stays_as_it_is() {
+    let (base, local, hub) = start();
+    hub.sync("ACT", &NEW);
+    local.sql("UPDATE sys_transactions SET notes = '0042' WHERE sf_id = '1'");
+    local.sql("UPDATE sys_accounts SET nickname = '1.50'");
+    let result = merged(&base, &local, &hub);
+    let notes = "SELECT notes FROM sys_transactions WHERE sf_id = '1'";
+    assert_eq!(result.rows(notes), ["0042"]);
+    assert_eq!(result.rows("SELECT nickname FROM sys_accounts"), ["1.50"]);
+}
+
+#[test]
 fn encrypted_databases_are_merged_too() {
     let key = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
     let (base, local, hub) = start_with(Some(key));
@@ -465,7 +574,8 @@ fn encrypted_databases_are_merged_too() {
     assert!(result.seen().contains(&"Kiosk -9 [snack]".to_string()));
     // Not without the key
     let (local, hub) = (local.copy(), hub.copy());
-    assert!(Merge::new(&base.path(), &local.path(), &hub.path(), None).is_err());
+    let files = [&*base.path(), &local.path(), &hub.path()];
+    assert!(Merge::new(files, None, false).is_err());
 }
 
 /// Numbers that look random but are the same every time

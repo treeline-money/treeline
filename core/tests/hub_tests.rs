@@ -207,6 +207,7 @@ fn test_hub_config_separate_from_settings() {
         last_push: None,
         last_pull: None,
         base_hash: None,
+        restored: false,
         link_origin: None,
         extra: Default::default(),
     };

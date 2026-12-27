@@ -412,3 +412,39 @@ fn watching_starts_with_the_changes_from_both() {
     }
     assert_eq!(tags(&desktop, "Netflix Subscription"), "streaming");
 }
+
+#[test]
+fn restoring_a_backup_doesnt_lose_what_the_bank_sent_since() {
+    let (_hub, laptop, desktop) = hub_with_two_devices();
+    laptop.tl(&["backup", "create"]);
+    let backups = std::fs::read_dir(laptop.path().join("backups")).unwrap();
+    let names = backups.map(|b| b.unwrap().file_name().into_string().unwrap());
+    let backup = names.max().unwrap();
+    sync_with_bank(&laptop, "TRN-1", "2026-05-04");
+    tag(&laptop, "Whole Foods Market", "groceries");
+    laptop.tl(&["hub", "push"]);
+    desktop.tl(&["hub", "pull"]);
+    tag(&desktop, "Netflix Subscription", "tv");
+    desktop.tl(&["hub", "push"]);
+
+    laptop.tl(&["backup", "restore", &backup, "--force"]);
+    assert_eq!(transactions(&laptop), 3);
+    laptop.tl(&["hub", "push"]);
+    desktop.tl(&["hub", "pull"]);
+    for device in [&laptop, &desktop] {
+        assert_eq!(transactions(device), 4);
+        assert_eq!(tags(device, "Whole Foods Market"), "");
+        assert_eq!(tags(device, "Netflix Subscription"), "tv");
+    }
+
+    // That was for one sync only. What's deleted from now on is deleted.
+    laptop.tl(&[
+        "query",
+        "--allow-writes",
+        "DELETE FROM sys_transactions WHERE sf_id = 'TRN-1'",
+    ]);
+    tag(&desktop, "Payroll Deposit", "work");
+    desktop.tl(&["hub", "push"]);
+    laptop.tl(&["hub", "push"]);
+    assert_eq!(transactions(&laptop), 3);
+}
