@@ -643,6 +643,7 @@ impl HubClient {
 
         let bytes = resp.bytes()?;
         let size = bytes.len() as u64;
+        SyncBundle::check_can_be_opened(&bytes)?;
 
         // Backup before overwrite.
         let db_path = self.treeline_dir.join("treeline.duckdb");

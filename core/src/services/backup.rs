@@ -14,6 +14,7 @@ use serde::Serialize;
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
+use super::replace_database::follow_note;
 use crate::adapters::duckdb::{drop_unfinished_changes, lock_database, DuckDbRepository};
 use crate::config::HubConfig;
 use crate::domain::BackupMetadata;
@@ -263,6 +264,7 @@ impl BackupService {
 
         // Nothing else may use the database while its file is replaced.
         let _lock = lock_database(&db_path)?;
+        follow_note(&self.treeline_dir)?;
 
         // Create a backup of current state first
         if db_path.exists() {

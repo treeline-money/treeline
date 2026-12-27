@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 
-use crate::adapters::duckdb::{drop_unfinished_changes, is_encrypted_file};
+use super::replace_database::{self, finish_replacing, follow_note, replace_database};
 use crate::services::BackupService;
 
 /// Files the producer includes in sync bundles.
@@ -62,6 +62,7 @@ const DEVICE_LOCAL_DENYLIST: &[&str] = &[
     "treeline.duckdb.lock",
     ".treeline.base.duckdb",
     "logs.duckdb",
+    replace_database::NOTE,
 ];
 
 /// How a hub without a database answers a pull. Devices look for these words.
@@ -118,6 +119,7 @@ impl SyncBundle {
     /// can't checkpoint underneath us and produce a torn database inside
     /// the bundle.
     pub fn create(treeline_dir: &Path) -> Result<Vec<u8>> {
+        finish_replacing(treeline_dir)?;
         let _lock = acquire_db_lock_shared(treeline_dir)?;
         let mut buf = Vec::new();
         {
@@ -155,14 +157,27 @@ impl SyncBundle {
     /// Reading the full entry also verifies it against the zip's CRC-32,
     /// so a torn upload fails here rather than being silently accepted.
     pub fn db_entry_bytes(data: &[u8]) -> Result<Option<Vec<u8>>> {
+        Self::entry_bytes(data, "treeline.duckdb")
+    }
+
+    /// Fails if the database in here has a password, but not what's needed to open it.
+    pub(crate) fn check_can_be_opened(data: &[u8]) -> Result<()> {
+        let Some(database) = Self::db_entry_bytes(data)? else {
+            return Ok(());
+        };
+        let encryption = Self::entry_bytes(data, "encryption.json")?;
+        replace_database::check_can_be_opened(&database, encryption.as_deref())
+    }
+
+    fn entry_bytes(data: &[u8], name: &str) -> Result<Option<Vec<u8>>> {
         let cursor = std::io::Cursor::new(data);
         let mut archive = zip::ZipArchive::new(cursor).context("Failed to read sync bundle")?;
-        let result = match archive.by_name("treeline.duckdb") {
+        let result = match archive.by_name(name) {
             Ok(mut entry) => {
                 let mut buf = Vec::new();
                 entry
                     .read_to_end(&mut buf)
-                    .context("Failed to read database entry from sync bundle")?;
+                    .with_context(|| format!("Failed to read {name} from sync bundle"))?;
                 Some(buf)
             }
             Err(zip::result::ZipError::FileNotFound) => None,
@@ -176,9 +191,10 @@ impl SyncBundle {
     /// **Receive semantics (asymmetric vs. the producer):**
     ///
     /// - **Top-level files**: the receiver writes whatever the bundle
-    ///   contains; it never deletes a top-level file the bundle omits, except
-    ///   `encryption.json` when the new database has no password. Path
+    ///   contains; it never deletes a top-level file the bundle omits. Path
     ///   safety + `DEVICE_LOCAL_DENYLIST` are enforced.
+    /// - **`treeline.duckdb` and `encryption.json`**: replaced together, see
+    ///   `replace_database`. Without a password, `encryption.json` goes.
     /// - **`settings.json`**: special-cased. Shared paths
     ///   (`SHARED_SETTING_PATHS`) overwrite the local value; per-device paths
     ///   are kept locally and only bootstrapped from the bundle when the
@@ -206,6 +222,9 @@ impl SyncBundle {
         // and only deleted on the rename step. If we see one, the previous
         // extract didn't reach commit; the live file is the old, intact copy
         // and the staging file should be discarded.
+        // Except for the note that says the database was replaced, but not yet
+        // what belongs with it.
+        follow_note(treeline_dir)?;
         cleanup_orphan_incoming(treeline_dir);
 
         let cursor = std::io::Cursor::new(data);
@@ -250,11 +269,12 @@ impl SyncBundle {
             }
         }
 
-        // Second pass: write entries. Defer settings.json — accumulate the
-        // bundle's bytes and apply the merge at the end. Top-level files
-        // (treeline.duckdb, encryption.json, …) are written atomically:
-        // a crash mid-write leaves the live file intact and an orphan
-        // `.incoming` for the next extract to sweep up.
+        // Second pass: write entries. Defer the database with encryption.json, and
+        // settings.json — accumulate the bundle's bytes and apply them at the end.
+        // Top-level files are written atomically: a crash mid-write leaves the live
+        // file intact and an orphan `.incoming` for the next extract to sweep up.
+        let mut database: Option<Vec<u8>> = None;
+        let mut encryption: Option<Vec<u8>> = None;
         let mut bundled_settings: Option<Vec<u8>> = None;
         for i in 0..archive.len() {
             let mut file = archive.by_index(i)?;
@@ -264,10 +284,14 @@ impl SyncBundle {
                 continue;
             }
 
-            if name == "settings.json" {
-                let mut buf = Vec::new();
-                file.read_to_end(&mut buf)?;
-                bundled_settings = Some(buf);
+            let for_later = match name.as_str() {
+                "treeline.duckdb" => Some(&mut database),
+                "encryption.json" => Some(&mut encryption),
+                "settings.json" => Some(&mut bundled_settings),
+                _ => None,
+            };
+            if let Some(for_later) = for_later {
+                file.read_to_end(for_later.insert(Vec::new()))?;
                 continue;
             }
 
@@ -286,9 +310,6 @@ impl SyncBundle {
             } else if is_top_level {
                 let mut buf = Vec::new();
                 file.read_to_end(&mut buf)?;
-                if name == "treeline.duckdb" {
-                    drop_unfinished_changes(&target)?;
-                }
                 atomic_write(&target, &buf)?;
             } else {
                 if let Some(parent) = target.parent() {
@@ -299,15 +320,11 @@ impl SyncBundle {
             }
         }
 
+        if let Some(database) = database {
+            replace_database(treeline_dir, &database, encryption.as_deref())?;
+        }
         if let Some(bytes) = bundled_settings {
             merge_settings_into_local(&bytes, treeline_dir)?;
-        }
-
-        // This describes the database that was just replaced. If the new one has no
-        // password, Treeline would try to open it with the one before.
-        let db_path = treeline_dir.join("treeline.duckdb");
-        if db_path.exists() && !is_encrypted_file(&db_path) {
-            let _ = fs::remove_file(treeline_dir.join("encryption.json"));
         }
 
         Ok(())
@@ -790,12 +807,15 @@ impl HubService {
         // catches a well-formed zip wrapping a non-DuckDB file. Works for
         // encrypted databases too — DuckDB keeps the main header magic in
         // plaintext. The hub can't open the DB to validate deeper (it may
-        // not have the encryption key), so this is as far as it goes.
+        // not have the encryption key), but it can see whether anybody could.
         if let Some(db_bytes) = SyncBundle::db_entry_bytes(data)? {
             if !looks_like_duckdb(&db_bytes) {
                 anyhow::bail!("Pushed bundle's database is not a valid DuckDB file");
             }
+            SyncBundle::check_can_be_opened(data)?;
         }
+        // The backup has to have what belongs together.
+        finish_replacing(&self.treeline_dir)?;
 
         // Check for conflicts
         if let Some(base_hash) = base_hash {

@@ -10,6 +10,7 @@ use base64::Engine;
 use duckdb::Connection;
 use serde::Serialize;
 
+use super::replace_database::finish_replacing_if_free;
 use crate::adapters::duckdb::{
     base_config, check_key, ensure_encryption_support, is_encrypted_file, lock_database,
 };
@@ -70,6 +71,7 @@ impl EncryptionService {
 
     /// Get encryption status
     pub fn get_status(&self) -> Result<EncryptionStatus> {
+        finish_replacing_if_free(&self.treeline_dir);
         let enc_file = self.encryption_file();
         if !enc_file.exists() {
             return Ok(EncryptionStatus::unencrypted());

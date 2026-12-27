@@ -21,6 +21,7 @@ pub mod migration;
 pub mod oauth;
 pub mod plugin;
 mod query;
+pub mod replace_database;
 mod status;
 mod sync;
 mod tag;

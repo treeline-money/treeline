@@ -35,6 +35,7 @@ use treeline_core::services::hub::{HubService, TokenSource};
 use treeline_core::services::oauth::{
     ExchangeError, OAuthStore, RefreshError, ValidateError, ValidatedToken,
 };
+use treeline_core::services::replace_database::finish_replacing;
 
 use super::get_treeline_dir;
 use super::mcp;
@@ -307,6 +308,9 @@ pub fn run(host: &str, port: u16) -> Result<()> {
     let config = treeline_core::config::Config::load(&treeline_dir).unwrap_or_default();
     let hub_service = HubService::new(treeline_dir.clone(), config.db_filename().to_string());
     let has_db = hub_service.has_database();
+    if let Err(e) = finish_replacing(&treeline_dir) {
+        eprintln!("Couldn't finish replacing the database: {e:#}");
+    }
     if has_db {
         // It can have been stopped halfway through a change. If devices don't hear that
         // something is different here, one could put its own data in its place.

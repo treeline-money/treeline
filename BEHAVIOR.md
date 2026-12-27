@@ -84,6 +84,11 @@ If a change needs one of them to be different, ask first.
   computer's data is.
 - A computer that doesn't have the password of the hub's data says so. It never
   replaces that data by itself.
+- **Turning the password on or off on a computer does the same to the hub's data**,
+  the next time that computer syncs. Older backups keep the password they had.
+- Whenever the hub or a computer is stopped, even while it takes over data: it has
+  the old data or the new, and that can be opened. Data that nobody could open is
+  refused.
 
 ## In general
 
