@@ -597,6 +597,28 @@ fn settings_of_different_bank_accounts_are_no_question() {
 }
 
 #[test]
+fn a_backup_from_before_the_first_setting_is_no_question() {
+    let (base, local, hub) = start();
+    let set = |device: &Device, settings: &str| {
+        device.sql(&format!(
+            "UPDATE sys_integrations SET integration_settings = '{settings}'"
+        ));
+    };
+    set(
+        &base,
+        r#"{"accountSettings":{"A":{"disabled":false}},"k":1}"#,
+    );
+    set(&local, r#"{"k":1}"#);
+    let of_hub = r#"{"accountSettings":{"A":{"disabled":false},"B":{"disabled":true}},"k":1}"#;
+    set(&hub, of_hub);
+
+    assert_eq!(compare(&base, &local, &hub).conflicts(), 0);
+    let saved = "SELECT integration_settings::VARCHAR FROM sys_integrations
+                 WHERE integration_settings->'accountSettings'->'B'->>'disabled' = 'true'";
+    assert_eq!(merged(&base, &local, &hub).rows(saved).len(), 1);
+}
+
+#[test]
 fn an_account_removed_and_found_again_is_there_once() {
     let base = start().0;
     base.tag("Shop", &["home"]);

@@ -342,7 +342,13 @@ fn merge_json(base: &Value, a: &Value, b: &Value) -> Option<Value> {
     if same(b, base) {
         return Some(a.clone());
     }
-    let (a, b) = (a.as_object()?, b.as_object()?);
+    // Before the first setting there's nothing at all.
+    let nothing = serde_json::Map::new();
+    let inside = |value| match value {
+        &Value::Null => Some(&nothing),
+        value => value.as_object(),
+    };
+    let (a, b) = (inside(a)?, inside(b)?);
     let keys: BTreeSet<&String> = a.keys().chain(b.keys()).collect();
     let of = |object: &serde_json::Map<String, Value>, key| object.get(key).cloned();
     keys.into_iter()
