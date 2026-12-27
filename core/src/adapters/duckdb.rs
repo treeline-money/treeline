@@ -785,15 +785,28 @@ impl DuckDbRepository {
         })
     }
 
-    /// Get the maximum transaction date from the database
-    pub fn get_max_transaction_date(&self) -> Result<Option<NaiveDate>> {
+    /// The day of the latest transaction each account got from this provider. Accounts
+    /// without any aren't in here.
+    pub fn latest_bank_transactions(
+        &self,
+        provider: &str,
+    ) -> Result<std::collections::HashMap<String, NaiveDate>> {
+        let from_bank = match provider {
+            "simplefin" => "sf_id IS NOT NULL",
+            "lunchflow" => "lf_id IS NOT NULL",
+            _ => "true",
+        };
         self.with_connection(|conn| {
-            let result: Option<String> = conn.query_row(
-                "SELECT MAX(transaction_date)::VARCHAR FROM sys_transactions WHERE deleted_at IS NULL",
-                [],
-                |row| row.get(0),
-            )?;
-            Ok(result.map(|s| parse_date(&s)))
+            let mut stmt = conn.prepare(&format!(
+                "SELECT account_id, MAX(posted_date)::VARCHAR FROM sys_transactions
+                 WHERE {from_bank} GROUP BY account_id"
+            ))?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?;
+            rows.map(|row| {
+                let (account, day) = row?;
+                Ok((account, day.parse()?))
+            })
+            .collect()
         })
     }
 
@@ -1104,19 +1117,6 @@ impl DuckDbRepository {
                 )?;
             }
             Ok(n)
-        })
-    }
-
-    /// IDs of accounts that have at least one (non-deleted) transaction.
-    pub fn get_account_ids_with_transactions(&self) -> Result<std::collections::HashSet<String>> {
-        self.with_connection(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT DISTINCT account_id::VARCHAR FROM sys_transactions WHERE deleted_at IS NULL",
-            )?;
-            let ids = stmt
-                .query_map([], |row| row.get::<_, String>(0))?
-                .collect::<duckdb::Result<_>>()?;
-            Ok(ids)
         })
     }
 

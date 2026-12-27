@@ -54,7 +54,7 @@ tl sync
 
 ### Custom Lookback Window
 
-By default, incremental syncs look back 7 days from your latest transaction. To pull a larger window (e.g., to backfill older transactions), use `--lookback-days`:
+By default, a sync starts 7 days before the latest transaction the bank sent for each account. An account that was disconnected for a while continues where it stopped. To pull a larger window (e.g., to backfill older transactions), use `--lookback-days`:
 
 ```bash
 # Sync the last 60 days

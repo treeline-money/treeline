@@ -42,6 +42,11 @@ pub fn holdings_enabled_accounts(settings: &serde_json::Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// How many days before an account's latest transaction a sync starts, because some
+/// settle late
+const OVERLAP_DAYS: i64 = 7;
+/// How far back an account's first sync goes. SimpleFIN gives 90 days, with today.
+const FIRST_SYNC_DAYS: i64 = 89;
 /// `from` date for Lunch Flow accounts with no transactions yet: early enough
 /// to mean "everything the bank provides".
 const LUNCHFLOW_HISTORY_START: chrono::NaiveDate = match chrono::NaiveDate::from_ymd_opt(2000, 1, 1)
@@ -295,27 +300,29 @@ impl SyncService {
 
         let now = Utc::now();
         let end_date = now.naive_utc().date();
-
-        // Calculate start date based on sync type
-        // If lookback_days is provided, always use it (regardless of incremental/initial)
-        let max_tx_date = self.repository.get_max_transaction_date()?;
-        let (start_date, is_incremental) = if let Some(days) = lookback_days {
-            let is_incremental = max_tx_date.is_some();
-            (
-                (now - Duration::days(days)).naive_utc().date(),
-                is_incremental,
-            )
-        } else {
-            match max_tx_date {
-                Some(max_date) => (max_date - Duration::days(7), true),
-                None => ((now - Duration::days(90)).naive_utc().date(), false),
-            }
+        let latest = self.repository.latest_bank_transactions(name)?;
+        // Which day to fetch an account's transactions from. That's up to the account:
+        // one bank can be disconnected for weeks while the others go on.
+        let start_of = |account_id: Option<&String>| match (
+            lookback_days,
+            account_id.and_then(|id| latest.get(id)),
+        ) {
+            (Some(days), _) => end_date - Duration::days(days),
+            (None, Some(latest)) => end_date.min(*latest) - Duration::days(OVERLAP_DAYS),
+            // Lunch Flow gives all it has. SimpleFIN has a limit.
+            (None, None) if name == "lunchflow" => LUNCHFLOW_HISTORY_START,
+            (None, None) => end_date - Duration::days(FIRST_SYNC_DAYS),
         };
-
-        let sync_type = if is_incremental {
-            "incremental"
-        } else {
+        // For showing. Accounts that were away for a while, or never had a transaction,
+        // start earlier.
+        let start_date = match latest.keys().map(|id| start_of(Some(id))).max() {
+            Some(day) => day,
+            None => end_date - Duration::days(lookback_days.unwrap_or(FIRST_SYNC_DAYS)),
+        };
+        let sync_type = if latest.is_empty() {
             "initial"
+        } else {
+            "incremental"
         };
 
         // Fetch accounts from provider
@@ -531,32 +538,32 @@ impl SyncService {
                 });
             }
 
-            let txs_result = if name == "lunchflow" && lookback_days.is_none() {
-                // Lunch Flow fetches each account separately, so splitting
-                // costs no extra requests. Accounts that already have
-                // transactions get the incremental window; accounts with none
-                // yet (newly connected or un-skipped) get their full history,
-                // as before Lunch Flow supported date filters.
-                let with_txs = self.repository.get_account_ids_with_transactions()?;
-                let (known, fresh): (Vec<String>, Vec<String>) =
-                    ext_account_ids.iter().cloned().partition(|ext| {
-                        external_to_internal
-                            .get(ext)
-                            .is_some_and(|id| with_txs.contains(id))
-                    });
+            let start_of = |ext_id: &String| start_of(external_to_internal.get(ext_id));
+            let txs_result = if name == "lunchflow" {
+                // It's asked for each account separately anyway.
                 let mut combined = FetchTransactionsResult::default();
-                for (ids, from) in [(known, start_date), (fresh, LUNCHFLOW_HISTORY_START)] {
-                    if ids.is_empty() {
-                        continue;
-                    }
-                    let part = provider.get_transactions(from, end_date, &ids, settings)?;
+                for id in &ext_account_ids {
+                    let ids = std::slice::from_ref(id);
+                    let part = provider.get_transactions(start_of(id), end_date, ids, settings)?;
                     combined.transactions.extend(part.transactions);
                     combined.warnings.extend(part.warnings);
                     combined.issues.extend(part.issues);
                 }
                 combined
             } else {
-                provider.get_transactions(start_date, end_date, &ext_account_ids, settings)?
+                // One request for all accounts, from the earliest day any of them needs
+                let limit = end_date - Duration::days(lookback_days.unwrap_or(FIRST_SYNC_DAYS));
+                let first = ext_account_ids.iter().map(start_of).min().unwrap_or(limit);
+                let mut result = provider.get_transactions(
+                    first.max(limit),
+                    end_date,
+                    &ext_account_ids,
+                    settings,
+                )?;
+                result
+                    .transactions
+                    .retain(|(ext_id, tx)| tx.posted_date >= start_of(ext_id));
+                result
             };
             provider_warnings.extend(txs_result.warnings);
             provider_issues.extend(txs_result.issues);
