@@ -291,6 +291,11 @@ def short(row):
 # --- The programs -----------------------------------------------------------------
 
 
+def is_locked(database):
+    with open(database, "rb") as f:
+        return bool(f.read(21)[20] & 1)
+
+
 class Place:
     """A folder with a database in it, and the programs that use it."""
 
@@ -337,9 +342,8 @@ class Place:
     @property
     def lock(self):
         """What the database is locked with. The same password gives another key each time."""
-        with open(os.path.join(self.dir, "treeline.duckdb"), "rb") as f:
-            if not f.read(21)[20] & 1:
-                return None
+        if not is_locked(os.path.join(self.dir, "treeline.duckdb")):
+            return None
         with open(os.path.join(self.dir, "encryption.json")) as f:
             return f.read()
 
@@ -1000,7 +1004,10 @@ class Family:
             by_day = collections.defaultdict(list)
             for b in sorted(now.values(), key=lambda b: b["time"]):
                 by_day[b["time"][:10]].append(b["balance"])
-            for day in sorted(set(days)):
+            # With more of a day from other files, that day's balance isn't touched. That's
+            # also so if both computers imported the same before they came together.
+            there = collections.Counter(t["posted"] for t in actual["transactions"].values() if t["fingerprint"] and ours(t))
+            for day in sorted(d for d in set(days) if there[d] <= days.count(d)):
                 if by_day[day][-1:] != [self.paper.balances[day]]:
                     wrong.append(f"{day} ends on {by_day[day]}, the file says {self.paper.balances[day]}")
         if wrong:
@@ -1144,6 +1151,12 @@ class Family:
             self.interrupted_sync(place, merged if not questions else books)
             return
         said = json.loads(said)["status"]
+        if said == "no_base_snapshot" and not place.lock and is_locked(os.path.join(place.dir, ".treeline.base.duckdb")):
+            # A backup from before the password: what they had in common can't be read
+            # anymore. There's one choice for everything.
+            self.diary[-1] += " → can't compare, takes the hub's data"
+            self.start_over(place)
+            return
         if (said == "conflict") != bool(questions):
             raise Wrong(f"the {place.name} " + (f"wasn't asked ({said}), although {questions[:5]}" if questions else
                         "was asked, although nobody changed the same thing twice:\n  " + place.tl("hub", "conflicts", "--json")[-3000:]))
@@ -1163,8 +1176,11 @@ class Family:
         if "a password this device doesn't have" not in str(error) or self.hub.lock in (None, place.lock):
             raise error
         self.diary[-1] += " → locked out, takes the hub's data"
-        self.check(place, place.books, "being locked out")
-        self.check(self.hub, self.hub.books, "locking somebody out")
+        self.start_over(place)
+
+    def start_over(self, place):
+        self.check(place, place.books, "not being able to sync")
+        self.check(self.hub, self.hub.books, "somebody not being able to sync")
         place.tl("hub", "pull", "--json")
         self.check(place, self.hub.books, "starting over from the hub's data")
         place.common, place.restored, place.asked = self.hub.books, False, False
