@@ -3404,10 +3404,8 @@ pub fn run() {
                         .map_err(|e| format!("config: {e}"))?;
                     let conn = Connection::open_in_memory_with_flags(config)
                         .map_err(|e| format!("open: {e}"))?;
-                    let _ = conn.execute_batch("INSTALL httpfs");
-                    conn.execute_batch("LOAD httpfs")
-                        .map_err(|e| format!("load httpfs: {e}"))?;
-                    Ok(())
+                    treeline_core::adapters::duckdb::ensure_encryption_support(&conn)
+                        .map_err(|e| format!("{e:#}"))
                 })();
                 match &enc_check {
                     Ok(()) => eprintln!("Encryption support: httpfs loaded successfully"),

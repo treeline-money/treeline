@@ -82,19 +82,21 @@ pub(crate) fn base_config() -> Result<duckdb::Config> {
 /// this lock, so the app, CLI and hub never collide. It isn't reentrant: taking
 /// it twice, even in one process, waits forever.
 pub(crate) fn lock_database(db_path: &Path) -> Result<File> {
-    let lock_path = db_path.with_extension("duckdb.lock");
+    lock(&db_path.with_extension("duckdb.lock"))
+}
 
+fn lock(lock_path: &Path) -> Result<File> {
     let lock_file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(&lock_path)
+        .open(lock_path)
         .map_err(|e| anyhow!("Failed to open lock file {}: {}", lock_path.display(), e))?;
 
     lock_file
         .lock_exclusive()
-        .map_err(|e| anyhow!("Failed to acquire database lock: {}", e))?;
+        .map_err(|e| anyhow!("Failed to lock {}: {}", lock_path.display(), e))?;
 
     Ok(lock_file)
 }
@@ -107,27 +109,65 @@ pub(crate) fn lock_database(db_path: &Path) -> Result<File> {
 ///
 /// This function installs and loads httpfs if needed. It's safe to call multiple times —
 /// if httpfs is already loaded, it's a no-op. The INSTALL command downloads the extension
-/// from DuckDB's CDN on first use and caches it in ~/.duckdb/extensions/.
+/// from DuckDB's CDN on first use and caches it in ~/.duckdb/extensions/. If that fails,
+/// it's tried again for a few seconds: DuckDB itself gives up after half a second.
 ///
 /// Note: This is NOT autoloading. Extension autoloading is disabled to avoid macOS code
 /// signing issues with cached extensions. This is an explicit, controlled install+load
 /// that only happens during encryption operations.
 pub fn ensure_encryption_support(conn: &Connection) -> Result<()> {
-    // Best-effort: try to install and load httpfs for OpenSSL crypto support.
-    // If httpfs is already loaded or cached, this is fast. If it needs to download,
-    // it requires network access. If it fails entirely, encryption will still work
-    // on systems where the crypto module is already available (e.g., macOS with
-    // cached extensions).
-    // Keep INSTALL before LOAD: trying LOAD first (to skip INSTALL) made
-    // `tl encrypt` hang on Windows CI.
-    let _ = conn.execute_batch("INSTALL httpfs");
-    conn.execute_batch("LOAD httpfs").context(
-        "Failed to load httpfs extension for encryption support. \
-                  DuckDB requires the httpfs extension for database encryption. \
-                  Ensure you have network access for the initial download, or \
-                  install it manually with: duckdb -c 'INSTALL httpfs'",
-    )?;
-    Ok(())
+    let mut waits = [1, 2, 4].into_iter();
+    loop {
+        // Keep INSTALL before LOAD: trying LOAD first (to skip INSTALL) made
+        // `tl encrypt` hang on Windows CI.
+        let installed = {
+            // One at a time. When two install it at once, DuckDB deletes the file one of
+            // them is loading, and macOS can wait forever to check its signature.
+            let _lock = lock_extensions();
+            conn.execute_batch("INSTALL httpfs")
+        };
+        let Err(error) = conn.execute_batch("LOAD httpfs") else {
+            return Ok(());
+        };
+        // Another try only helps if it wasn't downloaded, or if another program that uses
+        // DuckDB just replaced it.
+        let another_try = match &installed {
+            Err(e) => e.to_string().contains(NOT_DOWNLOADED),
+            Ok(()) => error.to_string().contains("not found"),
+        };
+        match waits.next().filter(|_| another_try) {
+            Some(seconds) => std::thread::sleep(std::time::Duration::from_secs(seconds)),
+            None => return Err(no_encryption_support(installed.err().unwrap_or(error))),
+        }
+    }
+}
+
+/// Wait until nobody else on this computer installs an extension. Without a home folder,
+/// or if it can't be written, DuckDB can't install anything either, and says so.
+fn lock_extensions() -> Option<File> {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
+    let folder = Path::new(&home).join(".duckdb");
+    std::fs::create_dir_all(&folder).ok()?;
+    lock(&folder.join("treeline-install.lock")).ok()
+}
+
+/// How DuckDB starts an error about a download
+const NOT_DOWNLOADED: &str = "Failed to download";
+
+fn no_encryption_support(error: duckdb::Error) -> anyhow::Error {
+    let error = error.to_string();
+    let first_line = error.lines().next().unwrap_or_default();
+    if !first_line.contains(NOT_DOWNLOADED) {
+        return anyhow!("DuckDB's httpfs extension, which Treeline needs for encryption, doesn't work: {first_line}");
+    }
+    // It ends with "(ERROR ...)", or the first line with "(HTTP ...)".
+    let reason = error.rsplit_once("(ERROR ").or(first_line.rsplit_once('('));
+    let reason = reason.and_then(|(_, reason)| reason.split_once(')'));
+    let reason = reason.map_or(first_line, |(reason, _)| reason);
+    anyhow!(
+        "Treeline needs to download DuckDB's httpfs extension for encryption, and that failed: \
+         {reason}. Check your internet connection and try again."
+    )
 }
 
 /// Whether a database file is encrypted. False for one that doesn't exist.
@@ -2957,6 +2997,21 @@ fn read_tags(row: &duckdb::Row, index: usize) -> duckdb::Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn why_the_download_failed_is_clear() {
+        let said = |text: &str| no_encryption_support(duckdb_says(text)).to_string();
+        let offline = "IO Error: Failed to download extension \"httpfs\" at URL \"http://x\"\n\nFor more info, visit https://y (ERROR Could not establish connection)";
+        assert!(said(offline).contains("that failed: Could not establish connection. Check"));
+        let refused = "HTTP Error: Failed to download extension \"httpfs\" at URL \"http://x\" (HTTP 403)\nFor more info, visit https://y";
+        assert!(said(refused).contains("that failed: HTTP 403. Check"));
+        let folder = "IO Error: Failed to create directory \"/x/.duckdb\": Permission denied";
+        assert!(said(folder).ends_with(folder));
+    }
+
+    fn duckdb_says(text: &str) -> duckdb::Error {
+        duckdb::Error::DuckDBFailure(duckdb::ffi::Error::new(1), Some(text.to_string()))
+    }
 
     #[test]
     fn check_key_accepts_only_what_can_open_the_database() {

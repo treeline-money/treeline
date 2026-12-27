@@ -11,7 +11,7 @@ use duckdb::Connection;
 use serde::Serialize;
 
 use crate::adapters::duckdb::{
-    check_key, ensure_encryption_support, is_encrypted_file, lock_database,
+    base_config, check_key, ensure_encryption_support, is_encrypted_file, lock_database,
 };
 use crate::domain::{EncryptionMetadata, EncryptionStatus};
 
@@ -317,6 +317,8 @@ impl EncryptionService {
         };
 
         remove_new();
+        // One side is always encrypted. If that can't work, another way to copy won't help.
+        ensure_encryption_support(&Connection::open_in_memory_with_flags(base_config()?)?)?;
         let copied = self
             .copy_to(path, &new_path, key, new_key, copy_all_at_once)
             .or_else(|first_error| {
