@@ -1017,9 +1017,15 @@ class Family:
         """Turn the password on or off."""
         what = "decrypt" if self.password else "encrypt"
         self.note(f"{place.name}: {what}s")
-        place.tl(what, "--password", self.PASSWORD, "--json")
-        self.password = not self.password
+        self.change_password(place, what)
         self.check(place, place.books, f"{what}ing")
+
+    def change_password(self, place, what):
+        # Without a terminal, this is how to say that you're sure.
+        place.env["TREELINE_PASSWORD"] = self.PASSWORD
+        place.tl(what, "--json")
+        del place.env["TREELINE_PASSWORD"]
+        self.password = what == "encrypt"
 
     # -- The hub --
 
@@ -1115,7 +1121,7 @@ class Family:
     def live(self):
         r = self.rng
         if self.password:
-            self.laptop.tl("encrypt", "--password", self.PASSWORD, "--json")
+            self.change_password(self.laptop, "encrypt")
         self.laptop.tl("setup", "lunchflow", "a-key", "--base-url", self.bank.url)
         self.laptop.books = self.laptop.look()
         self.bank_sync(self.laptop)
