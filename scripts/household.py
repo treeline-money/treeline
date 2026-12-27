@@ -405,9 +405,22 @@ class Hub(Place):
                             redirect_uri=back, client_id=client)
         self.access = json.loads(body)["access_token"]
 
-    def tool(self, name, **arguments):
-        answer = self.post("/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                                    "params": {"name": name, "arguments": arguments}}, self.access)
+    def tool(self, name, kill_after=None, **arguments):
+        ask = lambda: self.post("/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                         "params": {"name": name, "arguments": arguments}}, self.access)
+        if kill_after is None:
+            answer = ask()
+        else:  # The power goes off, or it's updated just now.
+            with ThreadPoolExecutor(1) as pool:
+                job = pool.submit(ask)
+                try:
+                    answer = job.result(timeout=kill_after)
+                except TimeoutError:
+                    self.server.kill()
+                    self.server.wait()
+                    job.exception()
+                    self.start()
+                    return None
         result = answer.get("result") or {"isError": True, "content": [{"text": json.dumps(answer)}]}
         if result.get("isError"):
             raise Wrong(f"the AI's {name} failed: {result['content'][0]['text'][-600:]}")
@@ -742,14 +755,10 @@ class Family:
         if self.bank.provider not in place.books["banks"]:
             return
         expected = self.after_bank_sync(place.books)
-        if place is self.hub:
-            self.note("the AI syncs with the bank on the hub")
-            said = place.tool("sync")
-            self.check(place, expected, "a bank sync")
-        else:
-            # Interrupted, it may have part of it. The next sync gets the rest.
-            said = self.do(place, "syncs with the bank", lambda k: place.tl("sync", "--json", kill_after=k), lambda _: expected, whole=False)
-            said = said and json.loads(said)
+        sync = (lambda k: place.tool("sync", k)) if place is self.hub else (lambda k: place.tl("sync", "--json", kill_after=k))
+        # Interrupted, it may have part of it. The next sync gets the rest.
+        said = self.do(place, "syncs with the bank", sync, lambda _: expected, whole=False)
+        said = json.loads(said) if isinstance(said, str) else said
         if said and not any(map(self.bank.is_down, self.bank.accounts)):
             for result in said["results"]:
                 if result["provider_warnings"]:
@@ -795,13 +804,10 @@ class Family:
             after["transactions"][t["id"]]["tags"] = [new] if replace else tags + [new] * (new not in tags)
         ids = ",".join(t["id"] for t in some)
         what = f"tags {[t['id'][:8] for t in some]} with {new!r}" + (" instead" if replace else "")
-        if place is self.hub:
-            self.note(f"the AI {what}")
-            place.tool("tag", tags=new, transaction_ids=ids.split(","), replace=replace)
-            self.check(place, after, "tagging")
-        else:
-            more = ["--replace"] if replace else []
-            self.do(place, what, lambda k: place.tl("tag", new, "--ids", ids, *more, kill_after=k), lambda _: after)
+        more = ["--replace"] if replace else []
+        tag = (lambda k: place.tool("tag", k, tags=new, transaction_ids=ids.split(","), replace=replace)) if place is self.hub \
+            else (lambda k: place.tl("tag", new, "--ids", ids, *more, kill_after=k))
+        self.do(place, what, tag, lambda _: after)
 
     def delete(self, place):
         rows = self.visible(place, lambda t: not t["parent"])
