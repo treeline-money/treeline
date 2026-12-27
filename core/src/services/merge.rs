@@ -795,9 +795,10 @@ fn keep_together(report: &mut Diff3Report, parts: &HashMap<String, String>, winn
                     return false;
                 }
             }
+            // What the other side added or removed doesn't happen
             let lost =
                 |winner: Side| *origin == only(other(winner)) && decided.contains(&whole(row));
-            !(transactions && is_added && winner.is_some_and(lost))
+            !(transactions && winner.is_some_and(lost))
         });
     }
 }

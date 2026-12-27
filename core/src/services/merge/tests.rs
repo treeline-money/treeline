@@ -367,6 +367,34 @@ fn splitting_on_both_keeps_one_of_the_splits() {
 }
 
 #[test]
+fn a_split_stays_whole_if_only_one_part_was_changed() {
+    let (before, _, _) = start();
+    let base = before.copy();
+    base.split("Shop", &[("a1", -10), ("a2", -40)]);
+    let tagged = base.copy();
+    tagged.tag("a1", &["food"]);
+    let unsplit = base.copy();
+    let parent = "SELECT DISTINCT parent_transaction_id FROM sys_transactions
+                  WHERE parent_transaction_id IS NOT NULL";
+    let parent = unsplit.rows(parent).remove(0);
+    unsplit.transactions().unsplit(&parent).unwrap();
+    // A backup from before the split doesn't have the parts at all.
+    let restored = Device {
+        restored: true,
+        ..before.copy()
+    };
+    let whole = ["Bakery -20 [food]", "Shop -50 []"];
+    let parts = ["Bakery -20 [food]", "a1 -10 [food]", "a2 -40 []"];
+    for without in [&unsplit, &restored] {
+        let result = |local, hub, winner| decided(&base, local, hub, winner).seen();
+        assert_eq!(result(without, &tagged, Side::A), whole);
+        assert_eq!(result(without, &tagged, Side::B), parts);
+        assert_eq!(result(&tagged, without, Side::A), parts);
+        assert_eq!(result(&tagged, without, Side::B), whole);
+    }
+}
+
+#[test]
 fn deleting_or_splitting_what_the_other_changed_is_a_question() {
     for split in [true, false] {
         let (base, local, hub) = start();
