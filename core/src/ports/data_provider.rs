@@ -3,6 +3,8 @@
 //! Defines the interface for fetching account and transaction data from
 //! external sources (SimpleFIN, demo data, CSV files, etc.)
 
+use std::collections::HashSet;
+
 use chrono::NaiveDate;
 use serde::Serialize;
 use serde_json::Value as JsonValue;
@@ -116,6 +118,8 @@ pub struct FetchAccountsResult {
     pub warnings: Vec<String>,
     /// Structured form of `warnings`
     pub issues: Vec<ProviderIssue>,
+    /// Provider account IDs that something can be missing for
+    pub incomplete: HashSet<String>,
 }
 
 /// Result of fetching transactions from a provider
@@ -126,6 +130,8 @@ pub struct FetchTransactionsResult {
     pub warnings: Vec<String>,
     /// Structured form of `warnings`
     pub issues: Vec<ProviderIssue>,
+    /// Provider account IDs that something can be missing for
+    pub incomplete: HashSet<String>,
 }
 
 /// Result of fetching investment holdings from a provider

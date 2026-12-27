@@ -885,6 +885,7 @@ impl DataAggregationProvider for DemoDataProvider {
             balance_snapshots: generate_demo_balance_snapshots(),
             warnings: Vec::new(),
             issues: Vec::new(),
+            incomplete: Default::default(),
         })
     }
 
@@ -919,6 +920,7 @@ impl DataAggregationProvider for DemoDataProvider {
             transactions: txs_with_ids,
             warnings: Vec::new(),
             issues: Vec::new(),
+            incomplete: Default::default(),
         })
     }
 }

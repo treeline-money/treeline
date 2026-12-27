@@ -91,4 +91,8 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "020_allocation_snapshots.sql",
         include_str!("020_allocation_snapshots.sql"),
     ),
+    (
+        "021_account_syncs.sql",
+        include_str!("021_account_syncs.sql"),
+    ),
 ];

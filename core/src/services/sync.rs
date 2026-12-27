@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Result;
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::adapters::demo::DemoDataProvider;
@@ -42,18 +42,28 @@ pub fn holdings_enabled_accounts(settings: &serde_json::Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// How many days before an account's latest transaction a sync starts, because some
-/// settle late
+/// How many days a sync goes back from where the last one stopped, because some
+/// transactions settle late
 const OVERLAP_DAYS: i64 = 7;
+/// How old what SimpleFIN has from a bank can be before a sync goes further back. It
+/// normally asks each bank once a day. With the overlap, this fits in one request.
+const MAX_SIMPLEFIN_DELAY_DAYS: i64 = 37;
 /// How far back an account's first sync goes. SimpleFIN gives 90 days, with today.
 const FIRST_SYNC_DAYS: i64 = 89;
 /// `from` date for Lunch Flow accounts with no transactions yet: early enough
 /// to mean "everything the bank provides".
-const LUNCHFLOW_HISTORY_START: chrono::NaiveDate = match chrono::NaiveDate::from_ymd_opt(2000, 1, 1)
-{
+const LUNCHFLOW_HISTORY_START: NaiveDate = match NaiveDate::from_ymd_opt(2000, 1, 1) {
     Some(d) => d,
     None => panic!("valid date"),
 };
+
+/// The time. For the made-up family in `scripts/household.py` it's what a file says, so
+/// that months go by in minutes. What people use doesn't have this.
+fn now() -> DateTime<Utc> {
+    let pretend = std::env::var_os("TL_PRETEND_NOW").filter(|_| cfg!(debug_assertions));
+    let time = pretend.map(|file| std::fs::read_to_string(file).unwrap());
+    time.map_or_else(Utc::now, |time| time.trim().parse().unwrap())
+}
 
 /// Sync service for account and transaction synchronization
 pub struct SyncService {
@@ -298,28 +308,27 @@ impl SyncService {
             .get(name)
             .ok_or_else(|| anyhow::anyhow!("Unknown provider: {}", name))?;
 
-        let now = Utc::now();
+        let now = now();
         let end_date = now.naive_utc().date();
-        let latest = self.repository.latest_bank_transactions(name)?;
+        let synced_until = self.repository.synced_until(name)?;
         // Which day to fetch an account's transactions from. That's up to the account:
         // one bank can be disconnected for weeks while the others go on.
         let start_of = |account_id: Option<&String>| match (
             lookback_days,
-            account_id.and_then(|id| latest.get(id)),
+            account_id.and_then(|id| synced_until.get(id)),
         ) {
             (Some(days), _) => end_date - Duration::days(days),
-            (None, Some(latest)) => end_date.min(*latest) - Duration::days(OVERLAP_DAYS),
+            (None, Some(until)) => end_date.min(*until) - Duration::days(OVERLAP_DAYS),
             // Lunch Flow gives all it has. SimpleFIN has a limit.
             (None, None) if name == "lunchflow" => LUNCHFLOW_HISTORY_START,
             (None, None) => end_date - Duration::days(FIRST_SYNC_DAYS),
         };
-        // For showing. Accounts that were away for a while, or never had a transaction,
-        // start earlier.
-        let start_date = match latest.keys().map(|id| start_of(Some(id))).max() {
+        // For showing. Accounts that were away for a while start earlier.
+        let start_date = match synced_until.keys().map(|id| start_of(Some(id))).max() {
             Some(day) => day,
             None => end_date - Duration::days(lookback_days.unwrap_or(FIRST_SYNC_DAYS)),
         };
-        let sync_type = if latest.is_empty() {
+        let sync_type = if synced_until.is_empty() {
             "initial"
         } else {
             "incremental"
@@ -329,6 +338,7 @@ impl SyncService {
         let accounts_result = provider.get_accounts(settings)?;
         let mut provider_warnings = accounts_result.warnings;
         let mut provider_issues = accounts_result.issues;
+        let mut incomplete = accounts_result.incomplete;
 
         // Build map of provider external ID to internal account ID
         // Use provider-specific columns (sf_id/lf_id) for mapping
@@ -352,6 +362,8 @@ impl SyncService {
 
         // Track original account IDs for balance snapshot mapping
         let mut orig_to_ext: HashMap<String, String> = HashMap::new();
+        // Up to when the provider has everything, for the accounts it still has
+        let mut provider_until: HashMap<String, DateTime<Utc>> = HashMap::new();
         for account in &accounts_result.accounts {
             let ext_id = match name {
                 "simplefin" => account.sf_id.clone(),
@@ -362,6 +374,12 @@ impl SyncService {
             };
 
             if let Some(id) = ext_id {
+                let asked_the_bank = account
+                    .sf_balance_date
+                    .and_then(|time| DateTime::from_timestamp(time, 0))
+                    .map_or(now, |time| time.min(now));
+                let limit = now - Duration::days(MAX_SIMPLEFIN_DELAY_DAYS);
+                provider_until.insert(id.clone(), asked_the_bank.max(limit));
                 orig_to_ext.insert(account.id.clone(), id);
             }
         }
@@ -538,6 +556,10 @@ impl SyncService {
                 });
             }
 
+            let known = |ext_id: &String| {
+                let account = external_to_internal.get(ext_id)?;
+                synced_until.get(account).copied()
+            };
             let start_of = |ext_id: &String| start_of(external_to_internal.get(ext_id));
             let txs_result = if name == "lunchflow" {
                 // It's asked for each account separately anyway.
@@ -548,12 +570,19 @@ impl SyncService {
                     combined.transactions.extend(part.transactions);
                     combined.warnings.extend(part.warnings);
                     combined.issues.extend(part.issues);
+                    combined.incomplete.extend(part.incomplete);
                 }
                 combined
             } else {
-                // One request for all accounts, from the earliest day any of them needs
+                // The same days for all accounts, from the earliest any of them needs. Not
+                // for those that wouldn't get anything now: a bank to sign in to again, or
+                // an account that isn't at the provider anymore.
                 let limit = end_date - Duration::days(lookback_days.unwrap_or(FIRST_SYNC_DAYS));
-                let first = ext_account_ids.iter().map(start_of).min().unwrap_or(limit);
+                let there = ext_account_ids.iter();
+                let there = there.filter(|id| provider_until.contains_key(*id));
+                let working = there.clone().filter(|id| !incomplete.contains(*id));
+                let first = working.map(start_of).min();
+                let first = first.or_else(|| there.map(start_of).min()).unwrap_or(limit);
                 let mut result = provider.get_transactions(
                     first.max(limit),
                     end_date,
@@ -565,8 +594,14 @@ impl SyncService {
                     .retain(|(ext_id, tx)| tx.posted_date >= start_of(ext_id));
                 result
             };
-            provider_warnings.extend(txs_result.warnings);
+            for warning in txs_result.warnings {
+                // Both requests say the same about a bank that has a problem.
+                if !provider_warnings.contains(&warning) {
+                    provider_warnings.push(warning);
+                }
+            }
             provider_issues.extend(txs_result.issues);
+            incomplete.extend(txs_result.incomplete);
 
             // Process transactions with deduplication
             let (new_count, skipped_count, auto_tag_failures) = self.process_transactions(
@@ -575,6 +610,18 @@ impl SyncService {
                 &external_to_internal,
                 dry_run,
             )?;
+
+            if !dry_run {
+                let complete: Vec<(String, DateTime<Utc>)> = ext_account_ids
+                    .iter()
+                    .filter(|id| !incomplete.contains(*id))
+                    // With a short lookback there can be days in between.
+                    .filter(|id| known(id).is_none_or(|until| start_of(id) <= until))
+                    .filter_map(|id| Some((external_to_internal.get(id)?, provider_until.get(id)?)))
+                    .map(|(account, until)| (account.clone(), *until))
+                    .collect();
+                self.repository.set_synced_until(&complete)?;
+            }
 
             let discovered = new_count + skipped_count;
             (discovered, new_count, skipped_count, auto_tag_failures)

@@ -506,7 +506,7 @@ fn added_by_hand(table: &TableRef, row: &Row) -> bool {
             !(has("sf_id") || has("lf_id")) || has("notes") || (tagged && !by_rule)
         }
         "sys_balance_snapshots" => row.get("source").and_then(|s| s.as_str()) != Some("sync"),
-        "sys_holding_snapshots" => false,
+        "sys_holding_snapshots" | "sys_account_syncs" => false,
         _ => true,
     }
 }

@@ -5,6 +5,7 @@
 //!
 //! API Documentation: https://docs.lunchflow.app/api-reference
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -217,6 +218,14 @@ pub struct SyncedTransactions {
     pub transactions: Vec<(String, Transaction)>,
     pub warnings: Vec<String>,
     pub issues: Vec<ProviderIssue>,
+}
+
+/// Every problem Lunch Flow has is about one account.
+fn incomplete(issues: &[ProviderIssue]) -> HashSet<String> {
+    let accounts = issues.iter();
+    accounts
+        .filter_map(|issue| issue.provider_account_id.clone())
+        .collect()
 }
 
 // =============================================================================
@@ -751,6 +760,7 @@ impl DataAggregationProvider for LunchflowProvider {
             accounts: synced.accounts,
             balance_snapshots: synced.balance_snapshots,
             warnings: synced.warnings,
+            incomplete: incomplete(&synced.issues),
             issues: synced.issues,
         })
     }
@@ -792,6 +802,7 @@ impl DataAggregationProvider for LunchflowProvider {
         Ok(FetchTransactionsResult {
             transactions: synced.transactions,
             warnings: synced.warnings,
+            incomplete: incomplete(&synced.issues),
             issues: synced.issues,
         })
     }

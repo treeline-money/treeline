@@ -101,6 +101,9 @@ impl Treeline {
         treeline.bank_has(1, 30);
         treeline.bank_has(2, 30);
         treeline.sync();
+        let then = day(30);
+        let back = format!("UPDATE sys_account_syncs SET last_synced_at = '{then}'");
+        treeline.repo.execute_sql(&back).unwrap();
         treeline
     }
 

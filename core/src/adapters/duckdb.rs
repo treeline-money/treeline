@@ -738,7 +738,13 @@ impl DuckDbRepository {
                 params![account_id],
             )?;
 
-            // 4. Delete the account
+            // 4. If the bank still has it, the next sync starts over
+            conn.execute(
+                "DELETE FROM sys_account_syncs WHERE account_id = ?",
+                params![account_id],
+            )?;
+
+            // 5. Delete the account
             conn.execute(
                 "DELETE FROM sys_accounts WHERE account_id = ?",
                 params![account_id],
@@ -792,21 +798,26 @@ impl DuckDbRepository {
         })
     }
 
-    /// The day of the latest transaction each account got from this provider. Accounts
-    /// without any aren't in here.
-    pub fn latest_bank_transactions(
+    /// Up to which day each account has everything from this provider. Accounts that
+    /// never got anything aren't in here.
+    pub fn synced_until(
         &self,
         provider: &str,
     ) -> Result<std::collections::HashMap<String, NaiveDate>> {
         let from_bank = match provider {
-            "simplefin" => "sf_id IS NOT NULL",
-            "lunchflow" => "lf_id IS NOT NULL",
-            _ => "true",
+            "simplefin" => "sf_id",
+            "lunchflow" => "lf_id",
+            _ => "transaction_id",
         };
         self.with_connection(|conn| {
+            // Before Treeline kept track, it was the day of the latest transaction.
             let mut stmt = conn.prepare(&format!(
-                "SELECT account_id, MAX(posted_date)::VARCHAR FROM sys_transactions
-                 WHERE {from_bank} GROUP BY account_id"
+                "SELECT account_id, last_synced_at::DATE::VARCHAR FROM sys_account_syncs
+                 UNION ALL
+                 SELECT account_id, max(posted_date)::VARCHAR FROM sys_transactions
+                 WHERE {from_bank} IS NOT NULL
+                   AND account_id NOT IN (SELECT account_id FROM sys_account_syncs)
+                 GROUP BY account_id"
             ))?;
             let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?;
             rows.map(|row| {
@@ -814,6 +825,26 @@ impl DuckDbRepository {
                 Ok((account, day.parse()?))
             })
             .collect()
+        })
+    }
+
+    /// Remember that these accounts have everything from their bank up to some moment.
+    pub fn set_synced_until(&self, accounts: &[(String, DateTime<Utc>)]) -> Result<()> {
+        if accounts.is_empty() {
+            return Ok(());
+        }
+        self.with_connection_write(|conn| {
+            for (id, at) in accounts {
+                let at = at.naive_utc().format("%Y-%m-%d %H:%M:%S").to_string();
+                conn.execute(
+                    "INSERT INTO sys_account_syncs (account_id, last_synced_at)
+                     VALUES (?, CAST(? AS TIMESTAMP))
+                     ON CONFLICT DO UPDATE SET
+                         last_synced_at = greatest(last_synced_at, excluded.last_synced_at)",
+                    params![id, at],
+                )?;
+            }
+            Ok(())
         })
     }
 

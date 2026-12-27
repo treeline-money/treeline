@@ -2,6 +2,7 @@
 //!
 //! Handles communication with the SimpleFIN Bridge API for account and transaction sync.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -116,6 +117,33 @@ impl AccountsResponse {
         }
         (warnings, issues)
     }
+
+    /// The accounts something can be missing for, going by the errors.
+    fn incomplete(&self) -> HashSet<String> {
+        let errors = self.errlist.as_deref().unwrap_or_default();
+        let unclear = match errors {
+            // Those just say that some bank has a problem.
+            [] => self.errors.as_ref().is_some_and(|e| !e.is_empty()),
+            _ => errors.iter().any(|e| {
+                let general = e.account_id.is_none() && e.conn_id.is_none();
+                // Not one that only gives advice
+                general && !(e.code.starts_with("gen.") && issue_kind(&e.code) == IssueKind::Other)
+            }),
+        };
+        let accounts = self.accounts.iter();
+        accounts
+            .filter(|account| {
+                let about_it = |e: &SimpleFINError| {
+                    e.account_id.as_ref() == Some(&account.id)
+                        || (e.account_id.is_none()
+                            && e.conn_id.is_some()
+                            && e.conn_id == account.conn_id)
+                };
+                unclear || errors.iter().any(about_it)
+            })
+            .map(|account| account.id.clone())
+            .collect()
+    }
 }
 
 /// What a SimpleFIN v2 error code means for the user. Unknown subcodes fall
@@ -211,6 +239,7 @@ pub struct SyncedAccounts {
     pub balance_snapshots: Vec<BalanceSnapshot>,
     pub warnings: Vec<String>,
     pub issues: Vec<ProviderIssue>,
+    pub incomplete: HashSet<String>,
 }
 
 /// Result of syncing transactions
@@ -219,6 +248,23 @@ pub struct SyncedTransactions {
     pub transactions: Vec<(String, Transaction)>,
     pub warnings: Vec<String>,
     pub issues: Vec<ProviderIssue>,
+    pub incomplete: HashSet<String>,
+}
+
+/// SimpleFIN recommends asking for at most this many days at once, and says that it
+/// may give no more than that one day.
+const DAYS_PER_REQUEST: i64 = 45;
+
+/// The first and last day of each request
+fn requests(start: NaiveDate, end: NaiveDate) -> Vec<(NaiveDate, NaiveDate)> {
+    let mut requests = Vec::new();
+    let mut first = start;
+    while first <= end {
+        let last = end.min(first + chrono::Duration::days(DAYS_PER_REQUEST - 1));
+        requests.push((first, last));
+        first = last + chrono::Duration::days(1);
+    }
+    requests
 }
 
 /// HTTP statuses that may mean a bridge doesn't accept `version=2`; the
@@ -231,14 +277,17 @@ impl SimpleFINClient {
         // Parse and validate access URL
         let parsed = Url::parse(access_url).context("Invalid URL format")?;
 
+        let host = parsed.host_str().unwrap_or("");
+        // A made-up bank on this computer. What people use doesn't have this.
+        let made_up = cfg!(debug_assertions) && host == "127.0.0.1";
+
         // Validate HTTPS
-        if parsed.scheme() != "https" {
+        if parsed.scheme() != "https" && !made_up {
             anyhow::bail!("SimpleFIN access URL must use HTTPS");
         }
 
         // Validate domain
-        let host = parsed.host_str().unwrap_or("");
-        if !host.ends_with("simplefin.org") {
+        if !host.ends_with("simplefin.org") && !made_up {
             anyhow::bail!("SimpleFIN access URL must be from simplefin.org domain");
         }
 
@@ -251,12 +300,10 @@ impl SimpleFINClient {
         }
 
         // Build base URL without credentials
-        let base_url = format!(
-            "{}://{}{}",
-            parsed.scheme(),
-            parsed.host_str().unwrap_or(""),
-            parsed.path()
-        );
+        let port = parsed
+            .port()
+            .map_or(String::new(), |port| format!(":{port}"));
+        let base_url = format!("{}://{host}{port}{}", parsed.scheme(), parsed.path());
 
         let client = Client::builder()
             .timeout(Duration::from_secs(120))
@@ -305,6 +352,7 @@ impl SimpleFINClient {
         let mut accounts = Vec::new();
         let mut balance_snapshots = Vec::new();
         let (warnings, issues) = data.problems();
+        let incomplete = data.incomplete();
 
         for sf_account in &data.accounts {
             let account =
@@ -337,11 +385,40 @@ impl SimpleFINClient {
             balance_snapshots,
             warnings,
             issues,
+            incomplete,
         })
     }
 
-    /// Get transactions from SimpleFIN
+    /// Get transactions from SimpleFIN, in several requests if it's for longer than
+    /// what it recommends.
     pub fn get_transactions(
+        &self,
+        start_date: NaiveDate,
+        end_date: NaiveDate,
+        account_ids: Option<&[String]>,
+    ) -> Result<SyncedTransactions> {
+        let mut all = SyncedTransactions {
+            transactions: Vec::new(),
+            warnings: Vec::new(),
+            issues: Vec::new(),
+            incomplete: HashSet::new(),
+        };
+        for (first, last) in requests(start_date, end_date) {
+            let part = self.request_transactions(first, last, account_ids)?;
+            all.transactions.extend(part.transactions);
+            all.incomplete.extend(part.incomplete);
+            // Each request says the same about a bank that has a problem.
+            for (warning, issue) in part.warnings.into_iter().zip(part.issues) {
+                if !all.issues.contains(&issue) {
+                    all.warnings.push(warning);
+                    all.issues.push(issue);
+                }
+            }
+        }
+        Ok(all)
+    }
+
+    fn request_transactions(
         &self,
         start_date: NaiveDate,
         end_date: NaiveDate,
@@ -365,6 +442,7 @@ impl SimpleFINClient {
 
         let data = self.fetch_accounts(&query)?;
         let (warnings, issues) = data.problems();
+        let incomplete = data.incomplete();
 
         let mut transactions = Vec::new();
         for sf_account in data.accounts {
@@ -378,6 +456,7 @@ impl SimpleFINClient {
             transactions,
             warnings,
             issues,
+            incomplete,
         })
     }
 
@@ -879,6 +958,7 @@ impl DataAggregationProvider for SimpleFINProvider {
             balance_snapshots: synced.balance_snapshots,
             warnings: synced.warnings,
             issues: synced.issues,
+            incomplete: synced.incomplete,
         })
     }
 
@@ -914,6 +994,7 @@ impl DataAggregationProvider for SimpleFINProvider {
             transactions: synced.transactions,
             warnings: synced.warnings,
             issues: synced.issues,
+            incomplete: synced.incomplete,
         })
     }
 }

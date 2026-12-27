@@ -235,6 +235,16 @@ Configuration for connected bank integrations (SimpleFIN, Lunch Flow).
 | `updated_at` | TIMESTAMP | Last modification time |
 | `last_synced_at` | TIMESTAMP | Last time this integration finished a sync with no errors or warnings (UTC) |
 
+### sys_account_syncs
+
+Up to when each account has everything from its bank. The next sync continues there.
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `account_id` | VARCHAR | Primary key, the account |
+| `last_synced_at` | TIMESTAMP | Everything the bank had until then is here (UTC) |
+| `created_at` | TIMESTAMP | When this was first known |
+
 ### sys_holding_snapshots
 
 One row per investment account per day it synced, with the positions stored as a list. Use the `holdings` and `holdings_history` views to read positions.

@@ -41,8 +41,11 @@ If a change needs one of them to be different, ask first.
 - **Syncing only adds.** A transaction that's already here is never changed by a
   later sync, so your edits are safe.
 - **Nothing the bank has gets left out.** Each account continues where it stopped,
-  however long it was away, and whatever the other accounts have. Its own latest
-  transaction from the bank counts, not one that was typed in or imported.
+  however long it was away, and whatever the other accounts have. That's up to when
+  the bank gave everything it had, not the account's latest transaction: a quiet
+  account doesn't make every sync a long one.
+- **A sync asks no more than it has to**, and never SimpleFIN for more than 45 days
+  at once. When nothing is wrong with the banks, there are no warnings.
 - **Only settled transactions are synced.** Pending ones are left out, because
   they can change, disappear, or come back under another id and be here twice.
   Handling them needs a plan first: how a pending one is matched to the settled

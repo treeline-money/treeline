@@ -367,6 +367,24 @@ fn splitting_on_both_keeps_one_of_the_splits() {
 }
 
 #[test]
+fn whether_a_changed_rule_stays_is_up_to_you() {
+    let (base, _, _) = start();
+    let name = "SELECT name FROM sys_transactions_rules";
+    base.sql(
+        "INSERT INTO sys_transactions_rules (rule_id, name, sql_condition, tags)
+         VALUES ('r', 'Food', 'true', ['food'])",
+    );
+    let (without, changed) = (base.copy(), base.copy());
+    without.sql("DELETE FROM sys_transactions_rules");
+    changed.sql("UPDATE sys_transactions_rules SET name = 'Meals'");
+    let result = |local, hub, winner| decided(&base, local, hub, winner).rows(name);
+    assert_eq!(result(&without, &changed, Side::A), [""; 0]);
+    assert_eq!(result(&without, &changed, Side::B), ["Meals"]);
+    assert_eq!(result(&changed, &without, Side::A), ["Meals"]);
+    assert_eq!(result(&changed, &without, Side::B), [""; 0]);
+}
+
+#[test]
 fn a_split_stays_whole_if_only_one_part_was_changed() {
     let (before, _, _) = start();
     let base = before.copy();
