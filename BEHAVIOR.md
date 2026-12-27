@@ -76,6 +76,10 @@ If a change needs one of them to be different, ask first.
   for everything in it.
 - A computer looks at the hub before it asks the bank for anything.
 - Before a computer takes over the hub's data, it makes a backup.
+- A merge never takes a password away: what comes out is encrypted if this
+  computer's data is.
+- A computer that doesn't have the password of the hub's data says so. It never
+  replaces that data by itself.
 
 ## In general
 

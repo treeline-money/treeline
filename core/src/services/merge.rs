@@ -15,7 +15,10 @@ use diffy_duck::{
 use duckdb::Connection;
 use serde_json::Value;
 
-use crate::adapters::duckdb::{base_config, ensure_encryption_support, DuckDbRepository};
+use crate::adapters::duckdb::{
+    base_config, ensure_encryption_support, is_encrypted_file, DuckDbRepository,
+};
+use crate::services::EncryptionService;
 
 /// In here, side A is this device and side B the hub.
 pub(crate) struct Merge {
@@ -37,6 +40,7 @@ struct Files {
 impl Merge {
     /// Compare both versions with the last one they had in common. `local` and
     /// `hub` have to be copies, because they get changed.
+    /// `key`: of this device's database, if it's encrypted. The others may not be.
     /// `restored`: whether a backup was restored on this device since then.
     pub fn new([base, local, hub]: [&Path; 3], key: Option<&str>, restored: bool) -> Result<Self> {
         let dir = tempfile::TempDir::new()?;
@@ -48,9 +52,19 @@ impl Merge {
             _dir: dir,
         };
         std::fs::copy(base, &files.merged)?;
+        // What comes out replaces the database of this device, so it's encrypted
+        // if that is.
+        if key.is_some() && !is_encrypted_file(&files.merged) {
+            let folder = files._dir.path().to_path_buf();
+            EncryptionService::new(folder, files.merged.clone()).rewrite(
+                &files.merged,
+                None,
+                key,
+            )?;
+        }
         // One of them can come from an older version, with other columns.
         for path in [&files.merged, &files.local, &files.hub] {
-            DuckDbRepository::new(path, key)?.ensure_schema()?;
+            DuckDbRepository::new(path, files.key(path))?.ensure_schema()?;
         }
         files
             .match_rows(restored)
@@ -126,16 +140,21 @@ impl Merge {
 }
 
 impl Files {
+    /// The hub's data isn't encrypted yet if this device just turned that on.
+    fn key(&self, path: &Path) -> Option<&str> {
+        self.key.as_deref().filter(|_| is_encrypted_file(path))
+    }
+
     fn config(&self, path: &Path) -> DatabaseConfig {
         let config = DatabaseConfig::new(path.to_string_lossy());
-        match &self.key {
+        match self.key(path) {
             Some(key) => config.with_key(key),
             None => config,
         }
     }
 
     fn parts(&self) -> Result<HashMap<String, String>> {
-        let repo = DuckDbRepository::new(&self.merged, self.key.as_deref())?;
+        let repo = DuckDbRepository::new(&self.merged, self.key(&self.merged))?;
         let parts = repo.execute_query(
             "SELECT transaction_id, parent_transaction_id FROM sys_transactions
              WHERE parent_transaction_id IS NOT NULL",
@@ -154,13 +173,13 @@ impl Files {
         if self.key.is_some() {
             ensure_encryption_support(&conn)?;
         }
-        let key = self.key.as_ref();
-        let key = key.map_or(String::new(), |key| format!(" (ENCRYPTION_KEY '{key}')"));
         for (path, name) in [
             (&self.merged, "base"),
             (&self.local, "local"),
             (&self.hub, "hub"),
         ] {
+            let key = self.key(path);
+            let key = key.map_or(String::new(), |key| format!(" (ENCRYPTION_KEY '{key}')"));
             let path = path.display().to_string().replace('\'', "''");
             conn.execute_batch(&format!("ATTACH '{path}' AS {name}{key}"))?;
         }

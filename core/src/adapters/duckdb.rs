@@ -143,6 +143,9 @@ pub(crate) fn has_encrypted_flag(header: &[u8]) -> bool {
     &header[8..12] == b"DUCK" && header[20] & 1 == 1
 }
 
+/// What DuckDB says about a key that isn't the one of the database
+pub(crate) const WRONG_KEY: &str = "Wrong encryption key";
+
 /// Check that a database can be opened with this key (or without one), without
 /// DuckDB ever touching the file unless it can.
 ///
@@ -195,9 +198,7 @@ pub(crate) fn check_key(db_path: &Path, encryption_key: Option<&str>) -> Result<
         key
     ));
     match attached {
-        Err(e) if e.to_string().contains("Wrong encryption key") => {
-            anyhow::bail!("Wrong encryption key")
-        }
+        Err(e) if e.to_string().contains(WRONG_KEY) => anyhow::bail!(WRONG_KEY),
         // With the right key it fails too, for want of the rest of the file.
         _ => {
             let mut ids = KNOWN_GOOD.lock().unwrap();

@@ -303,7 +303,12 @@ impl EncryptionService {
     /// The original stays in place until the copy is complete and every table in
     /// it has been compared. Rows go straight from one database to the other, so
     /// nothing is written unencrypted on the way. The caller holds the lock.
-    fn rewrite(&self, path: &Path, key: Option<&str>, new_key: Option<&str>) -> Result<()> {
+    pub(super) fn rewrite(
+        &self,
+        path: &Path,
+        key: Option<&str>,
+        new_key: Option<&str>,
+    ) -> Result<()> {
         // Next to the original, so that swapping them is a single step.
         let new_path = path.with_extension("duckdb.new");
         let remove_new = || {

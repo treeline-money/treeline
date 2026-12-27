@@ -20,6 +20,7 @@ use diffy_duck::{Diff3ChangeOrigin, Diff3RowChange, Diff3Side};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 
+use crate::adapters::duckdb::{check_key, is_encrypted_file, WRONG_KEY};
 use crate::config::HubConfig;
 use crate::services::hub::{
     acquire_db_lock, acquire_db_lock_shared, atomic_write, compute_bytes_hash, compute_file_hash,
@@ -602,7 +603,10 @@ impl HubClient {
     /// A file left from an earlier link doesn't count.
     fn base_snapshot(&self, hub: &HubConfig) -> Option<PathBuf> {
         let path = self.treeline_dir.join(".treeline.base.duckdb");
-        (hub.base_hash.is_some() && path.exists()).then_some(path)
+        // Without a password on this device, there's nothing to open an encrypted one.
+        let database = self.treeline_dir.join("treeline.duckdb");
+        let usable = path.exists() && (!is_encrypted_file(&path) || is_encrypted_file(&database));
+        (hub.base_hash.is_some() && usable).then_some(path)
     }
 
     /// Pull the hub's DB to local. Backs up current local state first.
@@ -645,7 +649,7 @@ impl HubClient {
 
         // This describes the database that was just replaced. If the new one
         // isn't encrypted, it would make Treeline ask for a password.
-        if db_path.exists() && !crate::adapters::duckdb::is_encrypted_file(&db_path) {
+        if db_path.exists() && !is_encrypted_file(&db_path) {
             let _ = std::fs::remove_file(self.treeline_dir.join("encryption.json"));
         }
 
@@ -1090,6 +1094,7 @@ impl HubClient {
         };
         let local_snap = self.snapshot_local_db()?;
         let key = ctx.repository.encryption_key();
+        hub_snap.check_password(key)?;
         let files = [&*base_db_path, &local_snap.db_path, &hub_snap.db_path];
         let merge = Merge::new(files, key, hub.restored)?;
         Ok(build_conflict_report(merge.report(), hub_snap.db_hash))
@@ -1144,6 +1149,7 @@ impl HubClient {
         let local_hash_at_merge = local_snap.hash.clone();
 
         let key = ctx.repository.encryption_key();
+        hub_snap.check_password(key)?;
         let files = [base_db_path, &local_snap.db_path, &hub_snap.db_path];
         let merge = Merge::new(files, key, hub.restored)?;
         let report = merge.report();
@@ -1299,7 +1305,7 @@ struct Contents(Vec<(String, i64, String)>);
 impl Contents {
     /// `None` if it can't be read, usually for lack of the right password.
     fn read(db_path: &Path, key: Option<&str>) -> Option<Self> {
-        let key = key.filter(|_| crate::adapters::duckdb::is_encrypted_file(db_path));
+        let key = key.filter(|_| is_encrypted_file(db_path));
         let repo = crate::adapters::duckdb::DuckDbRepository::new(db_path, key).ok()?;
         let tables = repo
             .execute_query(
@@ -1347,6 +1353,25 @@ struct HubSnapshot {
     db_hash: String,
     db_path: PathBuf,
     _temp: tempfile::TempDir,
+}
+
+impl HubSnapshot {
+    /// Fails if somebody turned on a password that isn't the one of this device.
+    fn check_password(&self, key: Option<&str>) -> Result<()> {
+        if !is_encrypted_file(&self.db_path) {
+            return Ok(());
+        }
+        let checked = key.map(|key| check_key(&self.db_path, Some(key)));
+        match checked {
+            Some(Err(e)) if e.to_string() != WRONG_KEY => Err(e),
+            Some(Ok(())) => Ok(()),
+            _ => anyhow::bail!(
+                "The hub's data is encrypted with a password this device doesn't have, so \
+                 changes from here can't be added to it. To use the hub's data here, unlink \
+                 this device and link it again."
+            ),
+        }
+    }
 }
 
 /// A stable copy of the live local DB, taken under the DB lock.
@@ -1603,6 +1628,35 @@ impl WatchLock {
 mod tests {
     use super::*;
     use diffy_duck::{DatabaseConfig, DiffOptions, Merge3Strategy};
+
+    #[test]
+    fn a_hub_with_another_password_says_so() {
+        let key = |digit: &str| digit.repeat(64);
+        let snapshot = |key: Option<&str>| {
+            let temp = tempfile::TempDir::new().unwrap();
+            let db_path = temp.path().join("treeline.duckdb");
+            let repo = crate::adapters::duckdb::DuckDbRepository::new(&db_path, key).unwrap();
+            repo.ensure_schema().unwrap();
+            HubSnapshot {
+                bundle: Vec::new(),
+                db_hash: String::new(),
+                db_path,
+                _temp: temp,
+            }
+        };
+        let hub = snapshot(Some(&key("a")));
+        hub.check_password(Some(&key("a"))).unwrap();
+        for wrong in [None, Some(key("b"))] {
+            let error = hub.check_password(wrong.as_deref()).unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("a password this device doesn't have"));
+        }
+        // Without one, any device can read it.
+        let hub = snapshot(None);
+        hub.check_password(Some(&key("a"))).unwrap();
+        hub.check_password(None).unwrap();
+    }
 
     #[test]
     fn watch_lock_blocks_second_acquire() {

@@ -8,7 +8,8 @@ use rust_decimal::Decimal;
 use super::*;
 use crate::domain::{Account, BalanceSnapshot, Transaction};
 use crate::services::{
-    AccountFields, AccountService, SplitPart, TagChange, TransactionFields, TransactionService,
+    AccountFields, AccountService, BackupService, EncryptionService, SplitPart, TagChange,
+    TransactionFields, TransactionService,
 };
 
 struct Device {
@@ -596,13 +597,56 @@ fn encrypted_databases_are_merged_too() {
     hub.sync("ACT", &NEW);
     hub.tag("Kiosk", &["snack"]);
     let result = merged(&base, &local, &hub);
-    assert!(crate::adapters::duckdb::is_encrypted_file(&result.path()));
+    assert!(is_encrypted_file(&result.path()));
     assert_eq!(result.seen().len(), 4);
     assert!(result.seen().contains(&"Kiosk -9 [snack]".to_string()));
     // Not without the key
     let (local, hub) = (local.copy(), hub.copy());
     let files = [&*base.path(), &local.path(), &hub.path()];
     assert!(Merge::new(files, None, false).is_err());
+}
+
+/// What turning on a password makes of a device's database, and of its copy of the
+/// last one it had in common with the hub.
+fn with_password(base: &Device, local: &Device) -> (Device, Device) {
+    let copy = local.copy();
+    let common = copy.dir.path().join(".treeline.base.duckdb");
+    std::fs::copy(base.path(), &common).unwrap();
+    let folder = copy.dir.path().to_path_buf();
+    let encryption = EncryptionService::new(folder.clone(), copy.path());
+    let backups = BackupService::new(folder, "treeline.duckdb".to_string());
+    encryption.encrypt("a password", &backups).unwrap();
+    let key = encryption.derive_key_for_connection("a password").unwrap();
+    let key: Option<&'static str> = Some(key.leak());
+    let [common, database] = [common, copy.path()].map(|path| std::fs::read(path).unwrap());
+    (
+        Device::of(Some(&common), key),
+        Device::of(Some(&database), key),
+    )
+}
+
+#[test]
+fn turning_on_a_password_while_the_hub_has_changes() {
+    let (base, local, hub) = start();
+    hub.sync("ACT", &NEW);
+    hub.tag("Kiosk", &["snack"]);
+    local.tag("Shop", &["mine"]);
+    let (encrypted_base, local) = with_password(&base, &local);
+    // After restoring a backup, only the database itself can be encrypted.
+    for base in [&encrypted_base, &base] {
+        assert!(!is_encrypted_file(&hub.path()));
+        let copies = [local.copy(), hub.copy()];
+        let files = [&*base.path(), &copies[0].path(), &copies[1].path()];
+        let merge = Merge::new(files, local.key, false).unwrap();
+        assert_eq!(merge.report().summary.total_conflicts, 0);
+        let result = Device::of(Some(&merge.finish(None).unwrap()), local.key);
+        // What the hub gets is encrypted too.
+        assert!(is_encrypted_file(&result.path()));
+        let seen = result.seen();
+        assert!(seen.contains(&"Kiosk -9 [snack]".to_string()), "{seen:?}");
+        assert!(seen.contains(&"Shop -50 [mine]".to_string()), "{seen:?}");
+        assert_eq!(seen.len(), 4);
+    }
 }
 
 /// Numbers that look random but are the same every time

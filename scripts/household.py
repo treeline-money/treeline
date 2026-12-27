@@ -298,6 +298,15 @@ class Place:
     def look(self):
         return read_state(json.loads(self.tl("query", STATE, "--json"))["rows"][0])
 
+    @property
+    def lock(self):
+        """What the database is locked with. The same password gives another key each time."""
+        with open(os.path.join(self.dir, "treeline.duckdb"), "rb") as f:
+            if not f.read(21)[20] & 1:
+                return None
+        with open(os.path.join(self.dir, "encryption.json")) as f:
+            return f.read()
+
     def remember_base(self):
         with open(os.path.join(self.dir, "hub.json")) as f:
             self.base = json.load(f).get("baseHash")
@@ -569,7 +578,6 @@ class Family:
         # Whether they have one. Not on a Mac: turning it on saves the key in the keychain,
         # and macOS may ask whoever is at this computer whether that's all right.
         self.passwords = sys.platform != "darwin"
-        self.password = self.rng.random() < 0.15 and self.passwords
         first = dt.date.today() - dt.timedelta(days=days - 1)
         self.bank = Bank(self.rng, first, days)
         self.paper = Paper(self.rng, first, days)
@@ -612,7 +620,7 @@ class Family:
         """Do something and compare. Now and then the program is killed halfway: then
         everything has to be as it was, or as it should have become."""
         killed = self.rng.random() < 0.06
-        after = self.rng.uniform(0.02, 0.4) * (4 if self.password else 1) if killed else None
+        after = self.rng.uniform(0.02, 0.4) * (4 if place.lock else 1) if killed else None
         self.note(f"{place.name}: {what}" + (" (interrupted)" if killed else ""))
         out = act(after)
         if out is not None or not killed:
@@ -1013,19 +1021,15 @@ class Family:
                 job.result()
         self.check(place, after, "doing three things at once")
 
-    def lock(self, place):
-        """Turn the password on or off."""
-        what = "decrypt" if self.password else "encrypt"
+    def change_password(self, place):
+        """Turn it on or off."""
+        what = "decrypt" if place.lock else "encrypt"
         self.note(f"{place.name}: {what}s")
-        self.change_password(place, what)
-        self.check(place, place.books, f"{what}ing")
-
-    def change_password(self, place, what):
         # Without a terminal, this is how to say that you're sure.
         place.env["TREELINE_PASSWORD"] = self.PASSWORD
         place.tl(what, "--json")
         del place.env["TREELINE_PASSWORD"]
-        self.password = what == "encrypt"
+        self.check(place, place.books, f"{what}ing")
 
     # -- The hub --
 
@@ -1067,7 +1071,11 @@ class Family:
         merged, questions = merge(self.bank, place.common, books, hub.books, place.restored)
         self.note(f"{place.name}: syncs with the hub" + (f", {len(questions)} questions" if questions else ""))
         kill_after = self.rng.uniform(0.05, 1.2) if self.rng.random() < 0.1 else None
-        said = place.tl("hub", "push", "--json", kill_after=kill_after)
+        try:
+            said = place.tl("hub", "push", "--json", kill_after=kill_after)
+        except Wrong as e:
+            self.locked_out(place, e)
+            return
         if said is None:
             self.interrupted_sync(place, merged if not questions else books)
             return
@@ -1084,6 +1092,20 @@ class Family:
             return
         place.asked = False
         self.together(place, merged, "coming together")
+
+    def locked_out(self, place, error):
+        """The hub's data has a password that this computer doesn't know. It says so, and
+        starts over from the hub's data."""
+        if "a password this device doesn't have" not in str(error) or self.hub.lock in (None, place.lock):
+            raise error
+        self.diary[-1] += " → locked out, takes the hub's data"
+        self.check(place, place.books, "being locked out")
+        self.check(self.hub, self.hub.books, "locking somebody out")
+        place.tl("hub", "pull", "--json")
+        self.check(place, self.hub.books, "starting over from the hub's data")
+        place.common, place.restored, place.asked = self.hub.books, False, False
+        place.books = self.hub.books
+        place.remember_base()
 
     def interrupted_sync(self, place, merged):
         """Each side has what it had, or everything. The next sync does the rest."""
@@ -1105,7 +1127,11 @@ class Family:
         winner = self.rng.choice(["local", "hub"])
         merged, questions = merge(self.bank, place.common, place.books, self.hub.books, place.restored, "mine" if winner == "local" else "theirs")
         self.note(f"{place.name}: decides for {winner}: {questions[:3]}")
-        place.tl("hub", "resolve", winner, "--json")
+        try:
+            place.tl("hub", "resolve", winner, "--json")
+        except Wrong as e:
+            self.locked_out(place, e)
+            return
         place.asked = False
         self.together(place, merged, f"deciding for {winner} ({questions[:3]})")
 
@@ -1121,9 +1147,9 @@ class Family:
     def live(self):
         r = self.rng
         self.laptop.tl("setup", "lunchflow", "a-key", "--base-url", self.bank.url)
-        if self.password:
-            self.change_password(self.laptop, "encrypt")
         self.laptop.books = self.laptop.look()
+        if self.passwords and self.rng.random() < 0.15:
+            self.change_password(self.laptop)
         self.bank_sync(self.laptop)
         self.hub.start()
         self.hub.sign_in()
@@ -1133,7 +1159,7 @@ class Family:
         actions = [(self.bank_sync, 5), (self.edit, 5), (self.tag, 3), (self.delete, 2), (self.split, 2), (self.unsplit, 1),
                    (self.add_transaction, 2), (self.account, 2), (self.balance, 2), (self.rule, 1), (self.import_file, 2),
                    (self.recalculate, 0.5), (self.backup, 1), (self.compact, 0.3), (self.at_once, 1),
-                   (self.lock, self.rng.choice([0, 0, 0.2]) * (self.passwords and "password" not in self.skip)), (self.hub_sync, 6)]
+                   (self.change_password, self.rng.choice([0, 0, 0.2]) * self.passwords), (self.hub_sync, 6)]
         for _ in range(self.days):
             for place in self.computers + [self.hub]:
                 if place.old and r.random() < 0.15:
@@ -1243,8 +1269,8 @@ def main():
     p.add_argument("--jobs", type=int, default=3, help="how many at once")
     p.add_argument("--days", type=int, default=60)
     p.add_argument("--diary", type=int, default=25, help="how many steps to print when something's wrong")
-    p.add_argument("--skip", nargs="*", default=[], choices=["evening", "password"],
-                   help="leave out what's known to be wrong: a balance typed in the evening, or changing the password")
+    p.add_argument("--skip", nargs="*", default=[], choices=["evening"],
+                   help="leave out what's known to be wrong: a balance typed in the evening")
     p.add_argument("--keep", action="store_true", help="keep the folder of a family with a problem")
     args = p.parse_args()
     args.folder = tempfile.mkdtemp(prefix="household-")
