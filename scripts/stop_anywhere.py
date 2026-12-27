@@ -168,7 +168,7 @@ def check_backups(place, passwords):
 
 def strace(calls, at, log, target):
     kill = ["-e", f"inject={calls}:signal=KILL:when={at}"] if at else []
-    return ["strace", "-f", "-o", log, "-e", f"trace={calls}", *kill, *target]
+    return ["strace", "-f", "-y", "-o", log, "-e", f"trace={calls}", *kill, *target]
 
 
 def count(log):
@@ -179,9 +179,16 @@ def count(log):
 
 
 def last_call(log):
+    """What it was about to do, like "rename treeline.duckdb.incoming treeline.duckdb"."""
     with open(log, errors="replace") as f:
         lines = [line for line in f if "(" in line and "+++" not in line and "---" not in line]
-    return re.sub(r'\\\d+|"[^"]{120,}"', "…", lines[-1].strip())[:200] if lines else "?"
+    if not lines:
+        return "?"
+    call = lines[-1].split(None, 1)[1]
+    names = [os.path.basename(path.rstrip("/")) for path in re.findall(r'["<](/[^">]*)[">]', call)]
+    # Leave out what's different every time.
+    names = [re.sub(r"\d{4}-\d\d-\d\dT[\d-]+", "<time>", re.sub(r"(\.saving-|\.unfinished-|\.tmp)\w+", r"\1*", n)) for n in names]
+    return " ".join([call.split("(")[0], *names])
 
 
 def push_and_kill(family, calls, at, log):
@@ -297,7 +304,7 @@ def main():
                 found, wrong = "?", str(e)
         except Exception:
             killed, where, found, wrong = False, "?", "?", traceback.format_exc()
-        results.append((change, who, killed, found, wrong))
+        results.append((change, who, killed, found, wrong, where))
         print(f"password {change}, {who} stopped at {at}: {'WRONG' if wrong else 'fine, ' + found}  [{where}]"
               + (f"\n  {wrong}" if wrong else ""), flush=True)
         shutil.rmtree(folder, ignore_errors=True)
@@ -325,6 +332,8 @@ def main():
             these = [r for r in results if r[:2] == (change, who)]
             print(f"password {change}, {who}: stopped {sum(r[2] for r in these)} times, then it had "
                   f"{dict(collections.Counter(r[3] for r in these if r[2]))}, {sum(bool(r[4]) for r in these)} wrong")
+            for (where, found), times in sorted(collections.Counter((r[5], r[3]) for r in these if r[2]).items()):
+                print(f"  {times:3} times before: {where} → {found}")
     wrong = sum(bool(r[4]) for r in results)
     print(f"\nstopped {sum(r[2] for r in results)} times, {wrong} wrong")
     shutil.rmtree(root, ignore_errors=True)
