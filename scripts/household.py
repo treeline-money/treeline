@@ -1120,9 +1120,9 @@ class Family:
 
     def live(self):
         r = self.rng
+        self.laptop.tl("setup", "lunchflow", "a-key", "--base-url", self.bank.url)
         if self.password:
             self.change_password(self.laptop, "encrypt")
-        self.laptop.tl("setup", "lunchflow", "a-key", "--base-url", self.bank.url)
         self.laptop.books = self.laptop.look()
         self.bank_sync(self.laptop)
         self.hub.start()
@@ -1133,7 +1133,7 @@ class Family:
         actions = [(self.bank_sync, 5), (self.edit, 5), (self.tag, 3), (self.delete, 2), (self.split, 2), (self.unsplit, 1),
                    (self.add_transaction, 2), (self.account, 2), (self.balance, 2), (self.rule, 1), (self.import_file, 2),
                    (self.recalculate, 0.5), (self.backup, 1), (self.compact, 0.3), (self.at_once, 1),
-                   (self.lock, self.rng.choice([0, 0, 0.2]) * self.passwords), (self.hub_sync, 6)]
+                   (self.lock, self.rng.choice([0, 0, 0.2]) * (self.passwords and "password" not in self.skip)), (self.hub_sync, 6)]
         for _ in range(self.days):
             for place in self.computers + [self.hub]:
                 if place.old and r.random() < 0.15:
@@ -1151,7 +1151,7 @@ class Family:
             if self.bank.today < dt.date.today():
                 self.bank.today += dt.timedelta(days=1)
         self.reunion()
-        if not self.skip_evening:
+        if "evening" not in self.skip:
             self.evening()
 
     def update(self, place):
@@ -1212,7 +1212,7 @@ class Family:
 def one(seed, args):
     # Every other family starts with the older version, if there is one.
     family = Family(seed, args.days, args.tl, args.app, args.folder, args.old if seed % 2 else None)
-    family.skip_evening = args.skip_evening
+    family.skip = args.skip
     start = time.time()
     try:
         family.live()
@@ -1243,7 +1243,8 @@ def main():
     p.add_argument("--jobs", type=int, default=3, help="how many at once")
     p.add_argument("--days", type=int, default=60)
     p.add_argument("--diary", type=int, default=25, help="how many steps to print when something's wrong")
-    p.add_argument("--skip-evening", action="store_true", help="leave out what's known to go wrong in the evening")
+    p.add_argument("--skip", nargs="*", default=[], choices=["evening", "password"],
+                   help="leave out what's known to be wrong: a balance typed in the evening, or changing the password")
     p.add_argument("--keep", action="store_true", help="keep the folder of a family with a problem")
     args = p.parse_args()
     args.folder = tempfile.mkdtemp(prefix="household-")

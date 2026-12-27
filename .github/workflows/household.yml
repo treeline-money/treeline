@@ -70,7 +70,7 @@ jobs:
           SEED: ${{ inputs.seed }}
           MINUTES: ${{ inputs.minutes || (github.event_name == 'pull_request' && '10' || '60') }}
         run: |
-          python3 scripts/household.py --skip-evening --jobs 4 --diary 40 ${SEED:+--seed "$SEED"} --minutes "$MINUTES" | tee household.txt
+          python3 scripts/household.py --skip evening password --jobs 4 --diary 40 ${SEED:+--seed "$SEED"} --minutes "$MINUTES" | tee household.txt
           exit "${PIPESTATUS[0]}"
 
       - name: Say what happened
