@@ -1307,18 +1307,6 @@ impl DuckDbRepository {
         })
     }
 
-    pub fn update_transaction_tags(&self, tx_id: &str, tags: &[String]) -> Result<()> {
-        self.with_connection_write(|conn| {
-            let tags_literal = format_tags_array(tags);
-            let sql = format!(
-                "UPDATE sys_transactions SET tags = {}, updated_at = CURRENT_TIMESTAMP WHERE transaction_id = ?",
-                tags_literal
-            );
-            conn.execute(&sql, params![tx_id])?;
-            Ok(())
-        })
-    }
-
     /// Add the transactions of an import, and correct the balances. Either all of
     /// it happens, or nothing.
     pub fn save_import(

@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+use super::transaction::TagChange;
 use crate::adapters::duckdb::DuckDbRepository;
 
 /// What people can fill in for a rule
@@ -119,67 +120,52 @@ impl TagService {
         Ok(changed.len())
     }
 
-    /// Apply tags to transactions
+    /// Tag these by hand, all at once. One that doesn't exist is reported, and the
+    /// others still get their tags.
     pub fn apply_tags(
         &self,
         tx_ids: &[String],
         tags: &[String],
         replace: bool,
     ) -> Result<TagResult> {
+        let mut changes = Vec::new();
         let mut results = Vec::new();
-        let mut succeeded = 0i64;
-        let mut failed = 0i64;
-
-        for tx_id in tx_ids {
-            match self.apply_tags_to_transaction(tx_id, tags, replace) {
-                Ok(applied_tags) => {
-                    succeeded += 1;
-                    results.push(TagResultEntry {
-                        transaction_id: tx_id.clone(),
-                        tags: Some(applied_tags),
-                        success: true,
-                        error: None,
-                    });
-                }
-                Err(e) => {
-                    failed += 1;
-                    results.push(TagResultEntry {
-                        transaction_id: tx_id.clone(),
-                        tags: None,
-                        success: false,
-                        error: Some(e.to_string()),
-                    });
+        for id in tx_ids {
+            let Some(transaction) = self.repository.get_transaction_by_id(id)? else {
+                results.push(TagResultEntry {
+                    transaction_id: id.clone(),
+                    tags: None,
+                    success: false,
+                    error: Some("Transaction not found".to_string()),
+                });
+                continue;
+            };
+            let mut all = match replace {
+                true => Vec::new(),
+                false => transaction.tags,
+            };
+            for tag in tags {
+                if !all.contains(tag) {
+                    all.push(tag.clone());
                 }
             }
+            results.push(TagResultEntry {
+                transaction_id: id.clone(),
+                tags: Some(all.clone()),
+                success: true,
+                error: None,
+            });
+            changes.push(TagChange {
+                transaction_id: id.clone(),
+                tags: all,
+            });
         }
-
+        self.repository.set_transaction_tags(&changes)?;
         Ok(TagResult {
-            succeeded,
-            failed,
+            succeeded: changes.len() as i64,
+            failed: (results.len() - changes.len()) as i64,
             results,
         })
-    }
-
-    fn apply_tags_to_transaction(
-        &self,
-        tx_id: &str,
-        new_tags: &[String],
-        replace: bool,
-    ) -> Result<Vec<String>> {
-        let transaction = self.repository.get_transaction_by_id(tx_id)?;
-        let mut final_tags = transaction.context("Transaction not found")?.tags;
-        if replace {
-            final_tags.clear();
-        }
-        for tag in new_tags {
-            if !final_tags.contains(tag) {
-                final_tags.push(tag.clone());
-            }
-        }
-
-        self.repository
-            .update_transaction_tags(tx_id, &final_tags)?;
-        Ok(final_tags)
     }
 }
 
