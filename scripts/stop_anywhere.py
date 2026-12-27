@@ -42,8 +42,9 @@ CHANGES = {
 }
 # What changes which files there are: stop at each. And what changes what's in them:
 # that's hundreds of times, so stop at some.
-NAMES = "rename,renameat,renameat2,unlink,unlinkat,link,linkat,fsync,fdatasync,mkdir,mkdirat,chmod,fchmod"
-CONTENTS = "openat,write,pwrite64,ftruncate,close,fcntl,flock"
+NAMES = ["rename", "renameat", "renameat2", "unlink", "unlinkat", "link", "linkat", "fsync", "fdatasync", "mkdir",
+         "mkdirat", "chmod", "fchmod"]
+CONTENTS = ["openat", "write", "pwrite64", "ftruncate", "close", "flock"]
 
 
 class Wrong(Exception):
@@ -166,16 +167,21 @@ def check_backups(place, passwords):
     return len(names)
 
 
-def strace(calls, at, log, target):
-    kill = ["-e", f"inject={calls}:signal=KILL:when={at}"] if at else []
-    return ["strace", "-f", "-y", "-o", log, "-e", f"trace={calls}", *kill, *target]
+def strace(call, at, log, target):
+    # It counts each kind of call by itself, and in each thread by itself.
+    kill = ["-e", f"inject={call}:signal=KILL:when={at}"] if at else []
+    return ["strace", "-f", "-y", "-o", log, "-e", "trace=" + ",".join(NAMES + CONTENTS), *kill, *target]
 
 
 def count(log):
-    """How many of these calls the busiest thread made."""
+    """How often the busiest thread made each kind of call."""
     with open(log, errors="replace") as f:
-        threads = collections.Counter(line.split()[0] for line in f if "(" in line and "resumed>" not in line)
-    return max(threads.values(), default=0)
+        calls = collections.Counter(tuple(line.split("(")[0].split()) for line in f if "(" in line and "resumed>" not in line)
+    found = {}
+    for (*_, call), times in calls.items():
+        if call in NAMES + CONTENTS:
+            found[call] = max(times, found.get(call, 0))
+    return found
 
 
 def last_call(log):
@@ -191,12 +197,23 @@ def last_call(log):
     return " ".join([call.split("(")[0], *names])
 
 
-def push_and_kill(family, calls, at, log):
+def not_tried(change, wheres):
+    """The moments that matter most. If it was never stopped there, this didn't test much."""
+    before, after = CHANGES[change]
+    needed = [r"rename.* treeline\.duckdb$", r"unlink.* encryption\.json\.incoming$"]
+    if after and after != "same":
+        needed.append(r"rename.* encryption\.json$")
+    if before and not after:
+        needed.append(r"unlink.* encryption\.json$")
+    return [n for n in needed if not any(re.match(n, where) for where in wheres)]
+
+
+def push_and_kill(family, call, at, log):
     """The laptop sends its data, and the hub is killed at this step."""
     hub, laptop = family.hub, family.laptop
     hub.start()
     point_to(family)
-    tracer = subprocess.Popen(["sudo", *strace(calls, at, log, ["-p", str(hub.server.pid)])],
+    tracer = subprocess.Popen(["sudo", *strace(call, at, log, ["-p", str(hub.server.pid)])],
                               stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
     for line in tracer.stderr:
         if "attached" in line:
@@ -243,14 +260,14 @@ def after_push(family, before, after):
     return found
 
 
-def pull_and_kill(family, calls, at, log):
+def pull_and_kill(family, call, at, log):
     """The desktop gets the hub's data, and is killed at this step."""
     hub, laptop, desktop = family.hub, family.laptop, family.desktop
     hub.start()
     point_to(family)
     try:
         laptop.tl("hub", "push", "--json")
-        done = subprocess.run(strace(calls, at, log, [desktop.tl_path, "hub", "pull", "--json"]), env=desktop.env,
+        done = subprocess.run(strace(call, at, log, [desktop.tl_path, "hub", "pull", "--json"]), env=desktop.env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     finally:
         stop(hub)
@@ -289,14 +306,14 @@ def main():
     ways = {"hub": (push_and_kill, after_push), "computer": (pull_and_kill, after_pull)}
     results = []
 
-    def one(template, change, who, calls, at):
+    def one(template, change, who, call, at):
         before, after = CHANGES[change]
         kill, then = ways[who]
-        name = f"{change}-{who}-{calls[:4]}-{at}".replace(" ", "-")
+        name = f"{change}-{who}-{call}-{at}".replace(" ", "-")
         folder, log = os.path.join(root, name), os.path.join(root, name + ".log")
         family = moved(template, folder, tl, hub_tl)
         try:
-            killed = kill(family, calls, at, log)
+            killed = kill(family, call, at, log)
             where = last_call(log) if killed else "wasn't stopped"
             try:
                 found, wrong = then(family, before, after), None
@@ -305,7 +322,7 @@ def main():
         except Exception:
             killed, where, found, wrong = False, "?", "?", traceback.format_exc()
         results.append((change, who, killed, found, wrong, where))
-        print(f"password {change}, {who} stopped at {at}: {'WRONG' if wrong else 'fine, ' + found}  [{where}]"
+        print(f"password {change}, {who} stopped at {call} {at}: {'WRONG' if wrong else 'fine, ' + found}  [{where}]"
               + (f"\n  {wrong}" if wrong else ""), flush=True)
         shutil.rmtree(folder, ignore_errors=True)
         return count(log)
@@ -313,16 +330,15 @@ def main():
     with ThreadPoolExecutor(args.jobs) as pool:
         templates = {c: pool.submit(prepare, os.path.join(root, "template-" + c.replace(" ", "-")), *CHANGES[c], tl, hub_tl)
                      for c in args.only}
-        first = [(c, who, calls, pool.submit(one, templates[c].result(), c, who, calls, 0))
-                 for c in args.only for who in args.who for calls in (NAMES, CONTENTS)]
+        first = [(c, who, pool.submit(one, templates[c].result(), c, who, "nothing", 0)) for c in args.only for who in args.who]
         jobs = []
-        for change, who, calls, total in first:
-            total = total.result()
-            # A few more than there are: the next time it isn't always exactly the same.
-            points = range(1, total + 4) if calls == NAMES or total <= args.some else \
-                sorted({1 + round(i * (total - 1) / (args.some - 1)) for i in range(args.some)})
-            print(f"password {change}, {who}: {total} times {calls.split(',')[0]} etc., stopping at {len(points)}", flush=True)
-            jobs += [pool.submit(one, templates[change].result(), change, who, calls, at) for at in points]
+        for change, who, total in first:
+            for call, times in sorted(total.result().items()):
+                # One more than there are: it isn't always exactly the same.
+                points = range(1, times + 2) if call in NAMES or times <= args.some else \
+                    sorted({1 + round(i * (times - 1) / (args.some - 1)) for i in range(args.some)})
+                print(f"password {change}, {who}: {times} times {call}, stopping at {len(points)}", flush=True)
+                jobs += [pool.submit(one, templates[change].result(), change, who, call, at) for at in points]
         for job in jobs:
             job.result()
 
@@ -334,6 +350,10 @@ def main():
                   f"{dict(collections.Counter(r[3] for r in these if r[2]))}, {sum(bool(r[4]) for r in these)} wrong")
             for (where, found), times in sorted(collections.Counter((r[5], r[3]) for r in these if r[2]).items()):
                 print(f"  {times:3} times before: {where} → {found}")
+            missed = not_tried(change, [r[5] for r in these]) if not args.hub_tl else []
+            if missed:
+                results.append((change, who, False, "?", f"never stopped at {missed}", "?"))
+                print(f"  WRONG: never stopped before {missed}")
     wrong = sum(bool(r[4]) for r in results)
     print(f"\nstopped {sum(r[2] for r in results)} times, {wrong} wrong")
     shutil.rmtree(root, ignore_errors=True)
