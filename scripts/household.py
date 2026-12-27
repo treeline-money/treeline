@@ -589,6 +589,7 @@ class Family:
         for place in self.computers + [self.hub]:
             place.old = bool(old)
         self.last_import = None
+        self.home = False  # At the end, when nothing gets interrupted anymore
 
     def note(self, line):
         self.diary.append(f"{self.bank.today} {line}")
@@ -619,7 +620,7 @@ class Family:
     def do(self, place, what, act, expected, whole=True):
         """Do something and compare. Now and then the program is killed halfway: then
         everything has to be as it was, or as it should have become."""
-        killed = self.rng.random() < 0.06
+        killed = self.rng.random() < 0.06 and not self.home
         after = self.rng.uniform(0.02, 0.4) * (4 if place.lock else 1) if killed else None
         self.note(f"{place.name}: {what}" + (" (interrupted)" if killed else ""))
         out = act(after)
@@ -1070,7 +1071,7 @@ class Family:
             return
         merged, questions = merge(self.bank, place.common, books, hub.books, place.restored)
         self.note(f"{place.name}: syncs with the hub" + (f", {len(questions)} questions" if questions else ""))
-        kill_after = self.rng.uniform(0.05, 1.2) if self.rng.random() < 0.1 else None
+        kill_after = self.rng.uniform(0.05, 1.2) if self.rng.random() < 0.1 and not self.home else None
         try:
             said = place.tl("hub", "push", "--json", kill_after=kill_after)
         except Wrong as e:
@@ -1148,7 +1149,7 @@ class Family:
         r = self.rng
         self.laptop.tl("setup", "lunchflow", "a-key", "--base-url", self.bank.url)
         self.laptop.books = self.laptop.look()
-        if self.passwords and self.rng.random() < 0.15:
+        if self.rng.random() < 0.15 and self.passwords:  # Always one roll, so that a family is the same everywhere
             self.change_password(self.laptop)
         self.bank_sync(self.laptop)
         self.hub.start()
@@ -1193,6 +1194,7 @@ class Family:
         """In the end everybody syncs, and then everybody has the same."""
         self.bank.down = {}
         self.note("everybody comes home")
+        self.home = True
         for place in self.computers + [self.hub]:
             if place.old:
                 self.update(place)
