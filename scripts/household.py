@@ -21,6 +21,7 @@ It never touches the real ~/.treeline, the keychain, or a real bank.
 import argparse
 import base64
 import collections
+import contextlib
 import copy
 import datetime as dt
 import http.server
@@ -408,6 +409,22 @@ class Hub(Place):
         _, body = self.form("/token", grant_type="authorization_code", code=code, code_verifier=verifier,
                             redirect_uri=back, client_id=client)
         self.access = json.loads(body)["access_token"]
+
+    @contextlib.contextmanager
+    def stopped_after(self, seconds):
+        """The power goes off there while a computer is syncing with it."""
+        def stop():
+            time.sleep(seconds)
+            self.server.kill()
+            self.server.wait()
+            self.start()
+        with ThreadPoolExecutor(1) as pool:
+            job = pool.submit(stop) if seconds else None
+            try:
+                yield
+            finally:
+                if job:
+                    job.result()
 
     def tool(self, name, kill_after=None, **arguments):
         ask = lambda: self.post("/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -1142,9 +1159,15 @@ class Family:
         merged, questions = merge(self.bank, place.common, books, hub.books, place.restored)
         self.note(f"{place.name}: syncs with the hub" + (f", {len(questions)} questions" if questions else ""))
         kill_after = self.rng.uniform(0.05, 1.2) if self.rng.random() < 0.1 and not self.home else None
+        hub_stops = self.rng.uniform(0.05, 1.5) if self.rng.random() < 0.1 and not self.home and not kill_after else None
         try:
-            said = place.tl("hub", "push", "--json", kill_after=kill_after)
+            with hub.stopped_after(hub_stops):
+                said = place.tl("hub", "push", "--json", kill_after=kill_after)
         except Wrong as e:
+            if hub_stops and "a password this device doesn't have" not in str(e):
+                self.diary[-1] += " (the hub was stopped)"
+                self.interrupted_sync(place, merged if not questions else books)
+                return
             self.locked_out(place, e)
             return
         if said is None:
@@ -1243,7 +1266,7 @@ class Family:
         actions = [(self.bank_sync, 5), (self.edit, 5), (self.tag, 3), (self.delete, 2), (self.split, 2), (self.unsplit, 1),
                    (self.add_transaction, 2), (self.account, 2), (self.balance, 2), (self.rule, 1), (self.import_file, 2),
                    (self.recalculate, 0.5), (self.backup, 1), (self.compact, 0.3), (self.at_once, 1),
-                   (self.change_password, self.rng.choice([0, 0, 0.2]) * self.passwords), (self.hub_sync, 6)]
+                   (self.change_password, (self.rng.choice([0, 0, 0.2]) if self.often is None else self.often) * self.passwords), (self.hub_sync, 6)]
         for _ in range(self.days):
             for place in self.computers + [self.hub]:
                 if place.old and r.random() < 0.15:
@@ -1323,7 +1346,7 @@ class Family:
 def one(seed, args):
     # Every other family starts with the older version, if there is one.
     family = Family(seed, args.days, args.tl, args.app, args.folder, args.old if seed % 2 else None)
-    family.skip = args.skip
+    family.skip, family.often = args.skip, args.passwords
     start = time.time()
     try:
         family.live()
@@ -1354,6 +1377,7 @@ def main():
     p.add_argument("--jobs", type=int, default=3, help="how many at once")
     p.add_argument("--days", type=int, default=60)
     p.add_argument("--diary", type=int, default=1000, help="how many steps to print when something's wrong")
+    p.add_argument("--passwords", type=float, help="how often they turn a password on or off (a sync with the hub is 6)")
     p.add_argument("--skip", nargs="*", default=[], choices=["evening"],
                    help="leave out what's known to be wrong: a balance typed in the evening")
     p.add_argument("--keep", action="store_true", help="keep the folder of a family with a problem")
