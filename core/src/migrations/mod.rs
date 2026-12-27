@@ -95,4 +95,8 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "021_account_syncs.sql",
         include_str!("021_account_syncs.sql"),
     ),
+    (
+        "022_rebuild_indexes.sql",
+        include_str!("022_rebuild_indexes.sql"),
+    ),
 ];

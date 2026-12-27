@@ -69,6 +69,9 @@ impl<'a> MigrationService<'a> {
             if !applied_set.contains(&name.to_string()) {
                 // Execute migration
                 self.conn.execute_batch(sql)?;
+                if *name == "022_rebuild_indexes.sql" {
+                    self.rebuild_indexes()?;
+                }
                 self.record_migration(name)?;
                 newly_applied.push(name.to_string());
             }
@@ -85,6 +88,25 @@ impl<'a> MigrationService<'a> {
             applied: newly_applied,
             already_applied,
         })
+    }
+
+    /// Drop every index and create it again, also those of plugins. Not unique ones:
+    /// they could turn out to have the same thing twice, and nothing would open anymore.
+    fn rebuild_indexes(&self) -> Result<()> {
+        let mut stmt = self.conn.prepare(
+            "SELECT schema_name, index_name, sql FROM duckdb_indexes()
+             WHERE database_name = current_database() AND NOT is_unique",
+        )?;
+        let indexes = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<duckdb::Result<Vec<(String, String, String)>>>()?;
+        for (schema, name, create) in indexes {
+            let quoted = |s: String| s.replace('"', "\"\"");
+            let (schema, name) = (quoted(schema), quoted(name));
+            self.conn
+                .execute_batch(&format!("DROP INDEX \"{schema}\".\"{name}\"; {create}"))?;
+        }
+        Ok(())
     }
 
     /// Check if sys_migrations table exists

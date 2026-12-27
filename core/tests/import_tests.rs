@@ -651,6 +651,20 @@ fn a_file_with_half_a_day_doesnt_correct_the_whole_day() {
 }
 
 #[test]
+fn a_transaction_moved_by_hand_doesnt_make_a_file_look_incomplete() {
+    let bank = Bank::new("USD");
+    let options = ImportOptions {
+        keep_balances: true,
+        ..Default::default()
+    };
+    bank.try_import(OLDEST_FIRST, options, false).unwrap();
+    let moved = "UPDATE sys_transactions SET transaction_date = '2026-04-01' WHERE amount = -20";
+    bank.repo.execute_sql(moved).unwrap();
+    bank.import(OLDEST_FIRST);
+    assert_eq!(bank.balances(), ["2026-04-01 100.00", "2026-04-02 70.00"]);
+}
+
+#[test]
 fn what_a_credit_card_file_says_you_owe_is_negative() {
     let owed = "Date,Amount,Description,Balance
 2026-04-01,100.00,SHOP,600.00

@@ -178,6 +178,19 @@ pub(crate) fn is_encrypted_file(db_path: &Path) -> bool {
     read.is_ok() && has_encrypted_flag(&header)
 }
 
+/// Whether something was stopped after saving a change, but before that was in the
+/// database file itself (it's in the `.wal` file next to it).
+///
+/// Opening the database again brings the change back. But if it's closed without
+/// using the table's indexes, DuckDB (1.4.5, also 1.5.6) forgets to add it to those:
+/// `WHERE sf_id = ...` doesn't find the row anymore, and the next sync adds it again.
+/// A `CHECKPOINT` right after opening does it properly.
+fn has_unfinished_changes(db_path: &Path) -> bool {
+    let mut wal = db_path.as_os_str().to_owned();
+    wal.push(".wal");
+    std::fs::metadata(wal).is_ok_and(|file| file.len() > 0)
+}
+
 /// The start of a database file says whether the rest is encrypted.
 pub(crate) fn has_encrypted_flag(header: &[u8]) -> bool {
     &header[8..12] == b"DUCK" && header[20] & 1 == 1
@@ -442,6 +455,7 @@ impl DuckDbRepository {
         if cfg!(windows) {
             check_key(db_path, encryption_key)?;
         }
+        let unfinished = !read_only && has_unfinished_changes(db_path);
         // IMPORTANT: Disable extension autoloading to avoid macOS code signing issues
         // (cached extensions in ~/.duckdb/extensions may have different Team IDs)
         let conn = if let Some(key) = encryption_key {
@@ -468,6 +482,11 @@ impl DuckDbRepository {
             }
             Connection::open_with_flags(db_path, config)?
         };
+
+        if unfinished {
+            conn.execute_batch("CHECKPOINT")
+                .context("Couldn't finish saving the last changes")?;
+        }
 
         // Note: JSON extension is statically linked via Cargo feature "json"
         // No LOAD required - it's compiled into DuckDB
@@ -1435,7 +1454,7 @@ impl DuckDbRepository {
     ) -> Result<std::collections::HashMap<NaiveDate, usize>> {
         self.with_connection(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT transaction_date::VARCHAR, COUNT(*) FROM sys_transactions
+                "SELECT posted_date::VARCHAR, COUNT(*) FROM sys_transactions
                  WHERE account_id = ? AND csv_fingerprint IS NOT NULL GROUP BY 1",
             )?;
             let rows = stmt.query_map([account_id], |row| {
