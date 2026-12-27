@@ -500,6 +500,13 @@ impl HubClient {
         ctx.compact_service.compact()?;
         ctx.repository.checkpoint()?;
 
+        // What the bank sent after a backup is still on the hub. It would accept this
+        // device's data without it, if nobody else changed anything.
+        if !force && hub.restored && self.base_snapshot(&hub).is_some() {
+            let hub_hash = hub.base_hash.clone().unwrap_or_default();
+            return self.handle_conflict(ctx, &mut hub, hub_hash);
+        }
+
         let bundle = SyncBundle::create(&self.treeline_dir)?;
         let size = bundle.len() as u64;
 
