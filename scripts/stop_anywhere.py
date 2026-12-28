@@ -6,6 +6,7 @@ hub or a computer gets both from somebody else, and somebody pulls the plug, it 
 have the old ones or the new ones. This kills the real programs right before each file
 operation, one after the other, and then does what people do next: start the hub again,
 ask it something, get its data on another computer, try again, open the backups.
+The same while a computer turns its own password on or off.
 
     sudo apt-get install strace
     cargo build -p treeline-cli
@@ -290,20 +291,60 @@ def after_pull(family, before, after):
     return found
 
 
+def change_and_kill(family, call, at, log):
+    """The desktop turns its password on or off, and is killed at this step."""
+    desktop = family.desktop
+    what = "decrypt" if desktop.lock else "encrypt"
+    done = subprocess.run(strace(call, at, log, [desktop.tl_path, what, "--json"]), stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, env={**desktop.env, "TREELINE_PASSWORD": ONE})
+    return done.returncode in (-signal.SIGKILL, 128 + signal.SIGKILL)
+
+
+def after_change(family, before, after):
+    """It has all its data, with or without the password, and everything still works."""
+    hub, desktop = family.hub, family.desktop
+    if (found := opens(desktop, [ONE])) != "old":
+        raise Wrong(f"the desktop has {found}")
+    locked = bool(desktop.lock)
+    if locked != household.is_locked(os.path.join(desktop.dir, "treeline.duckdb")):
+        raise Wrong(f"encryption.json says {locked}, and the database doesn't")
+    if left := [n for n in os.listdir(desktop.dir) if n.endswith(".incoming")]:
+        raise Wrong(f"{left} is still there")
+    check_backups(desktop, [ONE])
+    # Go on in both directions, and tell the hub.
+    write(desktop, "new")
+    for what in ["decrypt", "encrypt"] if locked else ["encrypt", "decrypt"]:
+        password(desktop, what)
+        if opens(desktop, [ONE]) != "new":
+            raise Wrong(f"{what}ing after that lost something")
+    hub.start()
+    try:
+        point_to(family)
+        said = json.loads(desktop.tl("hub", "push", "--json"))["status"]
+        if opens(hub, [ONE]) != "new" or opens(desktop, [ONE]) != "new":
+            raise Wrong(f"the push said {said}, but the hub doesn't have it")
+    finally:
+        stop(hub)
+    check_backups(desktop, [ONE])
+    return "a password" if locked else "no password"
+
+
 def main():
     built = os.path.join(household.ROOT, "target", "debug")
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--tl", default=os.path.join(built, "tl"))
     p.add_argument("--hub-tl", help="another version for the hub")
     p.add_argument("--only", nargs="*", default=list(CHANGES), choices=list(CHANGES))
-    p.add_argument("--who", nargs="*", default=["hub", "computer"], choices=["hub", "computer"])
+    p.add_argument("--who", nargs="*", default=["hub", "computer"], choices=["hub", "computer", "itself"],
+                   help="the hub or a computer getting other data, or a computer changing its own password (on or off)")
     p.add_argument("--some", type=int, default=40, help="at how many of the reads and writes to stop")
     p.add_argument("--jobs", type=int, default=4)
     args = p.parse_args()
     root = tempfile.mkdtemp(prefix="stop-anywhere-")
     tl = shutil.copy(args.tl, os.path.join(root, "tl"))
     hub_tl = shutil.copy(args.hub_tl, os.path.join(root, "hub-tl")) if args.hub_tl else tl
-    ways = {"hub": (push_and_kill, after_push), "computer": (pull_and_kill, after_pull)}
+    ways = {"hub": (push_and_kill, after_push), "computer": (pull_and_kill, after_pull),
+            "itself": (change_and_kill, after_change)}
     results = []
 
     def one(template, change, who, call, at):

@@ -1,4 +1,4 @@
-//! Taking over the database of another device.
+//! Taking over the database of another device, or giving this one another password.
 //!
 //! A database with a password can't be opened without its `encryption.json`. Those are
 //! two files, and something can always be stopped between replacing one and the other.
@@ -64,7 +64,11 @@ pub(super) fn replace_database(
     follow_note(treeline_dir)
 }
 
-fn write_note(treeline_dir: &Path, database: &[u8], encryption: Option<&[u8]>) -> Result<()> {
+pub(super) fn write_note(
+    treeline_dir: &Path,
+    database: &[u8],
+    encryption: Option<&[u8]>,
+) -> Result<()> {
     let encryption = match (has_password(database), encryption) {
         (Some(false), _) => None,
         (_, Some(text)) => Some(String::from_utf8(text.to_vec()).context("Bad encryption.json")?),

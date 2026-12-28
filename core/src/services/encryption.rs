@@ -10,7 +10,7 @@ use base64::Engine;
 use duckdb::Connection;
 use serde::Serialize;
 
-use super::replace_database::finish_replacing_if_free;
+use super::replace_database::{finish_replacing_if_free, write_note, NOTE};
 use crate::adapters::duckdb::{
     base_config, check_key, ensure_encryption_support, is_encrypted_file, lock_database,
 };
@@ -182,6 +182,8 @@ impl EncryptionService {
         password: &str,
         backup_service: &super::BackupService,
     ) -> Result<EncryptResult> {
+        // If that was stopped halfway before. It can't be done anymore with the lock.
+        finish_replacing_if_free(&self.treeline_dir);
         // Held until the new file is in place. Without it, anything saved between
         // the export and the swap would be lost.
         backup_service.checkpoint()?;
@@ -198,6 +200,7 @@ impl EncryptionService {
 
         // Create backup first
         let backup = backup_service.archive(None)?;
+        reached(Step::BackedUp);
 
         // Generate salt (16 bytes like Python)
         use rand::Rng;
@@ -216,12 +219,9 @@ impl EncryptionService {
         let key = self.derive_key(password, &salt, &argon2_params)?;
         let key_hex = hex::encode(&key);
 
-        self.rewrite(&self.db_path, None, Some(&key_hex))?;
-
-        // Save encryption metadata
         let metadata = EncryptionMetadata::new_encrypted_with_params(salt_b64, argon2_params);
         let content = serde_json::to_string_pretty(&metadata)?;
-        crate::files::save(&self.encryption_file(), content)?;
+        self.replace(None, Some(&key_hex), Some(&content))?;
 
         // The way it's going to be opened from now on, with what was saved.
         self.derive_key_for_connection(password)
@@ -236,6 +236,7 @@ impl EncryptionService {
         // From here on nothing should be readable without the password. None of
         // this can fail the encryption, which is done.
         self.rewrite_hub_copy(None, Some(&key_hex));
+        reached(Step::HubCopy);
         if let Err(e) = backup_service.delete(&backup.name) {
             eprintln!("{e:#}"); // It's encrypted with the others instead.
         }
@@ -300,6 +301,37 @@ impl EncryptionService {
         Ok(())
     }
 
+    /// Give the database another key, or none, and replace `encryption.json` along with
+    /// it. If this gets stopped in between, whoever opens the database next does the
+    /// rest. The caller holds the lock.
+    fn replace(
+        &self,
+        key: Option<&str>,
+        new_key: Option<&str>,
+        encryption: Option<&str>,
+    ) -> Result<()> {
+        let new = self.rewritten(&self.db_path, key, new_key)?;
+        reached(Step::Copied);
+        let noted = fs::read(&new)
+            .context("Failed to read the new database")
+            .and_then(|new| write_note(&self.treeline_dir, &new, encryption.map(str::as_bytes)));
+        if let Err(e) = noted {
+            let _ = fs::remove_file(&new);
+            return Err(e);
+        }
+        reached(Step::Noted);
+        swap(&new, &self.db_path)?;
+        reached(Step::Replaced);
+        match encryption {
+            Some(text) => crate::files::save(&self.encryption_file(), text)?,
+            None => fs::remove_file(self.encryption_file())?,
+        }
+        reached(Step::Settled);
+        // Nothing is left to do.
+        let _ = fs::remove_file(self.treeline_dir.join(NOTE));
+        Ok(())
+    }
+
     /// Replace the database file with a copy that has another key, or none.
     ///
     /// The original stays in place until the copy is complete and every table in
@@ -311,6 +343,12 @@ impl EncryptionService {
         key: Option<&str>,
         new_key: Option<&str>,
     ) -> Result<()> {
+        let new = self.rewritten(path, key, new_key)?;
+        swap(&new, path)
+    }
+
+    /// Make that copy, and say where it is.
+    fn rewritten(&self, path: &Path, key: Option<&str>, new_key: Option<&str>) -> Result<PathBuf> {
         // Next to the original, so that swapping them is a single step.
         let new_path = path.with_extension("duckdb.new");
         let remove_new = || {
@@ -328,11 +366,13 @@ impl EncryptionService {
                 self.copy_to(path, &new_path, key, new_key, copy_parents_first)
                     .map_err(|_| first_error)
             });
-        copied
-            .and_then(|_| {
-                fs::rename(&new_path, path).context("Failed to replace the database file")
-            })
-            .inspect_err(|_| remove_new())
+        match copied {
+            Ok(()) => Ok(new_path),
+            Err(e) => {
+                remove_new();
+                Err(e)
+            }
+        }
     }
 
     fn copy_to(
@@ -373,6 +413,8 @@ impl EncryptionService {
         password: &str,
         backup_service: &super::BackupService,
     ) -> Result<EncryptResult> {
+        // If that was stopped halfway before. It can't be done anymore with the lock.
+        finish_replacing_if_free(&self.treeline_dir);
         // Held until the new file is in place. Without it, anything saved between
         // the export and the swap would be lost.
         backup_service.checkpoint()?;
@@ -429,12 +471,11 @@ impl EncryptionService {
 
         // Create backup first
         let backup = backup_service.archive(None)?;
+        reached(Step::BackedUp);
 
-        self.rewrite(&self.db_path, Some(&key_hex), None)?;
-
-        // Remove encryption metadata
-        fs::remove_file(&enc_file)?;
+        self.replace(Some(&key_hex), None, None)?;
         self.rewrite_hub_copy(Some(&key_hex), None);
+        reached(Step::HubCopy);
 
         Ok(EncryptResult {
             encrypted: false,
@@ -442,6 +483,30 @@ impl EncryptionService {
             unencrypted_backups: Vec::new(),
         })
     }
+}
+
+fn swap(new: &Path, path: &Path) -> Result<()> {
+    fs::rename(new, path)
+        .inspect_err(|_| {
+            let _ = fs::remove_file(new);
+        })
+        .context("Failed to replace the database file")
+}
+
+/// What happens one after the other. The tests pull the plug at each.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    BackedUp,
+    Copied,
+    Noted,
+    Replaced,
+    Settled,
+    HubCopy,
+}
+
+fn reached(_step: Step) {
+    #[cfg(test)]
+    tests::maybe_stop(_step);
 }
 
 /// Copy everything from `old` to `new`, letting DuckDB decide the order. Handles
@@ -534,7 +599,139 @@ pub struct EncryptResult {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
     use super::*;
+    use crate::adapters::duckdb::DuckDbRepository;
+    use crate::services::BackupService;
+
+    thread_local!(static STOP_AT: Cell<Option<Step>> = const { Cell::new(None) });
+
+    pub(super) fn maybe_stop(step: Step) {
+        if STOP_AT.get() == Some(step) {
+            STOP_AT.set(None);
+            panic!("the plug was pulled");
+        }
+    }
+
+    const PASSWORD: &str = "correct horse";
+
+    struct Computer(tempfile::TempDir);
+
+    impl Computer {
+        fn new() -> Self {
+            let computer = Self(tempfile::tempdir().unwrap());
+            let repo = DuckDbRepository::new(&computer.db(), None).unwrap();
+            repo.ensure_schema().unwrap();
+            repo.execute_sql("CREATE TABLE mine AS SELECT 42 AS n")
+                .unwrap();
+            repo.checkpoint().unwrap();
+            drop(repo);
+            // As if it synced with a hub
+            fs::copy(
+                computer.db(),
+                computer.0.path().join(".treeline.base.duckdb"),
+            )
+            .unwrap();
+            computer
+        }
+
+        fn db(&self) -> PathBuf {
+            self.0.path().join("treeline.duckdb")
+        }
+
+        fn encryption(&self) -> EncryptionService {
+            EncryptionService::new(self.0.path().into(), self.db())
+        }
+
+        fn backups(&self) -> BackupService {
+            BackupService::new(self.0.path().into(), "treeline.duckdb".into())
+        }
+
+        /// Open it the way everything does, and see whether it's all there.
+        fn opens(&self) -> Result<()> {
+            let encryption = self.encryption();
+            let key = match encryption.is_encrypted()? {
+                true => Some(encryption.derive_key_for_connection(PASSWORD)?),
+                false => None,
+            };
+            let repo = DuckDbRepository::new(&self.db(), key.as_deref())?;
+            repo.ensure_schema()?;
+            let found = repo.execute_query("SELECT n FROM mine")?;
+            anyhow::ensure!(found.rows[0][0] == 42);
+            // Somebody works with it before anything else happens
+            repo.execute_sql("CREATE OR REPLACE TABLE more AS SELECT 1 AS n")?;
+            Ok(())
+        }
+
+        fn stop_at(&self, step: Step, encrypt: bool) {
+            STOP_AT.set(Some(step));
+            let stopped = catch_unwind(AssertUnwindSafe(|| self.change(encrypt)));
+            assert!(stopped.is_err(), "{step:?} never came");
+        }
+
+        fn change(&self, encrypt: bool) -> Result<EncryptResult> {
+            let (encryption, backups) = (self.encryption(), self.backups());
+            match encrypt {
+                true => encryption.encrypt(PASSWORD, &backups),
+                false => encryption.decrypt(PASSWORD, &backups),
+            }
+        }
+    }
+
+    #[test]
+    fn pulling_the_plug_while_turning_the_password_on_or_off() {
+        let steps = [
+            Step::BackedUp,
+            Step::Copied,
+            Step::Noted,
+            Step::Replaced,
+            Step::Settled,
+            Step::HubCopy,
+        ];
+        for on in [true, false] {
+            for step in steps {
+                let case = format!("password on: {on}, stopped at {step:?}");
+                let computer = Computer::new();
+                if !on {
+                    computer.change(true).unwrap();
+                }
+                computer.stop_at(step, on);
+                let done = matches!(step, Step::Replaced | Step::Settled | Step::HubCopy);
+                // The other way right after that, without opening it first
+                let other = Computer(tempfile::tempdir().unwrap());
+                for file in fs::read_dir(computer.0.path()).unwrap().flatten() {
+                    if file.file_type().unwrap().is_file() {
+                        fs::copy(file.path(), other.0.path().join(file.file_name())).unwrap();
+                    }
+                }
+                other
+                    .change(on != done)
+                    .unwrap_or_else(|e| panic!("{case}, then the other way: {e:#}"));
+                other.opens().unwrap();
+                assert_eq!(other.encryption().is_encrypted().unwrap(), on != done);
+
+                computer.opens().unwrap_or_else(|e| panic!("{case}: {e:#}"));
+                let encrypted = computer.encryption().is_encrypted().unwrap();
+                assert_eq!(encrypted, on == done, "{case}");
+                assert_eq!(is_encrypted_file(&computer.db()), encrypted, "{case}");
+                assert!(!computer.0.path().join(NOTE).exists(), "{case}");
+
+                // Everything goes on from there, also in the other direction.
+                computer.change(!encrypted).unwrap();
+                computer.opens().unwrap();
+                computer.change(encrypted).unwrap();
+                computer.opens().unwrap();
+                for backup in computer.backups().list().unwrap() {
+                    computer.backups().restore(&backup.name).unwrap();
+                    computer
+                        .opens()
+                        .unwrap_or_else(|e| panic!("{case}, {}: {e:#}", backup.name));
+                }
+            }
+        }
+    }
 
     #[test]
     fn compare_notices_any_difference() {
