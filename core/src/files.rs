@@ -82,8 +82,15 @@ mod tests {
                 }
             });
             while !writer.is_finished() {
-                let text = std::fs::read_to_string(&path).unwrap();
-                assert!(texts.contains(&text), "{} bytes", text.len());
+                match std::fs::read_to_string(&path) {
+                    // Windows can refuse it for a moment, but it's never half of one.
+                    Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    }
+                    text => {
+                        let text = text.unwrap();
+                        assert!(texts.contains(&text), "{} bytes", text.len());
+                    }
+                }
             }
         });
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
