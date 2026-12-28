@@ -4,6 +4,8 @@
 //! rows are the same thing, what's only bookkeeping, and which changes belong
 //! together. Nobody is asked about anything they didn't do themselves.
 
+mod structure;
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -195,6 +197,8 @@ impl Files {
             let path = path.display().to_string().replace('\'', "''");
             conn.execute_batch(&format!("ATTACH '{path}' AS {name}{key}"))?;
         }
+
+        structure::align(&conn)?;
 
         let same = same_from_bank(&conn, "sys_accounts", "account_id")?;
         conn.execute_batch(
@@ -787,6 +791,10 @@ impl Ask {
 
     /// Decide what nobody needs to be asked about.
     fn settle(&self, table: &TableRef, conflict: Diff3Conflict) -> Option<Side> {
+        // Both updated Treeline or a plugin, at different times
+        if ["sys_migrations", "schema_migrations"].contains(&table.name.as_str()) {
+            return Some(Side::B);
+        }
         match conflict {
             Diff3Conflict::Column {
                 key,

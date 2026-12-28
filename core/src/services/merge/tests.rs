@@ -669,6 +669,122 @@ fn an_account_renamed_on_both_is_a_question_but_its_balance_isnt() {
     );
 }
 
+/// The first version of a plugin
+const GOALS: &str = "CREATE SCHEMA plugin_goals;
+    CREATE TABLE plugin_goals.schema_migrations (version INTEGER PRIMARY KEY, name VARCHAR, executed_at TIMESTAMP);
+    INSERT INTO plugin_goals.schema_migrations VALUES (1, 'first', '2026-01-01');
+    CREATE TABLE plugin_goals.goals (id VARCHAR PRIMARY KEY, name VARCHAR, target DECIMAL(15,2));
+    CREATE VIEW plugin_goals.doctor AS SELECT count(*) AS goals FROM plugin_goals.goals;
+    INSERT INTO plugin_goals.goals VALUES ('house', 'House', 100), ('bike', 'Bike', 200)";
+
+/// The second, which the app sets up when it starts
+const GOALS_2: &str = "INSERT INTO plugin_goals.schema_migrations VALUES (2, 'second', now()::TIMESTAMP);
+    ALTER TABLE plugin_goals.goals ADD COLUMN currency VARCHAR;
+    ALTER TABLE plugin_goals.goals ADD COLUMN done BOOLEAN DEFAULT false;
+    CREATE TABLE plugin_goals.icons (id VARCHAR PRIMARY KEY, icon VARCHAR DEFAULT 'star', tags VARCHAR[] DEFAULT []);
+    CREATE INDEX icons_by_icon ON plugin_goals.icons(icon);
+    CREATE OR REPLACE VIEW plugin_goals.a_needs_z AS SELECT * FROM plugin_goals.goals;
+    CREATE OR REPLACE VIEW plugin_goals.zz AS SELECT currency FROM plugin_goals.goals;
+    CREATE OR REPLACE VIEW plugin_goals.a_needs_z AS SELECT count(*) AS n FROM plugin_goals.zz;
+    CREATE MACRO plugin_goals.of(c) AS TABLE SELECT id FROM plugin_goals.goals WHERE currency = c ORDER BY id;
+    CREATE OR REPLACE VIEW plugin_goals.doctor AS SELECT count(currency) AS goals FROM plugin_goals.goals";
+
+/// A plugin (or Treeline) was updated on one side only. That can't be a reason not to
+/// sync, and what the update set up has to be there afterwards: it isn't done again.
+#[test]
+fn a_plugin_updated_on_one_side_works_on_both() {
+    for (key, hub_is_updated) in [(None, true), (None, false), (Some("6b6579"), false)] {
+        let first = Device::new(key);
+        first.sql(GOALS);
+        let (base, updated, other) = (first.copy(), first.copy(), first.copy());
+        updated.sql(GOALS_2);
+        updated.sql(
+            "UPDATE plugin_goals.goals SET currency = 'BRL', done = true WHERE id = 'house';
+             INSERT INTO plugin_goals.goals VALUES ('rio', 'Rio', 300, 'BRL', false);
+             INSERT INTO plugin_goals.icons (id) VALUES ('rio')",
+        );
+        other.sql(
+            "UPDATE plugin_goals.goals SET target = 250 WHERE id = 'bike';
+             INSERT INTO plugin_goals.goals VALUES ('car', 'Car', 400)",
+        );
+        let merged = match hub_is_updated {
+            true => merged(&base, &other, &updated),
+            false => merged(&base, &updated, &other),
+        };
+        let says = |sql: &str, expected: &[&str]| assert_eq!(merged.rows(sql), expected, "{sql}");
+        says(
+            "SELECT id, target::INTEGER, currency, done FROM plugin_goals.goals ORDER BY id",
+            &[
+                "bike 250 null false",
+                "car 400 null false",
+                "house 100 BRL true",
+                "rio 300 BRL false",
+            ],
+        );
+        says(
+            "SELECT max(version) FROM plugin_goals.schema_migrations",
+            &["2"],
+        );
+        says("SELECT * FROM plugin_goals.doctor", &["2"]);
+        says("SELECT * FROM plugin_goals.a_needs_z", &["4"]);
+        says("SELECT * FROM plugin_goals.of('BRL')", &["house", "rio"]);
+        says(
+            "SELECT count(*) FROM duckdb_indexes() WHERE index_name = 'icons_by_icon'",
+            &["1"],
+        );
+        // What the plugin does next also counts on what it set up.
+        merged.sql(
+            "INSERT INTO plugin_goals.icons (id) VALUES ('car');
+             INSERT INTO plugin_goals.goals (id) VALUES ('new');
+             INSERT INTO plugin_goals.icons (id) VALUES ('car') ON CONFLICT (id) DO NOTHING",
+        );
+        says(
+            "SELECT id, icon, len(tags) FROM plugin_goals.icons ORDER BY id",
+            &["car star 0", "rio star 0"],
+        );
+        says(
+            "SELECT done FROM plugin_goals.goals WHERE id = 'new'",
+            &["false"],
+        );
+    }
+}
+
+#[test]
+fn a_plugin_updated_on_both_sides_is_no_question() {
+    let first = Device::new(None);
+    first.sql(GOALS);
+    let (base, local, hub) = (first.copy(), first.copy(), first.copy());
+    for (device, name) in [(&local, "Rio"), (&hub, "Car")] {
+        device.sql(GOALS_2);
+        device.sql(&format!(
+            "INSERT INTO plugin_goals.goals VALUES ('{name}', '{name}', 300, 'BRL', false)"
+        ));
+    }
+    let merged = merged(&base, &local, &hub);
+    assert_eq!(merged.rows("SELECT * FROM plugin_goals.doctor"), ["2"]);
+    assert_eq!(
+        merged.rows("SELECT * FROM plugin_goals.of('BRL')"),
+        ["Car", "Rio"]
+    );
+}
+
+/// What only one side has, and what one side removed
+#[test]
+fn views_and_tables_somebody_made_or_removed() {
+    let first = Device::new(None);
+    first.sql("CREATE TABLE old (id INTEGER); CREATE VIEW mine AS SELECT 1 AS n");
+    let (base, local, hub) = (first.copy(), first.copy(), first.copy());
+    local.sql("CREATE OR REPLACE VIEW mine AS SELECT 2 AS n; DROP TABLE old; CREATE TABLE a (n INTEGER); INSERT INTO a VALUES (7)");
+    hub.sql(
+        "CREATE VIEW theirs AS SELECT 3 AS n; CREATE TABLE b (n INTEGER); INSERT INTO b VALUES (8)",
+    );
+    let merged = merged(&base, &local, &hub);
+    let all = "SELECT mine.n, theirs.n, a.n, b.n FROM mine, theirs, a, b";
+    assert_eq!(merged.rows(all), ["2 3 7 8"]);
+    let old = "SELECT count(*) FROM duckdb_tables() WHERE table_name = 'old'";
+    assert_eq!(merged.rows(old), ["0"]);
+}
+
 #[test]
 fn a_duplicate_from_before_stays_as_it_is() {
     let (base, local, hub) = start();
