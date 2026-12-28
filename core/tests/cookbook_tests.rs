@@ -186,6 +186,57 @@ fn what_changed_since_finds_each_kind_of_change() {
     assert_eq!(rows[0][3].as_f64(), Some(-25.0));
 }
 
+/// The page's first block after this heading
+fn recipe(heading: &str) -> String {
+    let markdown = std::fs::read_to_string(cookbook_path()).unwrap();
+    let after = markdown.split(&format!("\n## {heading}\n")).nth(1).unwrap();
+    extract_sql_blocks(after).remove(0)
+}
+
+#[test]
+fn net_worth_never_adds_different_currencies() {
+    let dir = TempDir::new().unwrap();
+    let repo = DuckDbRepository::new(&dir.path().join("treeline.duckdb"), None).unwrap();
+    repo.ensure_schema().unwrap();
+    repo.execute_sql(
+        "INSERT INTO sys_accounts (account_id, name, classification, currency) VALUES
+             ('usd', 'Checking', 'asset', 'USD'), ('card', 'Card', 'liability', 'USD'),
+             ('eur', 'N26', 'asset', 'EUR'), ('brl', 'Nubank', 'asset', 'BRL');
+         INSERT INTO sys_balance_snapshots (snapshot_id, account_id, balance, snapshot_time, source)
+         SELECT uuid(), * FROM (VALUES
+             ('usd', 900, TIMESTAMP '2026-04-10'), ('usd', 1000, TIMESTAMP '2026-05-10'),
+             ('card', -300, TIMESTAMP '2026-05-11'),
+             ('eur', 5000, TIMESTAMP '2026-04-20'),
+             ('brl', 9000, TIMESTAMP '2026-05-02'), ('brl', 10000.5, TIMESTAMP '2026-05-20')
+         ) AS v(account_id, balance, snapshot_time) CROSS JOIN (SELECT 'manual')",
+    )
+    .unwrap();
+    let rows = |heading: &str| -> Vec<String> {
+        let result = repo.execute_query(&recipe(heading)).unwrap();
+        let text = |v: &serde_json::Value| {
+            v.as_str()
+                .map_or(v.to_string(), |s| s[..7.min(s.len())].into())
+        };
+        let rows = result.rows.iter();
+        rows.map(|row| row.iter().map(text).collect::<Vec<_>>().join(" "))
+            .collect()
+    };
+    assert_eq!(
+        rows("Net worth right now"),
+        ["BRL 10000.5", "EUR 5000.0", "USD 700.0"]
+    );
+    assert_eq!(
+        rows("Net worth over time"),
+        [
+            "2026-04 EUR 5000.0",
+            "2026-04 USD 900.0",
+            "2026-05 BRL 10000.5",
+            "2026-05 EUR 5000.0",
+            "2026-05 USD 700.0",
+        ]
+    );
+}
+
 #[test]
 fn cookbook_net_worth_matches_demo_snapshots() {
     let dir = TempDir::new().unwrap();

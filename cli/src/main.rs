@@ -107,7 +107,7 @@ enum Commands {
         /// Account type (used with --create-if-not-exists, e.g. depository, credit)
         #[arg(long)]
         account_type: Option<String>,
-        /// Currency code (used with --create-if-not-exists, default: USD)
+        /// Currency code (used with --create-if-not-exists, default: the one from Settings)
         #[arg(long)]
         currency: Option<String>,
         /// Preview without importing

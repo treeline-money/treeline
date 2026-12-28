@@ -8,11 +8,11 @@ use colored::Colorize;
 use comfy_table::{ContentArrangement, Table};
 use rust_decimal::Decimal;
 use tempfile::NamedTempFile;
-use treeline_core::config::ColumnMappings;
+use treeline_core::config::{ColumnMappings, Config};
 use treeline_core::services::import::{ImportOptions, ImportResult, NumberFormat};
 use treeline_core::services::{AccountFields, AccountService};
 
-use super::get_context;
+use super::{get_context, get_treeline_dir};
 
 pub fn run(
     file: &str,
@@ -148,7 +148,7 @@ pub fn run(
         Some(id) => id,
         None => AccountService::new(ctx.repository.clone()).create(
             AccountFields::new(account, account_type),
-            currency.unwrap_or("USD"),
+            currency.unwrap_or(&Config::load(&get_treeline_dir())?.currency),
             None,
         )?,
     };

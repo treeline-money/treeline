@@ -891,7 +891,8 @@ impl DuckDbRepository {
         self.with_connection_write(|conn| {
             let changed = conn.execute(
                 "UPDATE sys_accounts SET name = ?, nickname = ?, institution_name = ?,
-                        account_type = ?, classification = ?, updated_at = ?
+                        account_type = ?, classification = ?, currency = coalesce(?, currency),
+                        updated_at = ?
                  WHERE account_id = ?",
                 params![
                     fields.name,
@@ -899,6 +900,7 @@ impl DuckDbRepository {
                     fields.institution_name,
                     fields.account_type,
                     fields.classification,
+                    fields.currency,
                     Utc::now().to_rfc3339(),
                     id,
                 ],
@@ -948,7 +950,9 @@ impl DuckDbRepository {
                 nickname = COALESCE(sys_accounts.nickname, EXCLUDED.nickname),
                 account_type = COALESCE(sys_accounts.account_type, EXCLUDED.account_type),
                 classification = COALESCE(sys_accounts.classification, EXCLUDED.classification),
-                currency = EXCLUDED.currency,
+                -- Not if the bank didn't say. Then it's only a guess.
+                currency = CASE WHEN coalesce(EXCLUDED.sf_currency, EXCLUDED.lf_currency) IS NULL
+                                THEN sys_accounts.currency ELSE EXCLUDED.currency END,
                 external_ids = EXCLUDED.external_ids,
                 institution_name = COALESCE(EXCLUDED.institution_name, sys_accounts.institution_name),
                 institution_url = COALESCE(EXCLUDED.institution_url, sys_accounts.institution_url),

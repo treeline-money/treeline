@@ -137,3 +137,28 @@ fn a_name_two_accounts_have_doesnt_make_a_third_one() {
     assert!(said.contains("Multiple accounts match"), "{said}");
     assert_eq!(tl.number("SELECT count(*) FROM sys_accounts"), 2);
 }
+
+#[test]
+fn a_new_account_has_the_currency_you_name_or_the_one_from_settings() {
+    let csv = "Date,Amount\n2026-04-01,-9.00\n";
+    let settings = r#"{"app": {"currency": "EUR"}}"#;
+    for (settings, args, expected) in [
+        (None, &[][..], "USD"),
+        (Some("{}"), &[], "USD"),
+        (Some(settings), &[], "EUR"),
+        (Some(settings), &["--currency", "brl"], "BRL"),
+    ] {
+        let tl = Treeline::new();
+        if let Some(settings) = settings {
+            std::fs::write(tl.path().join("settings.json"), settings).unwrap();
+        }
+        let out = import(&tl, csv, args);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(tl.value("SELECT currency FROM sys_accounts"), expected);
+    }
+
+    let tl = Treeline::new();
+    let out = import(&tl, csv, &["--currency", "euros"]);
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(tl.number("SELECT count(*) FROM sys_accounts"), 0);
+}

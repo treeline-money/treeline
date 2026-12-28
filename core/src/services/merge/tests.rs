@@ -786,6 +786,38 @@ fn views_and_tables_somebody_made_or_removed() {
 }
 
 #[test]
+fn a_currency_thats_changed_on_one_side_goes_to_the_other() {
+    let base = start().0;
+    let service = |device: &Device| AccountService::new(device.repo.clone());
+    let cash = service(&base)
+        .create(AccountFields::new("Cash", None), "USD", None)
+        .unwrap();
+    let change = |device: &Device, name: &str, currency: &str| {
+        let fields = AccountFields {
+            currency: Some(currency.into()),
+            ..AccountFields::new(name, None)
+        };
+        service(device).edit(&cash, fields).unwrap();
+    };
+    let (local, hub) = (base.copy(), base.copy());
+    change(&local, "Cash", "BRL");
+    hub.sync("ACT", &NEW);
+    let currency = "SELECT currency FROM sys_accounts WHERE name = 'Cash'";
+    assert_eq!(merged(&base, &local, &hub).rows(currency), ["BRL"]);
+    assert_eq!(merged(&base, &hub, &local).rows(currency), ["BRL"]);
+
+    change(&hub, "Cash", "BRL");
+    assert_eq!(merged(&base, &local, &hub).rows(currency), ["BRL"]);
+    change(&hub, "Cash", "EUR");
+    assert_eq!(
+        questions(&compare(&base, &local, &hub)),
+        ["sys_accounts: currency"]
+    );
+    let kept = decided(&base, &local, &hub, Side::B);
+    assert_eq!(kept.rows(currency), ["EUR"]);
+}
+
+#[test]
 fn a_duplicate_from_before_stays_as_it_is() {
     let (base, local, hub) = start();
     let twice = "INSERT INTO sys_transactions

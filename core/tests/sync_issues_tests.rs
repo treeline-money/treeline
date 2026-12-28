@@ -14,6 +14,9 @@ use treeline_core::services::SyncService;
 struct State {
     status_3002: String,
     tx_status_3001: u16,
+    /// For a bank that only says which currency it is along with the balance
+    currency_of_balance: Option<&'static str>,
+    no_balance: bool,
 }
 
 /// Fake Lunch Flow with accounts 3001 and 3002 at "Fidelity".
@@ -44,12 +47,15 @@ fn fake_lunchflow(state: Arc<Mutex<State>>) -> String {
                     let st = state.lock().unwrap();
                     match parts.as_slice() {
                         ["accounts"] => {
-                            let acct = |id: i64, status: &str| serde_json::json!({"id": id, "name": format!("Account {id}"), "institution_name": "Fidelity", "currency": "USD", "status": status});
+                            let acct = |id: i64, status: &str| serde_json::json!({"id": id, "name": format!("Account {id}"), "institution_name": "Fidelity", "currency": st.currency_of_balance.is_none().then_some("USD"), "status": status});
                             (200, serde_json::json!({"accounts": [acct(3001, "ACTIVE"), acct(3002, &st.status_3002)], "total": 2}).to_string())
+                        }
+                        ["accounts", _, "balance"] if st.no_balance => {
+                            (503, r#"{"error":"x","message":"x"}"#.to_string())
                         }
                         ["accounts", _, "balance"] => (
                             200,
-                            r#"{"balance":{"amount":10.0,"currency":"USD"}}"#.to_string(),
+                            serde_json::json!({"balance": {"amount": 10.0, "currency": st.currency_of_balance.unwrap_or("USD")}}).to_string(),
                         ),
                         ["accounts", "3001", "transactions"] if st.tx_status_3001 != 200 => (
                             st.tx_status_3001,
@@ -76,6 +82,7 @@ fn sync_reports_structured_issues_with_accounts() {
     let state = Arc::new(Mutex::new(State {
         status_3002: "ACTIVE".into(),
         tx_status_3001: 200,
+        ..State::default()
     }));
     let base = fake_lunchflow(state.clone());
     let sync = SyncService::new(repo.clone(), temp.path().to_path_buf());
@@ -127,6 +134,34 @@ fn sync_reports_structured_issues_with_accounts() {
         result.provider_warnings,
         "each warning has its issue"
     );
+}
+
+#[test]
+fn an_account_keeps_its_currency_when_the_bank_doesnt_say() {
+    let temp = TempDir::new().unwrap();
+    let repo = Arc::new(DuckDbRepository::new(&temp.path().join("treeline.duckdb"), None).unwrap());
+    repo.ensure_schema().unwrap();
+    let state = Arc::new(Mutex::new(State {
+        status_3002: "ACTIVE".into(),
+        tx_status_3001: 200,
+        currency_of_balance: Some("EUR"),
+        no_balance: false,
+    }));
+    let base = fake_lunchflow(state.clone());
+    let sync = SyncService::new(repo.clone(), temp.path().to_path_buf());
+    sync.setup_lunchflow("test-key", Some(&base)).unwrap();
+    let currencies = || {
+        sync.sync(Some("lunchflow"), false, false, None).unwrap();
+        let accounts = repo.get_accounts().unwrap().into_iter();
+        accounts.map(|a| a.currency).collect::<Vec<_>>()
+    };
+    assert_eq!(currencies(), ["EUR", "EUR"]);
+    state.lock().unwrap().no_balance = true;
+    assert_eq!(currencies(), ["EUR", "EUR"]);
+    // But what it does say counts.
+    state.lock().unwrap().no_balance = false;
+    state.lock().unwrap().currency_of_balance = Some("BRL");
+    assert_eq!(currencies(), ["BRL", "BRL"]);
 }
 
 /// A provider API that answers every request with `code`.

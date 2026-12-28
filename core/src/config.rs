@@ -97,9 +97,13 @@ impl HubConfig {
 }
 
 /// Treeline configuration (simplified view of settings)
+const DEFAULT_CURRENCY: &str = "USD";
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub demo_mode: bool,
+    /// The one from Settings, for accounts that don't have one yet
+    pub currency: String,
     pub import_profiles: HashMap<String, ImportProfile>,
     /// As they were loaded, to save only what changed since
     loaded_profiles: HashMap<String, ImportProfile>,
@@ -109,6 +113,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             demo_mode: false,
+            currency: DEFAULT_CURRENCY.to_string(),
             import_profiles: HashMap::new(),
             loaded_profiles: HashMap::new(),
         }
@@ -143,8 +148,10 @@ impl Config {
             _ => settings["app"]["demoMode"].as_bool().unwrap_or(false),
         };
 
+        let currency = settings["app"]["currency"].as_str();
         Ok(Self {
             demo_mode,
+            currency: currency.unwrap_or(DEFAULT_CURRENCY).to_string(),
             loaded_profiles: import_profiles.clone(),
             import_profiles,
         })

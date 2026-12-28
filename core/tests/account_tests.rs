@@ -14,6 +14,7 @@ fn fields(name: &str, classification: &str) -> AccountFields {
         institution_name: Some(" O'Neill ".to_string()),
         account_type: None,
         classification: classification.to_string(),
+        currency: None,
     }
 }
 
@@ -103,4 +104,98 @@ fn whats_changed_is_checked_first() {
         .is_err());
     balances.delete(&saved[0].id.to_string()).unwrap();
     assert!(repo.get_balance_snapshots(Some(&id)).unwrap().is_empty());
+}
+
+fn in_currency(name: &str, currency: &str) -> AccountFields {
+    AccountFields {
+        currency: Some(currency.to_string()),
+        ..fields(name, "asset")
+    }
+}
+
+#[test]
+fn an_account_can_have_another_currency_than_settings() {
+    let (_dir, repo) = database(None);
+    let service = AccountService::new(repo.clone());
+    let currency = |id: &str| repo.get_account_by_id(id).unwrap().unwrap().currency;
+
+    let id = service
+        .create(in_currency("Nubank", " brl "), "EUR", None)
+        .unwrap();
+    assert_eq!(currency(&id), "BRL");
+    // Not chosen, or cleared
+    for nothing in [None, Some(" ".to_string())] {
+        let nothing = AccountFields {
+            currency: nothing,
+            ..fields("N26", "asset")
+        };
+        let other = service.create(nothing.clone(), "eur", None).unwrap();
+        assert_eq!(currency(&other), "EUR");
+        service.edit(&id, nothing).unwrap();
+        assert_eq!(currency(&id), "BRL", "it wasn't changed");
+    }
+
+    let balance = BalanceService::new(repo.clone());
+    balance.add(&id, "100".parse().unwrap(), day()).unwrap();
+    service.edit(&id, in_currency("Nubank", "eur")).unwrap();
+    assert_eq!(currency(&id), "EUR");
+    // It's what the amounts are in. They stay the same.
+    let balances = repo.get_balance_snapshots(Some(&id)).unwrap();
+    assert_eq!(balances[0].balance.to_string(), "100.00");
+
+    for wrong in [
+        "EURO",
+        "E",
+        "€",
+        "E1R",
+        "EU ",
+        "ÉUR",
+        "https://example.com/miles",
+    ] {
+        assert!(
+            service.edit(&id, in_currency("x", wrong)).is_err(),
+            "{wrong}"
+        );
+        assert!(service
+            .create(in_currency("x", wrong), "USD", None)
+            .is_err());
+    }
+    assert_eq!(currency(&id), "EUR");
+}
+
+/// Every sync gets it from there again.
+#[test]
+fn the_bank_says_what_currency_its_accounts_have() {
+    let (_dir, repo) = database(None);
+    let service = AccountService::new(repo.clone());
+    for bank in ["sf_id", "lf_id"] {
+        let id = service
+            .create(in_currency(bank, "BRL"), "USD", None)
+            .unwrap();
+        repo.execute_sql(&format!(
+            "UPDATE sys_accounts SET {bank} = 'A1' WHERE account_id = '{id}'"
+        ))
+        .unwrap();
+        let error = service.edit(&id, in_currency("Mine", "EUR")).unwrap_err();
+        assert!(error.to_string().contains("bank"), "{error}");
+        let account = repo.get_account_by_id(&id).unwrap().unwrap();
+        assert_eq!(
+            (account.name.as_str(), account.currency.as_str()),
+            (bank, "BRL")
+        );
+
+        // Everything else can be changed.
+        for same in [None, Some("BRL".to_string())] {
+            let renamed = AccountFields {
+                currency: same,
+                ..fields("Mine", "asset")
+            };
+            service.edit(&id, renamed).unwrap();
+            let account = repo.get_account_by_id(&id).unwrap().unwrap();
+            assert_eq!(
+                (account.name.as_str(), account.currency.as_str()),
+                ("Mine", "BRL")
+            );
+        }
+    }
 }
