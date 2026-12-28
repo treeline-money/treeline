@@ -432,19 +432,6 @@ fn what_both_did_with_an_imported_transaction_comes_together() {
     let days = "SELECT transaction_date::VARCHAR FROM transactions WHERE amount = -12";
     assert_eq!(merged(&base, &local, &hub).rows(days), ["2026-05-04"]);
 
-    // Another one that already has the same id on both
-    let both = "INSERT INTO sys_transactions
-                SELECT t.* REPLACE ('both' AS transaction_id, 'both' AS csv_batch_id, NULL AS deleted_at)
-                FROM sys_transactions t WHERE description = 'Coffee' LIMIT 1";
-    for device in [&local, &hub] {
-        device.sql(both);
-    }
-    let coffees = "SELECT count(*) FROM transactions WHERE description = 'Coffee'";
-    assert_eq!(merged(&base, &local, &hub).rows(coffees), ["2"]);
-    for device in [&local, &hub] {
-        device.sql("DELETE FROM sys_transactions WHERE transaction_id = 'both'");
-    }
-
     // Changed so much on both that nobody can tell what it was: both stay.
     let (before, there) = (local.copy(), hub.copy());
     before.change("Climbing", "Climbing", -11, 3);
@@ -456,6 +443,28 @@ fn what_both_did_with_an_imported_transaction_comes_together() {
     assert_eq!(result.seen(), expected);
     let result = decided(&base, &local, &hub, Side::B);
     assert_eq!(result.seen()[2], "Rent -50 [bills]");
+}
+
+#[test]
+fn what_both_have_already_isnt_mixed_up_with_what_one_imported() {
+    let (account, [base, local, hub]) = start_with_files();
+    local.import(
+        &account,
+        "Date,Description,Amount,Balance\n2026-05-01,Coffee,-3.50,96.50\n",
+    );
+    let fingerprint = local.rows("SELECT csv_fingerprint FROM sys_transactions");
+    // The same id on both, one that's always the last in line
+    for device in [&local, &hub] {
+        device.sql(&format!(
+            "INSERT INTO sys_transactions (transaction_id, account_id, amount, description,
+                 transaction_date, posted_date, csv_fingerprint, csv_batch_id)
+             VALUES ('zzz', '{account}', -3.5, 'Coffee', '2026-05-01', '2026-05-01', '{}', 'b')",
+            fingerprint[0]
+        ));
+    }
+    let ids = "SELECT transaction_id FROM sys_transactions ORDER BY 1";
+    assert_eq!(merged(&base, &local, &hub).rows(ids), local.rows(ids));
+    assert_eq!(merged(&base, &hub, &local).rows(ids), local.rows(ids));
 }
 
 #[test]
