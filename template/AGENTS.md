@@ -68,9 +68,10 @@ Views receive `sdk` via props:
 | `sdk.state.read/write()` | Ephemeral runtime state |
 | `sdk.modKey` | "Cmd" on Mac, "Ctrl" on Windows |
 | `sdk.formatShortcut(shortcut)` | Format "mod+p" to platform display |
-| `sdk.currency.format(amount)` | Format as currency (e.g., "$1,234.56") |
+| `sdk.currency.format(amount, currency?)` | Format as currency (e.g., "$1,234.56"), the user's own if you don't say which |
 | `sdk.currency.formatCompact(amount)` | Compact format (e.g., "$1.2M") |
 | `sdk.currency.getUserCurrency()` | Get user's currency code |
+| `loadCurrencies(sdk, "transactions")` | The currencies to choose from (import it from the SDK) |
 
 ## Database Schema
 
@@ -125,10 +126,10 @@ SELECT description, amount, posted_date, account_name
 FROM transactions ORDER BY posted_date DESC LIMIT 20
 
 -- Monthly spending by account
-SELECT account_name, SUM(-amount) as spent
+SELECT account_name, currency, SUM(-amount) as spent
 FROM transactions
-WHERE amount < 0 AND posted_date >= DATE_TRUNC('month', CURRENT_DATE)
-GROUP BY account_name ORDER BY spent DESC
+WHERE amount < 0 AND posted_date >= DATE_TRUNC('month', now()::TIMESTAMP)
+GROUP BY account_name, currency ORDER BY spent DESC
 
 -- Transaction count per tag
 SELECT UNNEST(tags) as tag, COUNT(*) as cnt
@@ -230,8 +231,39 @@ try {
 ### Format currency
 ```typescript
 const formatted = sdk.currency.format(1234.56); // "$1,234.56"
+const euros = sdk.currency.format(1234.56, "EUR"); // "€1,234.56"
 const compact = sdk.currency.formatCompact(1234567); // "$1.2M"
 ```
+
+### Accounts in different currencies
+Each account has a `currency`, and so do its transactions. There are no exchange rates, so
+**never add different currencies together**. Show one at a time instead. The SDK has what
+you need for that, and with only one currency nothing changes:
+
+```svelte
+<script lang="ts">
+  import { loadCurrencies } from "@treeline-money/plugin-sdk";
+  import CurrencyTabs from "@treeline-money/plugin-sdk/CurrencyTabs.svelte";
+
+  let currencies = $state<string[]>([]);
+  let chosen = $state<string | null>(null);
+  let currency = $derived(chosen ?? currencies[0]);
+
+  async function loadData() {
+    currencies = await loadCurrencies(sdk, "transactions");
+    const rows = await sdk.sql(
+      "SELECT SUM(-amount) AS spent FROM transactions WHERE amount < 0 AND currency = ?",
+      [currency]
+    );
+  }
+</script>
+
+<CurrencyTabs {currencies} current={currency} onchoose={(c) => { chosen = c; loadData(); }} />
+```
+
+If people enter amounts in your plugin, give that table a `currency VARCHAR` column and
+name it: `loadCurrencies(sdk, "transactions", ["plugin_my_plugin.items"])`. It stays empty
+until there are several currencies. Then every row without one gets the user's own.
 
 ### Parameterized queries
 ```typescript
@@ -254,6 +286,8 @@ icon: "target"
 ## Don't Do
 
 - Don't write to tables not in your permissions (will throw error)
+- Don't add up amounts without looking at their `currency`
+- Don't use `CURRENT_DATE` — it isn't available, `now()::TIMESTAMP::DATE` is
 - Don't hardcode colors — use CSS variables and `.tl-*` classes
 - Don't bundle heavy dependencies (keep plugins lightweight)
 - Don't use `sdk.execute()` for SELECT queries (use `sdk.sql()` or `sdk.query()`)

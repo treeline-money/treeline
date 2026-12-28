@@ -77,6 +77,132 @@ fn every_cookbook_query_runs_against_the_demo_database() {
     );
 }
 
+/// The other pages with queries somebody can copy
+const OTHER_PAGES: [&str; 3] = [
+    "ai-agents/example-workflows.mdx",
+    "desktop-app/query.mdx",
+    "plugins/creating-plugins.mdx",
+];
+
+/// Every block that reads data, without comments and the values people have to fill in
+fn queries() -> Vec<String> {
+    let docs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../docs/src/content/docs");
+    let pages = ["ai-agents/query-cookbook.mdx"].iter().chain(&OTHER_PAGES);
+    pages
+        .flat_map(|page| extract_sql_blocks(&std::fs::read_to_string(docs.join(page)).unwrap()))
+        .flat_map(|block| {
+            block
+                .replace(";\n", ";\n\n")
+                .split("\n\n")
+                .map(|sql| sql.trim().to_string())
+                .collect::<Vec<_>>()
+        })
+        .filter(|sql| {
+            let code = sql
+                .lines()
+                .find(|line| !line.trim_start().starts_with("--"));
+            code.is_some_and(|line| line.starts_with("SELECT") || line.starts_with("WITH"))
+        })
+        .collect()
+}
+
+/// With accounts in two currencies, each query has to say about each of them exactly what
+/// it says if the other one isn't there. Then nothing was added together.
+#[test]
+fn no_query_adds_different_currencies() {
+    let database = |currencies: &[&str]| {
+        let dir = TempDir::new().unwrap();
+        let repo = DuckDbRepository::new(&dir.path().join("treeline.duckdb"), None).unwrap();
+        repo.ensure_schema().unwrap();
+        for currency in currencies {
+            // A category has no currency if there's only one.
+            let category = match currencies.len() {
+                1 => "NULL".to_string(),
+                _ => format!("'{currency}'"),
+            };
+            let factor = if *currency == "EUR" { 1 } else { 7 };
+            repo.execute_sql(&format!(
+                "CREATE TEMP TABLE days AS
+                     SELECT (now()::TIMESTAMP::DATE - INTERVAL (i) DAY)::DATE AS d, i FROM range(0, 400) t(i);
+                 INSERT INTO sys_accounts (account_id, name, classification, currency, is_manual)
+                 VALUES ('{currency}', 'Account {currency}', 'asset', '{currency}', true);
+                 INSERT INTO sys_transactions
+                     (transaction_id, account_id, amount, description, transaction_date, posted_date, tags)
+                 SELECT '{currency}-' || i, '{currency}',
+                     {factor} * CASE i % 5 WHEN 0 THEN 100 + i ELSE -10 - i % 5 END,
+                     ['Shop', 'Uber', 'Spotify'][i % 3 + 1], d, d,
+                     [['groceries', 'food'], ['rent'], ['salary'], []][i % 4 + 1]
+                 FROM days;
+                 -- Bought twice on one day
+                 INSERT INTO sys_transactions
+                     (transaction_id, account_id, amount, description, transaction_date, posted_date, tags)
+                 SELECT '{currency}-again-' || i, '{currency}', {factor} * -11, 'Uber', d, d, ['rent']
+                 FROM days WHERE i = 1;
+                 INSERT INTO sys_balance_snapshots (snapshot_id, account_id, balance, snapshot_time, source)
+                 SELECT uuid(), '{currency}', {factor} * (1000 - i), d + INTERVAL 12 HOUR, 'manual' FROM days;
+                 INSERT INTO plugin_budget.categories
+                     (category_id, month, type, name, expected, tags, sort_order, currency)
+                 SELECT uuid(), strftime(d, '%Y-%m'), kind, name, {factor} * 50, tags, 0, {category}
+                 FROM days, (VALUES ('expense', 'Food', ['food']), ('income', 'Salary', ['salary'])) c(kind, name, tags)
+                 WHERE i IN (0, 40);
+                 INSERT INTO plugin_budget.rollovers
+                     (rollover_id, source_month, from_category, to_category, to_month, amount, currency)
+                 SELECT uuid(), strftime(d - INTERVAL 40 DAY, '%Y-%m'), 'Food', 'Food', strftime(d, '%Y-%m'), {factor}, {category}
+                 FROM days WHERE i = 0;
+                 INSERT INTO sys_holding_snapshots (account_id, as_of, position_count, currency, source, positions)
+                 SELECT '{currency}', d, 2, '{currency}', 'test', [
+                     {{security_key: 'cusip:037833100', name: 'Fund', ticker: 'F', cusip: NULL, isin: NULL, figi: NULL,
+                       quantity: 1, price: 1, value: {factor} * 30, cost_basis: 10, currency: NULL}},
+                     {{security_key: 'name:x', name: 'X', ticker: NULL, cusip: NULL, isin: NULL, figi: NULL,
+                       quantity: 1, price: 1, value: {factor} * 10, cost_basis: 10, currency: NULL}}]
+                 FROM days WHERE i IN (0, 50);
+                 DROP TABLE days"
+            ))
+            .unwrap_or_else(|e| panic!("{e}"));
+        }
+        (dir, repo)
+    };
+    let (_a, euros) = database(&["EUR"]);
+    let (_b, reais) = database(&["BRL"]);
+    let (_c, both) = database(&["EUR", "BRL"]);
+    let mut adding_up = 0;
+    for sql in queries() {
+        // The first few of both aren't the first few of each.
+        let limit = sql.rfind("LIMIT ").unwrap_or(sql.len());
+        let sql = sql[..limit].trim_end().trim_end_matches(';');
+        let rows = |repo: &DuckDbRepository, currency: Option<&str>| -> Vec<String> {
+            let result = repo
+                .execute_query(sql)
+                .unwrap_or_else(|e| panic!("{e}\n---\n{sql}"));
+            let at = result.columns.iter().position(|c| c == "currency");
+            let rows = result.rows.into_iter();
+            // A budget doesn't say which one it is, if there's only one.
+            let named = rows.map(|mut row| {
+                if let (Some(at), Some(currency)) = (at, currency) {
+                    row[at] = currency.into();
+                }
+                format!("{row:?}")
+            });
+            let mut rows: Vec<String> = named.collect();
+            rows.sort();
+            rows
+        };
+        let lower = sql.to_lowercase();
+        // Counting transactions is fine.
+        if !["amount", "balance", "value"]
+            .iter()
+            .any(|money| lower.contains(money))
+        {
+            continue;
+        }
+        adding_up += lower.contains("sum(") as usize;
+        let mut each = [rows(&euros, Some("EUR")), rows(&reais, Some("BRL"))].concat();
+        each.sort();
+        assert_eq!(rows(&both, None), each, "{sql}");
+    }
+    assert!(adding_up >= 15, "only {adding_up} queries add something up");
+}
+
 /// The page's block that starts with this comment
 fn block(first_line: &str) -> String {
     let markdown = std::fs::read_to_string(cookbook_path()).unwrap();
@@ -183,7 +309,8 @@ fn what_changed_since_finds_each_kind_of_change() {
     .unwrap();
     let rows = repo.execute_query(&moved).unwrap().rows;
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0][3].as_f64(), Some(-25.0));
+    assert_eq!(rows[0][1].as_str(), Some("USD"));
+    assert_eq!(rows[0][4].as_f64(), Some(-25.0));
 }
 
 /// The page's first block after this heading

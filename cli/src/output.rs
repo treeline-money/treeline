@@ -20,6 +20,14 @@ pub fn warning(msg: &str) {
     println!("{}", msg.yellow());
 }
 
+/// An amount with its currency: $12.50, or 12.50 EUR
+pub fn money(amount: impl std::fmt::Display, currency: &str) -> String {
+    match currency {
+        "USD" => format!("${}", amount),
+        other => format!("{} {}", amount, other),
+    }
+}
+
 /// Print an info message
 pub fn info(msg: &str) {
     println!("{}", msg.cyan());

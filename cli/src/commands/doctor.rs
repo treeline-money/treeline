@@ -6,15 +6,24 @@ use comfy_table::{Cell, Color, ContentArrangement, Table};
 use serde_json::Value;
 
 use super::get_context;
+use crate::output::money;
 
 /// Format a detail JSON value for display
 fn format_detail(value: &Value) -> String {
     match value {
         Value::Object(map) => {
-            // Format as "key: value, key: value"
+            // Format as "key: value, key: value". The currency goes with the amount.
+            let has_amount = map
+                .iter()
+                .any(|(k, v)| k.contains("amount") && v.is_number());
+            let currency = map
+                .get("currency")
+                .and_then(|c| c.as_str())
+                .filter(|_| has_amount);
             let parts: Vec<String> = map
                 .iter()
                 .filter(|(k, v)| !v.is_null() && *k != "transactions")
+                .filter(|(k, _)| *k != "currency" || currency.is_none())
                 .map(|(k, v)| {
                     let display_val = match v {
                         Value::String(s) => {
@@ -29,7 +38,7 @@ fn format_detail(value: &Value) -> String {
                             // Format amounts nicely
                             if k.contains("amount") {
                                 if let Some(f) = n.as_f64() {
-                                    format!("${:.2}", f.abs())
+                                    money(format!("{:.2}", f.abs()), currency.unwrap_or("USD"))
                                 } else {
                                     n.to_string()
                                 }

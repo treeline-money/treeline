@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
-  import type { PluginSDK } from "@treeline-money/plugin-sdk";
+  import { loadCurrencies, type PluginSDK } from "@treeline-money/plugin-sdk";
+  import CurrencyTabs from "@treeline-money/plugin-sdk/CurrencyTabs.svelte";
 
   // Props passed by Treeline when mounting the view
   interface Props {
@@ -13,6 +14,12 @@
   let transactionCount = $state(0);
   let monthlySpending = $state(0);
   let isLoading = $state(true);
+
+  // Accounts can have different currencies, and those can't be added together. Most
+  // people have only one: then there's nothing to choose.
+  let currencies = $state<string[]>([]);
+  let chosen = $state<string | null>(null);
+  let currency = $derived(chosen ?? currencies[0]);
 
   // Unsubscribe function for data refresh
   let unsubscribe: (() => void) | null = null;
@@ -47,8 +54,13 @@
       );
       transactionCount = transactions[0]?.count ?? 0;
 
+      // CURRENT_DATE isn't available in Treeline. now()::TIMESTAMP is.
+      currencies = await loadCurrencies(sdk, "transactions");
       const spending = await sdk.sql<{ total: number }>(
-        "SELECT COALESCE(SUM(-amount), 0) as total FROM transactions WHERE amount < 0 AND posted_date >= DATE_TRUNC('month', CURRENT_DATE)"
+        `SELECT COALESCE(SUM(-amount), 0) as total FROM transactions
+         WHERE amount < 0 AND posted_date >= DATE_TRUNC('month', now()::TIMESTAMP)
+           ${currencies.length > 1 ? "AND currency = ?" : ""}`,
+        currencies.length > 1 ? [currency] : []
       );
       monthlySpending = spending[0]?.total ?? 0;
     } catch (e) {
@@ -56,6 +68,11 @@
     } finally {
       isLoading = false;
     }
+  }
+
+  async function chooseCurrency(currency: string) {
+    chosen = currency;
+    await loadData();
   }
 
   function showToastDemo() {
@@ -78,6 +95,7 @@
       <p class="tl-subtitle">
         This plugin demonstrates the Treeline Plugin SDK.
       </p>
+      <CurrencyTabs {currencies} current={currency} onchoose={chooseCurrency} />
     </div>
   </div>
 
@@ -94,7 +112,7 @@
       </div>
       <div class="tl-card">
         <span class="tl-card-label">Spending This Month</span>
-        <span class="tl-card-value">{isLoading ? "..." : sdk.currency.format(monthlySpending)}</span>
+        <span class="tl-card-value">{isLoading ? "..." : sdk.currency.format(monthlySpending, currency)}</span>
       </div>
     </div>
 
@@ -118,7 +136,7 @@
         <li><code>sdk.toast.success/error/info()</code> - Show notifications</li>
         <li><code>sdk.openView(viewId, props)</code> - Navigate to views</li>
         <li><code>sdk.onDataRefresh(callback)</code> - React to data changes</li>
-        <li><code>sdk.currency.format(amount)</code> - Format as currency</li>
+        <li><code>sdk.currency.format(amount, currency)</code> - Format as currency</li>
         <li><code>sdk.settings.get/set()</code> - Persist plugin settings</li>
       </ul>
     </div>

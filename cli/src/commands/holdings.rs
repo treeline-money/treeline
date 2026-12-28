@@ -8,6 +8,7 @@ use rust_decimal::Decimal;
 use treeline_core::services::ClassWeight;
 
 use super::get_context;
+use crate::output::money;
 
 #[derive(Subcommand)]
 pub enum HoldingsCommands {
@@ -313,11 +314,16 @@ fn unclassified(json: bool) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
-    println!(
-        "{} of ${} classified",
-        format!("{}%", report.classified_percent).bold(),
-        report.total_value.round_dp(2)
-    );
+    if report.by_currency.is_empty() {
+        println!("Nothing held yet");
+    }
+    for c in &report.by_currency {
+        println!(
+            "{} of {} classified",
+            format!("{}%", c.classified_percent).bold(),
+            money(c.total_value.round_dp(2), &c.currency)
+        );
+    }
     let show = |title: &str, list: &[treeline_core::services::HeldSecurity]| {
         if list.is_empty() {
             return;
@@ -337,7 +343,7 @@ fn unclassified(json: bool) -> Result<()> {
                 .unwrap_or_default();
             println!(
                 "  {:>14}  {}{}",
-                format!("${}", s.value.round_dp(2)),
+                money(s.value.round_dp(2), &s.currency),
                 label,
                 when.dimmed()
             );

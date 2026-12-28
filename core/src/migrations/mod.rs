@@ -99,4 +99,5 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "022_rebuild_indexes.sql",
         include_str!("022_rebuild_indexes.sql"),
     ),
+    ("023_currencies.sql", include_str!("023_currencies.sql")),
 ];

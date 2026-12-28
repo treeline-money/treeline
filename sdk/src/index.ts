@@ -7,6 +7,8 @@
  * @packageDocumentation
  */
 
+export { currencyName, currencyOfAccounts, loadCurrencies } from "./currencies.js";
+
 // ============================================================================
 // Plugin Manifest - How plugins describe themselves
 // ============================================================================
@@ -260,10 +262,11 @@ export interface PluginSDK {
   };
 
   /**
-   * Currency formatting utilities.
+   * Currency formatting utilities. Accounts can have different currencies: see
+   * `loadCurrencies`.
    */
   currency: {
-    /** Format amount with currency symbol (e.g., "$1,234.56") */
+    /** Format amount with currency symbol (e.g., "$1,234.56"), in the one from Settings or another */
     format: (amount: number, currency?: string) => string;
     /** Format compactly for large amounts (e.g., "$1.2M") */
     formatCompact: (amount: number, currency?: string) => string;

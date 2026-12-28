@@ -402,7 +402,7 @@ sdk.currency.formatCompact(999);          // "$999"
 sdk.currency.formatCompact(1234567, "GBP"); // "£1.2M"
 ```
 
-Accounts can have different currencies (`currency` in `accounts` and `transactions`), and there are no exchange rates. Give one total per currency instead of adding them together.
+Accounts can have different currencies (`currency` in `accounts` and `transactions`), and there are no exchange rates. Give one total per currency instead of adding them together, or [show one at a time](#different-currencies).
 
 ### sdk.currency.formatAmount()
 
@@ -439,6 +439,44 @@ List of supported currency codes.
 ```typescript
 sdk.currency.supportedCurrencies; // ["USD", "EUR", "GBP", "JPY", ...]
 ```
+
+### Different currencies
+
+Show one currency at a time, with a switch that's only there if somebody has several. Both come with the SDK package and become part of your plugin, so they also work in older versions of Treeline.
+
+```svelte
+<script lang="ts">
+  import { loadCurrencies } from "@treeline-money/plugin-sdk";
+  import CurrencyTabs from "@treeline-money/plugin-sdk/CurrencyTabs.svelte";
+
+  let currencies = $state<string[]>([]);
+  let chosen = $state<string | null>(null);
+  let currency = $derived(chosen ?? currencies[0]);
+
+  async function loadData() {
+    currencies = await loadCurrencies(sdk, "transactions");
+    const [row] = await sdk.sql<{ spent: number }>(
+      "SELECT SUM(-amount) AS spent FROM transactions WHERE amount < 0 AND currency = ?",
+      [currency]
+    );
+    // sdk.currency.format(row.spent, currency)
+  }
+</script>
+
+<CurrencyTabs {currencies} current={currency} onchoose={(c) => { chosen = c; loadData(); }} />
+```
+
+`loadCurrencies(sdk, source, tables?, decide?)` returns the currencies in `source` (`"accounts"` or `"transactions"`), with the one from Settings first.
+
+If people enter amounts in your plugin, those belong to a currency too. Give the table a `currency VARCHAR` column, save the current one in it, and name the table in `tables`:
+
+```typescript
+currencies = await loadCurrencies(sdk, "transactions", ["plugin_my_plugin.items"]);
+```
+
+As long as there's only one currency, you can leave the column empty. When somebody gets a second one, every row without a currency gets the usual one: from Settings, if they have an account in it. If your rows say which accounts they're about, set their currency in `decide`, which runs before that. `currencyOfAccounts(sdk, accountIds)` tells you which one these accounts have, or `null` if it's more than one.
+
+`currencyName(currency)` is what to call it. That's usually the code itself, but banks can also have points or miles, and then it's a web address.
 
 ## Settings & State
 

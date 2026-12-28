@@ -11,31 +11,32 @@ Press `Cmd+Enter` to run a query. Click **Schema** to see available tables and c
 
 ### Spending by Tag
 ```sql
-SELECT tag, SUM(amount) as total
+SELECT tag, currency, SUM(amount) as total
 FROM (
-  SELECT unnest(tags) as tag, amount
+  SELECT unnest(tags) as tag, currency, amount
   FROM transactions
   WHERE amount < 0
 )
-GROUP BY tag
-ORDER BY total
+GROUP BY tag, currency
+ORDER BY currency, total
 ```
 
 ### Monthly Spending
 ```sql
 SELECT
   strftime('%Y-%m', transaction_date) as month,
+  currency,
   SUM(amount) as total
 FROM transactions
 WHERE amount < 0
-GROUP BY month
-ORDER BY month DESC
+GROUP BY month, currency
+ORDER BY month DESC, currency
 LIMIT 12
 ```
 
 ### Untagged Transactions
 ```sql
-SELECT transaction_date, description, amount
+SELECT transaction_date, description, amount, currency
 FROM transactions
 WHERE CAST(tags AS VARCHAR) = '[]'
 ORDER BY transaction_date DESC

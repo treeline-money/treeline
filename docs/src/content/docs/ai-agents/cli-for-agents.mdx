@@ -24,15 +24,15 @@ tl status --json
     { "name": "simplefin", "last_synced_at": "2026-03-10T14:02:11" }
   ],
   "accounts": [
-    { "id": "a1b2c3d4-...", "name": "Checking (1234)", "institution_name": "First National Bank", "is_manual": false, "balance_as_of": "2026-03-10", "transactions_until": "2026-03-10T14:03:22Z" },
-    { "id": "e5f6a7b8-...", "name": "Rewards Card (5678)", "institution_name": "Example Credit Union", "is_manual": false, "balance_as_of": "2026-03-10", "transactions_until": "2026-03-10T09:41:07Z" }
+    { "id": "a1b2c3d4-...", "name": "Checking (1234)", "institution_name": "First National Bank", "is_manual": false, "currency": "USD", "balance_as_of": "2026-03-10", "transactions_until": "2026-03-10T14:03:22Z" },
+    { "id": "e5f6a7b8-...", "name": "Rewards Card (5678)", "institution_name": "Example Credit Union", "is_manual": false, "currency": "USD", "balance_as_of": "2026-03-10", "transactions_until": "2026-03-10T09:41:07Z" }
   ],
   "stale_manual_balances": [],
   "date_range": { "earliest": "2025-06-20", "latest": "2026-03-10" }
 }
 ```
 
-`last_synced_at` is the last time that connection finished a sync with no errors or warnings. `balance_as_of` is the date of each account's latest balance, and `transactions_until` is up to when it has all of its bank's transactions (UTC). If one account stays behind the others, its bank connection has a problem.
+Accounts can have different currencies, and Treeline has no exchange rates: never add those together. `last_synced_at` is the last time that connection finished a sync with no errors or warnings. `balance_as_of` is the date of each account's latest balance, and `transactions_until` is up to when it has all of its bank's transactions (UTC). If one account stays behind the others, its bank connection has a problem.
 
 Query results use a columns + rows format:
 
@@ -92,7 +92,7 @@ By default, `tl query` opens the database in **read-only mode**. This means agen
 
 ```bash
 # Safe — database opened read-only
-tl query "SELECT SUM(-amount) FROM transactions WHERE tags @> ['groceries']" --json
+tl query "SELECT currency, SUM(-amount) FROM transactions WHERE tags @> ['groceries'] GROUP BY currency" --json
 
 # Requires explicit opt-in
 tl query "UPDATE sys_transactions SET tags = ['food'] WHERE description ILIKE '%grocery%'" --allow-writes

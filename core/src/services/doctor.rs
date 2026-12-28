@@ -123,18 +123,14 @@ impl DoctorService {
         let insane_dates = self.repository.check_date_sanity()?;
         let date_details: Vec<serde_json::Value> = insane_dates
             .iter()
-            .map(|d| {
-                let parts: Vec<&str> = d.split('|').collect();
-                if parts.len() >= 4 {
-                    json!({
-                        "transaction_id": parts[0],
-                        "date": parts[1],
-                        "description": parts[2],
-                        "amount": parts[3].parse::<f64>().ok()
-                    })
-                } else {
-                    json!({"info": d})
-                }
+            .map(|(id, date, description, amount, currency)| {
+                json!({
+                    "transaction_id": id,
+                    "date": date,
+                    "description": description,
+                    "amount": amount.to_string().parse::<f64>().ok(),
+                    "currency": currency
+                })
             })
             .collect();
         checks.insert(

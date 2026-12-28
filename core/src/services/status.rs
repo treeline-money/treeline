@@ -61,6 +61,7 @@ impl StatusService {
                     name: a.name,
                     institution_name: a.institution_name,
                     is_manual: a.is_manual,
+                    currency: a.currency,
                     balance_as_of: balance_as_of.map(|d| d.format("%Y-%m-%d").to_string()),
                 }
             })
@@ -139,6 +140,8 @@ pub struct AccountSummary {
     pub name: String,
     pub institution_name: Option<String>,
     pub is_manual: bool,
+    /// Accounts can have different ones, and those can't be added together.
+    pub currency: String,
     /// Date of the latest balance snapshot (YYYY-MM-DD), if any.
     pub balance_as_of: Option<String>,
     /// Up to when this account has all of its bank's transactions (UTC, RFC 3339).

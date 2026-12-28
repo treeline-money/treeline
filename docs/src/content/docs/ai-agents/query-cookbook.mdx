@@ -47,7 +47,7 @@ The queries below exclude rows with `list_has_any(tags, ['transfer', 'payment'])
 
 **Net worth comes from `balance_snapshots`, not `accounts.balance`.** Take the latest snapshot per account and sum the raw balances. Balances carry their own sign — liabilities are negative — so do **not** flip signs by `classification`; that adds debt back and inflates net worth. Snapshots can be sparse (manual accounts, paused syncs), so time-series queries must carry each account's last known balance forward rather than bucketing snapshots by period.
 
-**Never add different currencies together.** Each account has a `currency`, and so does each row in `transactions`. Treeline has no exchange rates, so give one total per currency: the net worth queries below do. For spending and income, check `SELECT DISTINCT currency FROM accounts` first. If there's more than one, add `currency` to the `SELECT` and the `GROUP BY`, and ask before converting anything yourself.
+**Never add different currencies together.** Each account has a `currency`, and so does each row in `transactions`. Treeline has no exchange rates, so give one total per currency: every query below that adds something up does. Do the same in your own, with `currency` in the `SELECT` and the `GROUP BY`, and ask before converting anything yourself. Most people have only one, so there's no need to mention it then.
 
 **Tags are a `VARCHAR[]` column.** Use `list_contains(tags, 'foo')` for membership (wrap in `COALESCE(..., false)` — untagged rows are `NULL`), and `UNNEST(tags)` in a subquery to group by tag.
 
@@ -116,12 +116,12 @@ The `as_of` date matters: a stale snapshot means a stale answer, and saying so b
 ## Spending by month
 
 ```sql
-SELECT DATE_TRUNC('month', posted_date) AS month, ROUND(SUM(-amount), 2) AS spending
+SELECT DATE_TRUNC('month', posted_date) AS month, currency, ROUND(SUM(-amount), 2) AS spending
 FROM transactions
 WHERE amount < 0
   AND NOT COALESCE(list_has_any(tags, ['transfer', 'payment']), false)
-GROUP BY month
-ORDER BY month;
+GROUP BY month, currency
+ORDER BY month, currency;
 ```
 
 The exclusion list is the user's definition of what doesn't count (see conventions) — without one, every outflow counts, whatever it is.
@@ -129,12 +129,12 @@ The exclusion list is the user's definition of what doesn't count (see conventio
 ## Income by month
 
 ```sql
-SELECT DATE_TRUNC('month', posted_date) AS month, ROUND(SUM(amount), 2) AS income
+SELECT DATE_TRUNC('month', posted_date) AS month, currency, ROUND(SUM(amount), 2) AS income
 FROM transactions
 WHERE amount > 0
   AND NOT COALESCE(list_has_any(tags, ['transfer', 'payment']), false)
-GROUP BY month
-ORDER BY month;
+GROUP BY month, currency
+ORDER BY month, currency;
 ```
 
 Apply the user's exclusions on the income side too — depending on their setup, inflows can include the receiving side of internal moves (a payment arriving at a tracked credit card is a positive amount there).
@@ -143,17 +143,17 @@ Apply the user's exclusions on the income side too — depending on their setup,
 
 ```sql
 WITH monthly AS (
-  SELECT DATE_TRUNC('month', posted_date) AS month,
+  SELECT DATE_TRUNC('month', posted_date) AS month, currency,
     SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END) AS income,
     SUM(CASE WHEN amount < 0 THEN -amount ELSE 0 END) AS spending
   FROM transactions
   WHERE NOT COALESCE(list_has_any(tags, ['transfer', 'payment']), false)
-  GROUP BY month
+  GROUP BY month, currency
 )
-SELECT month, income, spending,
+SELECT month, currency, income, spending,
        ROUND(100 * (income - spending) / NULLIF(income, 0), 1) AS savings_rate_pct
 FROM monthly
-ORDER BY month;
+ORDER BY month, currency;
 ```
 
 This is one common definition of savings rate — confirm it matches the user's before presenting it as *their* savings rate. `NULLIF` guards months with no income. Partial months (the current one, the first synced one) will look off — consider excluding them when summarizing.
@@ -161,16 +161,16 @@ This is one common definition of savings rate — confirm it matches the user's 
 ## Spending by tag
 
 ```sql
-SELECT tag, ROUND(SUM(-amount), 2) AS total, COUNT(*) AS txns
+SELECT tag, currency, ROUND(SUM(-amount), 2) AS total, COUNT(*) AS txns
 FROM (
-  SELECT UNNEST(tags) AS tag, amount
+  SELECT UNNEST(tags) AS tag, currency, amount
   FROM transactions
   WHERE amount < 0
     AND posted_date >= now()::TIMESTAMP::DATE - INTERVAL 90 DAY
     AND NOT COALESCE(list_has_any(tags, ['transfer', 'payment']), false)
 )
-GROUP BY tag
-ORDER BY total DESC;
+GROUP BY tag, currency
+ORDER BY currency, total DESC;
 ```
 
 Transfer exclusion happens *inside* the subquery, before `UNNEST` — see conventions. Note a transaction with two tags counts toward both, so tag totals can legitimately exceed total spending.
@@ -178,28 +178,28 @@ Transfer exclusion happens *inside* the subquery, before `UNNEST` — see conven
 ## Spending trend per tag
 
 ```sql
-SELECT tag, DATE_TRUNC('month', posted_date) AS month, ROUND(SUM(-amount), 2) AS total
+SELECT tag, DATE_TRUNC('month', posted_date) AS month, currency, ROUND(SUM(-amount), 2) AS total
 FROM (
-  SELECT UNNEST(tags) AS tag, posted_date, amount
+  SELECT UNNEST(tags) AS tag, posted_date, currency, amount
   FROM transactions
   WHERE amount < 0
     AND NOT COALESCE(list_has_any(tags, ['transfer', 'payment']), false)
 )
-GROUP BY tag, month
-ORDER BY tag, month;
+GROUP BY tag, month, currency
+ORDER BY tag, month, currency;
 ```
 
 ## Top merchants
 
 ```sql
-SELECT description, COUNT(*) AS txns, ROUND(SUM(-amount), 2) AS total
+SELECT description, currency, COUNT(*) AS txns, ROUND(SUM(-amount), 2) AS total
 FROM transactions
 WHERE amount < 0
   AND posted_date >= now()::TIMESTAMP::DATE - INTERVAL 90 DAY
   AND NOT COALESCE(list_has_any(tags, ['transfer', 'payment']), false)
-GROUP BY description
-ORDER BY total DESC
-LIMIT 10;
+GROUP BY description, currency
+QUALIFY ROW_NUMBER() OVER (PARTITION BY currency ORDER BY total DESC) <= 10
+ORDER BY currency, total DESC;
 ```
 
 `description` is the raw bank string, so the same merchant can appear under several variants — good enough for a top-10, but say so when it matters.
@@ -207,17 +207,17 @@ LIMIT 10;
 ## Recurring charges & subscriptions
 
 ```sql
-SELECT description,
+SELECT description, currency,
        COUNT(DISTINCT DATE_TRUNC('month', posted_date)) AS months_seen,
        ROUND(AVG(-amount), 2) AS avg_amount,
        ROUND(MIN(-amount), 2) AS min_amount,
        ROUND(MAX(-amount), 2) AS max_amount
 FROM transactions
 WHERE amount < 0
-GROUP BY description
+GROUP BY description, currency
 HAVING months_seen >= 3
    AND (MAX(-amount) - MIN(-amount)) / NULLIF(AVG(-amount), 0) < 0.25
-ORDER BY avg_amount DESC;
+ORDER BY currency, avg_amount DESC;
 ```
 
 Heuristic: same description in 3+ distinct months with amounts within ±25% of each other. Catches subscriptions and steady bills without relying on tags; surface `min ≠ max` rows as possible price changes.
@@ -225,19 +225,19 @@ Heuristic: same description in 3+ distinct months with amounts within ±25% of e
 ## Largest expenses this month
 
 ```sql
-SELECT posted_date, description, ROUND(-amount, 2) AS spent, tags
+SELECT posted_date, description, ROUND(-amount, 2) AS spent, currency, tags
 FROM transactions
 WHERE amount < 0
   AND posted_date >= DATE_TRUNC('month', now()::TIMESTAMP::DATE)
   AND NOT COALESCE(list_has_any(tags, ['transfer', 'payment']), false)
-ORDER BY amount ASC
-LIMIT 15;
+QUALIFY ROW_NUMBER() OVER (PARTITION BY currency ORDER BY amount) <= 15
+ORDER BY currency, amount;
 ```
 
 ## Untagged transactions
 
 ```sql
-SELECT posted_date, description, amount, account_name
+SELECT posted_date, description, amount, currency, account_name
 FROM transactions
 WHERE tags IS NULL OR LEN(tags) = 0
 ORDER BY posted_date DESC
@@ -262,7 +262,7 @@ SELECT
     WHEN s.created_at >= since.t THEN 'new'
     ELSE 'changed'
   END AS what,
-  s.transaction_id, s.posted_date, s.description, s.amount, s.tags, a.name AS account_name
+  s.transaction_id, s.posted_date, s.description, s.amount, a.currency, s.tags, a.name AS account_name
 FROM sys_transactions s
 CROSS JOIN since
 JOIN accounts a USING (account_id)
@@ -275,14 +275,15 @@ ORDER BY what, s.posted_date DESC;
 ```sql
 -- Accounts whose balance moved since then
 WITH since AS (SELECT now()::TIMESTAMP - INTERVAL 1 DAY AS t)
-SELECT account_name, before, now_, now_ - before AS moved
+SELECT b.account_name, a.currency, before, now_, now_ - before AS moved
 FROM (
-  SELECT account_name,
+  SELECT account_id, account_name,
     arg_max(balance, snapshot_time) FILTER (WHERE snapshot_time < since.t) AS before,
     arg_max(balance, snapshot_time) AS now_
   FROM balance_snapshots, since
   GROUP BY account_id, account_name
-)
+) b
+JOIN accounts a USING (account_id)
 WHERE before IS DISTINCT FROM now_
 ORDER BY abs(now_ - coalesce(before, 0)) DESC;
 ```
@@ -303,7 +304,8 @@ The plugin's own matching rules, which your query must reproduce to agree with w
 - `amount_sign` optionally restricts to inflows (`'positive'`) or outflows (`'negative'`) — used when one tag (a rental property, say) carries both income and expenses.
 - Actuals bucket by **`transaction_date`**, not the `posted_date` used elsewhere on this page.
 - Expense actuals are sign-flipped so spending reads positive; income actuals are kept as-is.
-- Rollovers (`plugin_budget.rollovers`) carry leftover budget between months, keyed by category **name**; a category's balance is its incoming rollovers plus its variance.
+- A category only counts transactions in its own `currency`. It's `NULL` as long as somebody has only one: then everything counts.
+- Rollovers (`plugin_budget.rollovers`) carry leftover budget between months, keyed by category **name** and `currency`; a category's balance is its incoming rollovers plus its variance.
 
 ```sql
 WITH cats AS (
@@ -311,12 +313,12 @@ WITH cats AS (
   WHERE month = strftime(now()::TIMESTAMP, '%Y-%m')
 ),
 roll_in AS (
-  SELECT to_category, SUM(amount) AS rolled_in
+  SELECT to_category, currency, SUM(amount) AS rolled_in
   FROM plugin_budget.rollovers
   WHERE to_month = strftime(now()::TIMESTAMP, '%Y-%m')
-  GROUP BY to_category
+  GROUP BY ALL
 )
-SELECT c.type, c.name, c.expected,
+SELECT c.type, c.name, c.currency, c.expected,
        ROUND(COALESCE(SUM(CASE WHEN c.type = 'expense' THEN -t.amount ELSE t.amount END), 0), 2) AS actual,
        ROUND(COALESCE(r.rolled_in, 0), 2) AS rolled_in,
        ROUND(COALESCE(r.rolled_in, 0)
@@ -327,14 +329,15 @@ FROM cats c
 LEFT JOIN transactions t
   ON strftime(t.transaction_date, '%Y-%m') = c.month
  AND len(c.tags) > 0
+ AND (c.currency IS NULL OR c.currency = t.currency)
  AND (CASE WHEN c.require_all THEN list_has_all(COALESCE(t.tags, []), c.tags)
            ELSE list_has_any(COALESCE(t.tags, []), c.tags) END)
  AND (c.amount_sign IS NULL OR c.amount_sign = 'any'
       OR (c.amount_sign = 'positive' AND t.amount > 0)
       OR (c.amount_sign = 'negative' AND t.amount < 0))
-LEFT JOIN roll_in r ON r.to_category = c.name
-GROUP BY c.type, c.name, c.expected, r.rolled_in, c.sort_order
-ORDER BY c.type DESC, c.sort_order;
+LEFT JOIN roll_in r ON r.to_category = c.name AND r.currency IS NOT DISTINCT FROM c.currency
+GROUP BY c.type, c.name, c.currency, c.expected, r.rolled_in, c.sort_order
+ORDER BY c.currency, c.type DESC, c.sort_order;
 ```
 
 Swap the `month` filter for any `'YYYY-MM'` string to look at past months. A positive `balance` on an expense category is room left to spend; negative is overspend.
@@ -364,16 +367,16 @@ it and ask, rather than assuming a category needs narrowing.
 Unbudgeted tags are easier to read grouped. `plugin_budget.ignored_tags` is the
 user's list of tags that deliberately have no category, so exclude it:
 
-```sql title="Budget plugin 0.3.0+"
-SELECT tag, COUNT(*) AS txns, ROUND(SUM(amount), 2) AS total
+```sql title="Budget plugin 0.4.0+, without currency from 0.3.0"
+SELECT tag, currency, COUNT(*) AS txns, ROUND(SUM(amount), 2) AS total
 FROM (
-  SELECT UNNEST(tags) AS tag, amount
+  SELECT UNNEST(tags) AS tag, currency, amount
   FROM plugin_budget.coverage('2026-08')
   WHERE match_count = 0 AND LEN(tags) > 0
 )
 WHERE tag NOT IN (SELECT tag FROM plugin_budget.ignored_tags)
-GROUP BY tag
-ORDER BY ABS(total) DESC;
+GROUP BY tag, currency
+ORDER BY currency, ABS(total) DESC;
 ```
 
 What's left is a mix, and the mix is the point. `transfer` or `payment` will sit
@@ -397,7 +400,7 @@ Two rows, `double_counted` and `unbudgeted_tags`, each with a status, a one-line
 message, and sample rows in `details`. `tl doctor` reports the same two as
 `budget.double_counted` and `budget.unbudgeted_tags` alongside its built-in
 checks. Months with no categories are skipped rather than counted as entirely
-unbudgeted. To work across months yourself, query the `plugin_budget.coverage_all`
+unbudgeted, and so are currencies without any. To work across months yourself, query the `plugin_budget.coverage_all`
 view the macro is built on — same columns plus `month`.
 
 ## Setting up a new budget month
@@ -405,21 +408,21 @@ view the macro is built on — same columns plus `month`.
 Because each month is self-contained, someone — the user or their agent — has to create it. First see what exists:
 
 ```sql
-SELECT month, COUNT(*) AS categories,
+SELECT month, currency, COUNT(*) AS categories,
        ROUND(SUM(expected) FILTER (WHERE type = 'income'), 2) AS planned_income,
        ROUND(SUM(expected) FILTER (WHERE type = 'expense'), 2) AS planned_spending
 FROM plugin_budget.categories
-GROUP BY month
-ORDER BY month;
+GROUP BY month, currency
+ORDER BY month, currency;
 ```
 
 If the latest month is behind `strftime(now()::TIMESTAMP, '%Y-%m')`, copy it forward — same categories, fresh UUIDs:
 
 ```sql
 INSERT INTO plugin_budget.categories
-  (category_id, month, type, name, expected, tags, require_all, amount_sign, sort_order)
+  (category_id, month, type, name, expected, tags, require_all, amount_sign, sort_order, currency)
 SELECT uuid()::VARCHAR, strftime(now()::TIMESTAMP, '%Y-%m'),
-       type, name, expected, tags, require_all, amount_sign, sort_order
+       type, name, expected, tags, require_all, amount_sign, sort_order, currency
 FROM plugin_budget.categories
 WHERE month = (SELECT max(month) FROM plugin_budget.categories
                WHERE month < strftime(now()::TIMESTAMP, '%Y-%m'))
@@ -433,7 +436,7 @@ This is a write, so it needs `tl query --allow-writes` or the MCP `query_write` 
 
 Holdings are **off by default**. They're turned on per account (Lunch Flow accounts only) with the MCP `holdings_settings` tool or `tl holdings enable "<account>"`, and saved on each sync after that. Older hubs without the `holdings_settings` tool have no holdings.
 
-- `holdings` view: the latest snapshot per account, one row per position: `account_name`, `as_of`, `security_key`, `name`, `ticker`, `cusip`, `isin`, `figi`, `quantity`, `price` (per unit), `value`, `cost_basis` (**total** for the position, not per unit), `gain` (`value - cost_basis`, null when the basis is unknown), `weight` (share of the account), `currency`.
+- `holdings` view: the latest snapshot per account, one row per position: `account_name`, `as_of`, `security_key`, `name`, `ticker`, `cusip`, `isin`, `figi`, `quantity`, `price` (per unit), `value`, `cost_basis` (**total** for the position, not per unit), `gain` (`value - cost_basis`, null when the basis is unknown), `weight` (share of what the account holds in the same currency), `currency`.
 - `holdings_history` view: the same columns for every stored snapshot.
 - `sys_holding_snapshots`: one row per account per sync day (`as_of`, UTC) with the provider's `total_value`, `position_count` and the positions nested in a `positions` list. A row with `position_count = 0` means the account was synced and holds nothing; no row means it wasn't synced that day. Use the views for positions.
 - **Snapshots exist only for days a sync ran.** Treeline saves one per account per day it syncs (the desktop app syncs once a day when it opens; agents and `tl sync` sync on demand). A gap in `as_of` dates means nobody synced, not that nothing changed; say so before reading a trend from a few points.
@@ -441,9 +444,9 @@ Holdings are **off by default**. They're turned on per account (Lunch Flow accou
 
 ```sql
 -- What do I own, largest first
-SELECT account_name, name, ticker, quantity, value, gain, round(weight * 100, 1) AS pct_of_account
+SELECT account_name, name, ticker, quantity, value, gain, currency, round(weight * 100, 1) AS pct_of_account
 FROM holdings
-ORDER BY value DESC;
+ORDER BY currency, value DESC;
 
 -- How a position changed over time (by security_key, not name)
 SELECT as_of, quantity, price, value
@@ -472,7 +475,7 @@ A position uses the **newest breakdown dated on or before its snapshot**. For da
 ```sql
 -- Current allocation by asset class and region
 WITH pos AS (
-  SELECT as_of, security_key, value FROM holdings
+  SELECT as_of, security_key, value, currency FROM holdings
 ),
 alloc AS (
   SELECT security_key, as_of AS allocation_as_of, source, unnest(breakdown) AS b,
@@ -481,7 +484,8 @@ alloc AS (
   FROM sys_allocation_snapshots
 ),
 split AS (
-  SELECT coalesce(a.b.asset_class, 'unclassified') AS asset_class,
+  SELECT p.currency,
+         coalesce(a.b.asset_class, 'unclassified') AS asset_class,
          a.b.region AS region,
          p.value * coalesce(a.b.weight, 1) AS value
   FROM pos p
@@ -490,12 +494,12 @@ split AS (
    AND (p.as_of >= a.allocation_as_of OR a.is_first)
    AND (a.next_as_of IS NULL OR p.as_of < a.next_as_of)
 )
-SELECT asset_class, region,
+SELECT currency, asset_class, region,
        round(sum(value), 2) AS value,
-       round(100 * sum(value) / sum(sum(value)) OVER (), 1) AS pct
+       round(100 * sum(value) / sum(sum(value)) OVER (PARTITION BY currency), 1) AS pct
 FROM split
-GROUP BY ALL
-ORDER BY value DESC;
+GROUP BY currency, asset_class, region
+ORDER BY currency, value DESC;
 
 -- Allocation over time: stock / bond / cash share at each month's end
 WITH month_end AS (
@@ -505,7 +509,7 @@ WITH month_end AS (
   GROUP BY account_id, date_trunc('month', as_of)
 ),
 pos AS (
-  SELECT h.as_of, date_trunc('month', h.as_of) AS month, h.security_key, h.value
+  SELECT h.as_of, date_trunc('month', h.as_of) AS month, h.security_key, h.value, h.currency
   FROM holdings_history h
   JOIN month_end m USING (account_id, as_of)
 ),
@@ -516,7 +520,7 @@ alloc AS (
   FROM sys_allocation_snapshots
 ),
 split AS (
-  SELECT p.month,
+  SELECT p.month, p.currency,
          coalesce(a.b.asset_class, 'unclassified') AS asset_class,
          p.value * coalesce(a.b.weight, 1) AS value
   FROM pos p
@@ -525,14 +529,14 @@ split AS (
    AND (p.as_of >= a.allocation_as_of OR a.is_first)
    AND (a.next_as_of IS NULL OR p.as_of < a.next_as_of)
 )
-SELECT strftime(month, '%Y-%m') AS month,
+SELECT strftime(month, '%Y-%m') AS month, currency,
        round(100 * sum(value) FILTER (WHERE asset_class = 'stock') / sum(value), 1) AS stock_pct,
        round(100 * sum(value) FILTER (WHERE asset_class = 'bond') / sum(value), 1) AS bond_pct,
        round(100 * sum(value) FILTER (WHERE asset_class = 'cash') / sum(value), 1) AS cash_pct,
        round(100 * sum(value) FILTER (WHERE asset_class NOT IN ('stock', 'bond', 'cash')) / sum(value), 1) AS other_pct
 FROM split
-GROUP BY month
-ORDER BY month;
+GROUP BY month, currency
+ORDER BY month, currency;
 ```
 
 Rules:

@@ -7,7 +7,7 @@
     "dev": "vite build --watch"
   },
   "dependencies": {
-    "@treeline-money/plugin-sdk": "^26.1.3101"
+    "@treeline-money/plugin-sdk": ">=26.12.2803"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^5.0.4",

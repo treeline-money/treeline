@@ -10,10 +10,15 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./CurrencyTabs.svelte": {
+      "svelte": "./svelte/CurrencyTabs.svelte",
+      "default": "./svelte/CurrencyTabs.svelte"
+    },
     "./styles": "./styles/plugin.css"
   },
   "files": [
     "dist",
+    "svelte",
     "styles"
   ],
   "scripts": {

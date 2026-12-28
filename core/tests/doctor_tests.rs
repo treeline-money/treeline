@@ -339,3 +339,27 @@ fn test_schema_name_derived_from_plugin_id() {
 
     assert!(result.checks.contains_key("my-plugin.ok"));
 }
+
+/// The amount says which currency it's in, and a description can have any character.
+#[test]
+fn test_strange_dates_say_what_and_how_much() {
+    let temp_dir = TempDir::new().unwrap();
+    let repo = create_test_repo(&temp_dir);
+    exec(
+        &repo,
+        "INSERT INTO sys_accounts (account_id, name, currency) VALUES ('a', 'Conta', 'BRL');
+         INSERT INTO sys_transactions (transaction_id, account_id, amount, description, transaction_date, posted_date)
+         VALUES ('t', 'a', -12.5, 'Uber | trip', '1926-01-01', '1926-01-01')",
+    );
+    let doctor = DoctorService::new(Arc::clone(&repo), temp_dir.path().to_path_buf());
+    let details = doctor.run_checks().unwrap().checks["date_sanity"]
+        .details
+        .clone();
+    assert_eq!(
+        details.unwrap(),
+        [serde_json::json!({
+            "transaction_id": "t", "date": "1926-01-01", "description": "Uber | trip",
+            "amount": -12.5, "currency": "BRL"
+        })]
+    );
+}

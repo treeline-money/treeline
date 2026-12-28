@@ -1322,11 +1322,13 @@ impl DuckDbRepository {
             Option<String>,
             Option<String>,
             Option<Decimal>,
+            String,
         )>,
     > {
         self.with_connection(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT account_id, security_key, name, ticker, cusip, value::VARCHAR
+                "SELECT account_id, security_key, name, ticker, cusip, value::VARCHAR,
+                        coalesce(currency, 'USD')
                  FROM holdings ORDER BY account_id, security_key",
             )?;
             let rows = stmt
@@ -1338,6 +1340,7 @@ impl DuckDbRepository {
                         r.get::<_, Option<String>>(3)?,
                         r.get::<_, Option<String>>(4)?,
                         r.get::<_, Option<String>>(5)?.and_then(|v| v.parse().ok()),
+                        r.get::<_, String>(6)?,
                     ))
                 })?
                 .collect::<duckdb::Result<_>>()?;
@@ -2880,38 +2883,35 @@ impl DuckDbRepository {
         })
     }
 
-    /// Check for transactions with unreasonable dates (before 1970 or more than 1 year in future)
-    pub fn check_date_sanity(&self) -> Result<Vec<String>> {
+    /// Check for transactions with unreasonable dates (before 1970 or more than 1 year in
+    /// future): id, date, description, amount, currency
+    pub fn check_date_sanity(&self) -> Result<Vec<(String, String, String, Decimal, String)>> {
         self.with_connection(|conn| {
             // Use Rust-computed date to avoid ICU extension dependency
             let one_year_future = (chrono::Utc::now() + chrono::Duration::days(365))
                 .format("%Y-%m-%d")
                 .to_string();
             let mut stmt = conn.prepare(
-                "SELECT transaction_id, transaction_date::VARCHAR, description, amount
-                 FROM sys_transactions
-                 WHERE deleted_at IS NULL
-                   AND (transaction_date > ?
-                        OR transaction_date < '1970-01-01')
+                "SELECT t.transaction_id, t.transaction_date::VARCHAR, coalesce(t.description, ''),
+                        t.amount, coalesce(a.currency, 'USD')
+                 FROM sys_transactions t
+                 LEFT JOIN sys_accounts a USING (account_id)
+                 WHERE t.deleted_at IS NULL
+                   AND (t.transaction_date > ?
+                        OR t.transaction_date < '1970-01-01')
                  LIMIT 100",
             )?;
-
-            let results: Vec<String> = stmt
+            let results = stmt
                 .query_map(params![one_year_future], |row| {
-                    let tx_id: String = row.get(0)?;
-                    let date: String = row.get(1)?;
-                    let desc: Option<String> = row.get(2)?;
-                    let amount = read_decimal(row, 3)?;
-                    Ok(format!(
-                        "{}|{}|{}|{}",
-                        tx_id,
-                        date,
-                        desc.unwrap_or_default(),
-                        amount
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        read_decimal(row, 3)?,
+                        row.get(4)?,
                     ))
                 })?
                 .collect::<duckdb::Result<_>>()?;
-
             Ok(results)
         })
     }

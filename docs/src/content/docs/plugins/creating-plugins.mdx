@@ -443,10 +443,10 @@ SELECT description, amount, posted_date, account_name
 FROM transactions ORDER BY posted_date DESC LIMIT 20
 
 -- Monthly spending by account
-SELECT account_name, SUM(-amount) as spent
+SELECT account_name, currency, SUM(-amount) as spent
 FROM transactions
 WHERE amount < 0 AND posted_date >= DATE_TRUNC('month', now()::TIMESTAMP::DATE)
-GROUP BY account_name ORDER BY spent DESC
+GROUP BY account_name, currency ORDER BY spent DESC
 
 -- Transaction count per tag
 SELECT tag, COUNT(*) as cnt
@@ -457,6 +457,10 @@ GROUP BY tag ORDER BY cnt DESC
 SELECT name, account_type, classification, institution_name
 FROM accounts ORDER BY name
 ```
+
+### Accounts in Different Currencies
+
+Each account has a `currency`, and so do its transactions. There are no exchange rates, so never add different currencies together. The SDK has a [helper and a switch](/plugins/sdk-reference/#different-currencies) to show one at a time. For people with only one currency, nothing changes.
 
 ## Database Migrations
 
@@ -521,7 +525,7 @@ is readable everywhere. So health checks are published as a view: create
       COUNT(*) || ' item(s) not updated in 90 days' AS message,
       list({'id': id, 'name': name}) AS details
     FROM plugin_my_plugin.items
-    WHERE updated_at < CURRENT_DATE - INTERVAL 90 DAY
+    WHERE updated_at < now()::TIMESTAMP - INTERVAL 90 DAY
   `,
 }
 ```

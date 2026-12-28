@@ -38,7 +38,14 @@ If a change needs one of them to be different, ask first.
   there are no exchange rates.
 - A transaction has the currency of its account. If you select several, you get a sum
   for each currency.
-- Budgets and other plugins show every amount in the currency from Settings.
+- **Plugins show one currency at a time.** With several, there's a switch at the top.
+  With one, everything looks like it always did.
+- What you make in a plugin (a budget category, a goal, a planned payment, an emergency
+  fund) is in one currency, and only counts accounts and transactions in that one. What
+  you made before you had several gets the currency of the accounts it's about, or the
+  one from Settings.
+- `tl doctor` and `tl holdings` say which currency an amount is in, and holdings in
+  different ones aren't added together.
 
 ## Transactions
 

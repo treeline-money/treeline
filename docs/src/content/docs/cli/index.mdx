@@ -152,10 +152,10 @@ tl query --format csv "SELECT * FROM transactions WHERE transaction_date >= '202
 Monthly summary:
 
 ```bash
-tl sql "SELECT strftime('%Y-%m', transaction_date) as month,
+tl sql "SELECT strftime('%Y-%m', transaction_date) as month, currency,
         SUM(CASE WHEN amount < 0 THEN amount ELSE 0 END) as spent,
         SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END) as income
-        FROM transactions GROUP BY month ORDER BY month DESC LIMIT 6"
+        FROM transactions GROUP BY month, currency ORDER BY month DESC, currency LIMIT 6"
 ```
 
 ### Bulk Tagging

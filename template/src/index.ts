@@ -35,7 +35,7 @@ import { mount, unmount } from "svelte";
 //         COUNT(*) || ' item(s) not updated in 90 days' AS message,
 //         list({'id': id, 'name': name}) AS details
 //       FROM plugin_hello_world.items
-//       WHERE updated_at < CURRENT_DATE - INTERVAL 90 DAY
+//       WHERE updated_at < now()::TIMESTAMP - INTERVAL 90 DAY
 //     `,
 //   },
 // ];

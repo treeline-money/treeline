@@ -31,13 +31,15 @@ carried AS (
   FROM months m
   JOIN balance_snapshots s ON s.snapshot_time < m.month + INTERVAL 1 MONTH
 )
-SELECT month, ROUND(SUM(balance), 2) AS net_worth
+SELECT month, currency, ROUND(SUM(carried.balance), 2) AS net_worth
 FROM carried
-WHERE rn = 1
-GROUP BY month
-ORDER BY month DESC
-LIMIT 6
+JOIN accounts USING (account_id)
+WHERE rn = 1 AND month >= now()::TIMESTAMP::DATE - INTERVAL 6 MONTH
+GROUP BY month, currency
+ORDER BY month DESC, currency
 ```
+
+If you have accounts in different currencies, each one gets its own total: Treeline never adds different currencies together, and neither do the queries here.
 
 Each month takes every account's last balance *as of* that month's end, and sums the raw balances — liabilities are already stored negative, so flipping signs by `classification` would double-count debt. See the [Query Cookbook](/ai-agents/query-cookbook/) for the reasoning.
 
@@ -46,33 +48,34 @@ Each month takes every account's last balance *as of* that month's end, and sums
 > "How much did I spend on groceries last month?"
 
 ```sql
-SELECT SUM(-amount) as total
+SELECT currency, SUM(-amount) as total
 FROM transactions
 WHERE amount < 0
   AND tags @> ['groceries']
   AND posted_date >= DATE_TRUNC('month', now()::TIMESTAMP::DATE - INTERVAL '1 month')
   AND posted_date < DATE_TRUNC('month', now()::TIMESTAMP::DATE)
+GROUP BY currency
 ```
 
 > "What are my top 10 spending categories this month?"
 
 ```sql
-SELECT category, SUM(-amount) as spent, COUNT(*) as txn_count
+SELECT category, currency, SUM(-amount) as spent, COUNT(*) as txn_count
 FROM (
-  SELECT UNNEST(tags) as category, amount
+  SELECT UNNEST(tags) as category, currency, amount
   FROM transactions
   WHERE amount < 0
     AND posted_date >= DATE_TRUNC('month', now()::TIMESTAMP::DATE)
 )
-GROUP BY category
-ORDER BY spent DESC
-LIMIT 10
+GROUP BY category, currency
+QUALIFY ROW_NUMBER() OVER (PARTITION BY currency ORDER BY spent DESC) <= 10
+ORDER BY currency, spent DESC
 ```
 
 > "Show me all transactions over $200 this week"
 
 ```sql
-SELECT posted_date, description, amount, account_name
+SELECT posted_date, description, amount, currency, account_name
 FROM transactions
 WHERE ABS(amount) > 200
   AND posted_date >= now()::TIMESTAMP::DATE - INTERVAL '7 days'
@@ -95,9 +98,9 @@ Then applies the tag to all matching IDs.
 > "Find duplicate transactions"
 
 ```sql
-SELECT description, amount, posted_date, COUNT(*) as occurrences
+SELECT description, amount, currency, posted_date, COUNT(*) as occurrences
 FROM transactions
-GROUP BY description, amount, posted_date
+GROUP BY description, amount, currency, posted_date
 HAVING COUNT(*) > 1
 ORDER BY posted_date DESC
 ```
@@ -105,7 +108,7 @@ ORDER BY posted_date DESC
 > "What transactions are untagged?"
 
 ```sql
-SELECT posted_date, description, amount, account_name
+SELECT posted_date, description, amount, currency, account_name
 FROM transactions
 WHERE tags IS NULL OR ARRAY_LENGTH(tags) = 0
 ORDER BY posted_date DESC
@@ -119,50 +122,51 @@ LIMIT 20
 Tell the agent your targets (or point it at where you keep them), and it compares against actual spending:
 
 ```sql
-SELECT tag, SUM(-amount) as spent
+SELECT tag, currency, SUM(-amount) as spent
 FROM (
-  SELECT UNNEST(tags) as tag, amount
+  SELECT UNNEST(tags) as tag, currency, amount
   FROM transactions
   WHERE amount < 0
     AND posted_date >= DATE_TRUNC('month', now()::TIMESTAMP::DATE)
 )
-GROUP BY tag
-ORDER BY spent DESC
+GROUP BY tag, currency
+ORDER BY currency, spent DESC
 ```
 
 > "Which categories am I overspending in compared to last month?"
 
 ```sql
 WITH this_month AS (
-  SELECT tag, SUM(-amount) as spent
+  SELECT tag, currency, SUM(-amount) as spent
   FROM (
-    SELECT UNNEST(tags) as tag, amount
+    SELECT UNNEST(tags) as tag, currency, amount
     FROM transactions
     WHERE amount < 0
       AND posted_date >= DATE_TRUNC('month', now()::TIMESTAMP::DATE)
   )
-  GROUP BY tag
+  GROUP BY tag, currency
 ),
 last_month AS (
-  SELECT tag, SUM(-amount) as spent
+  SELECT tag, currency, SUM(-amount) as spent
   FROM (
-    SELECT UNNEST(tags) as tag, amount
+    SELECT UNNEST(tags) as tag, currency, amount
     FROM transactions
     WHERE amount < 0
       AND posted_date >= DATE_TRUNC('month', now()::TIMESTAMP::DATE - INTERVAL '1 month')
       AND posted_date < DATE_TRUNC('month', now()::TIMESTAMP::DATE)
   )
-  GROUP BY tag
+  GROUP BY tag, currency
 )
 SELECT
   t.tag,
+  t.currency,
   t.spent as this_month,
   l.spent as last_month,
   t.spent - l.spent as difference
 FROM this_month t
-JOIN last_month l USING (tag)
+JOIN last_month l USING (tag, currency)
 WHERE t.spent > l.spent
-ORDER BY difference DESC
+ORDER BY t.currency, difference DESC
 ```
 
 ## Recurring Transactions
@@ -172,16 +176,17 @@ ORDER BY difference DESC
 ```sql
 SELECT
   description,
+  currency,
   ROUND(AVG(amount), 2) as avg_amount,
   COUNT(*) as occurrences,
   MIN(posted_date) as first_seen,
   MAX(posted_date) as last_seen
 FROM transactions
 WHERE amount < 0
-GROUP BY description
+GROUP BY description, currency
 HAVING COUNT(*) >= 3
   AND MAX(posted_date) >= now()::TIMESTAMP::DATE - INTERVAL '60 days'
-ORDER BY avg_amount ASC
+ORDER BY currency, avg_amount ASC
 ```
 
 ## Bank Sync
@@ -191,7 +196,7 @@ ORDER BY avg_amount ASC
 The agent runs sync, then queries for recently posted transactions:
 
 ```sql
-SELECT posted_date, description, amount, account_name
+SELECT posted_date, description, amount, currency, account_name
 FROM transactions
 ORDER BY posted_date DESC
 LIMIT 20
@@ -210,11 +215,12 @@ tl query --format csv "SELECT * FROM transactions WHERE posted_date BETWEEN '202
 ```sql
 SELECT
   strftime('%Y-%m', posted_date) as month,
+  currency,
   SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END) as income,
   SUM(CASE WHEN amount < 0 THEN -amount ELSE 0 END) as expenses,
   SUM(amount) as net
 FROM transactions
 WHERE posted_date >= '2026-01-01'
-GROUP BY month
-ORDER BY month
+GROUP BY month, currency
+ORDER BY month, currency
 ```

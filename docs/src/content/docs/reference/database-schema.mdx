@@ -257,7 +257,7 @@ One row per investment account per day it synced, with the positions stored as a
 | `position_count` | INTEGER | Number of positions (0 means the account holds nothing) |
 | `currency` | VARCHAR | Currency code |
 | `source` | VARCHAR | Where the positions came from |
-| `positions` | STRUCT[] | The positions themselves |
+| `positions` | STRUCT[] | The positions themselves, each with a currency of its own if the provider says so |
 | `created_at` | TIMESTAMP | When the record was created |
 
 ### sys_allocation_snapshots

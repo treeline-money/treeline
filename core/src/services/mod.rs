@@ -35,8 +35,8 @@ pub use demo::DemoService;
 pub use doctor::DoctorService;
 pub use encryption::EncryptionService;
 pub use holdings::{
-    AllocationSnapshot, ClassWeight, ClassificationReport, HeldSecurity, HoldingsAccount,
-    HoldingsService, ASSET_CLASSES, REGIONAL_CLASSES, REGIONS,
+    AllocationSnapshot, ClassWeight, ClassificationReport, ClassifiedValue, HeldSecurity,
+    HoldingsAccount, HoldingsService, ASSET_CLASSES, REGIONAL_CLASSES, REGIONS,
 };
 pub use hub::{compute_file_hash, HubService, PushOutcome, SyncBundle};
 pub use hub_client::HubClient;

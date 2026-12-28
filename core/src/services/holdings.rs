@@ -4,7 +4,7 @@
 //! in the integration's settings, next to `balancesOnly` and `disabled`.
 //! Only Lunch Flow reports holdings today.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
@@ -68,21 +68,35 @@ pub struct HeldSecurity {
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ticker: Option<String>,
-    /// Value across all accounts' latest snapshots.
+    /// Value across all accounts' latest snapshots, in `currency`.
     pub value: Decimal,
+    pub currency: String,
     pub accounts: Vec<String>,
     /// Date of the newest breakdown, for stale entries.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allocation_as_of: Option<String>,
 }
 
-/// What's left to classify, biggest first.
+/// How much of what's held in one currency has a breakdown.
+#[derive(Debug, Clone, Serialize)]
+pub struct ClassifiedValue {
+    pub currency: String,
+    pub total_value: Decimal,
+    pub classified_percent: Decimal,
+}
+
+/// What's left to classify, biggest first (one currency after the other).
 #[derive(Debug, Clone, Serialize)]
 pub struct ClassificationReport {
-    /// Total value of the latest holdings.
-    pub total_value: Decimal,
+    /// Total value of the latest holdings. Left out if they're in several
+    /// currencies: those can't be added together, see `by_currency`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_value: Option<Decimal>,
     /// Share of that value with a breakdown, 0-100.
-    pub classified_percent: Decimal,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub classified_percent: Option<Decimal>,
+    /// The same for each currency.
+    pub by_currency: Vec<ClassifiedValue>,
     pub unclassified: Vec<HeldSecurity>,
     /// Held securities whose newest breakdown is over a year old.
     pub stale: Vec<HeldSecurity>,
@@ -374,25 +388,29 @@ impl HoldingsService {
         let stale_before =
             (Utc::now().date_naive() - chrono::Duration::days(ALLOCATION_STALE_DAYS)).to_string();
 
-        let mut by_key: std::collections::BTreeMap<String, HeldSecurity> = Default::default();
-        let mut total = Decimal::ZERO;
-        let mut classified = Decimal::ZERO;
-        for (account_id, key, name, ticker, _cusip, value) in
+        let mut by_key: BTreeMap<(String, String), HeldSecurity> = Default::default();
+        // Currency -> total and classified value
+        let mut totals: BTreeMap<String, (Decimal, Decimal)> = Default::default();
+        for (account_id, key, name, ticker, _cusip, value, currency) in
             self.repository.get_latest_positions()?
         {
             let value = value.unwrap_or_default();
-            total += value;
+            let (total, classified) = totals.entry(currency.clone()).or_default();
+            *total += value;
             if newest.contains_key(&key) {
-                classified += value;
+                *classified += value;
             }
-            let entry = by_key.entry(key.clone()).or_insert_with(|| HeldSecurity {
-                security_key: key.clone(),
-                name: name.clone(),
-                ticker: ticker.clone(),
-                value: Decimal::ZERO,
-                accounts: Vec::new(),
-                allocation_as_of: newest.get(&key).cloned(),
-            });
+            let entry = by_key
+                .entry((key.clone(), currency.clone()))
+                .or_insert_with(|| HeldSecurity {
+                    security_key: key.clone(),
+                    name: name.clone(),
+                    ticker: ticker.clone(),
+                    value: Decimal::ZERO,
+                    currency,
+                    accounts: Vec::new(),
+                    allocation_as_of: newest.get(&key).cloned(),
+                });
             entry.value += value;
             let account = names.get(&account_id).cloned().unwrap_or(account_id);
             if !entry.accounts.contains(&account) {
@@ -408,16 +426,34 @@ impl HoldingsService {
                 Some(_) => {}
             }
         }
-        unclassified.sort_by(|a, b| b.value.cmp(&a.value));
-        stale.sort_by(|a, b| b.value.cmp(&a.value));
-        let classified_percent = if total.is_zero() {
-            Decimal::ZERO
-        } else {
-            (classified * Decimal::from(100) / total).round_dp(1)
+        let biggest_first = |a: &HeldSecurity, b: &HeldSecurity| {
+            a.currency
+                .cmp(&b.currency)
+                .then_with(|| b.value.cmp(&a.value))
+        };
+        unclassified.sort_by(biggest_first);
+        stale.sort_by(biggest_first);
+        let by_currency: Vec<ClassifiedValue> = totals
+            .into_iter()
+            .map(|(currency, (total_value, classified))| ClassifiedValue {
+                currency,
+                total_value,
+                classified_percent: if total_value.is_zero() {
+                    Decimal::ZERO
+                } else {
+                    (classified * Decimal::from(100) / total_value).round_dp(1)
+                },
+            })
+            .collect();
+        let (total_value, classified_percent) = match by_currency.as_slice() {
+            [] => (Some(Decimal::ZERO), Some(Decimal::ZERO)),
+            [only] => (Some(only.total_value), Some(only.classified_percent)),
+            _ => (None, None),
         };
         Ok(ClassificationReport {
-            total_value: total,
+            total_value,
             classified_percent,
+            by_currency,
             unclassified,
             stale,
         })

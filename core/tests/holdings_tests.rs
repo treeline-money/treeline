@@ -879,7 +879,7 @@ fn breakdowns_are_dated_snapshots_that_keep_history() {
 fn classify_by_account_and_report_what_is_left() {
     let (_t, repo, h) = synced();
     let report = h.classification_report().unwrap();
-    assert_eq!(report.classified_percent, Decimal::ZERO);
+    assert_eq!(report.classified_percent, Some(Decimal::ZERO));
     let order: Vec<_> = report
         .unclassified
         .iter()
@@ -930,7 +930,7 @@ fn classify_by_account_and_report_what_is_left() {
     )
     .unwrap();
     let report = h.classification_report().unwrap();
-    assert_eq!(report.classified_percent, Decimal::from(100));
+    assert_eq!(report.classified_percent, Some(Decimal::from(100)));
     assert!(report.unclassified.is_empty());
     assert_eq!(report.stale.len(), 1);
     assert_eq!(report.stale[0].security_key, "name:target 2055 trust");
@@ -1008,9 +1008,9 @@ fn cookbook_current_allocation_on_demo_data() {
         .iter()
         .map(|r| {
             (
-                r[0].as_str().unwrap().to_string(),
-                r[1].as_str().unwrap_or("").to_string(),
-                r[2].to_string(),
+                r[1].as_str().unwrap().to_string(),
+                r[2].as_str().unwrap_or("").to_string(),
+                r[3].to_string(),
             )
         })
         .collect();
@@ -1069,8 +1069,8 @@ fn cookbook_allocation_over_time_uses_the_breakdown_of_each_date() {
         .map(|r| {
             (
                 r[0].as_str().unwrap().to_string(),
-                r[1].to_string(),
                 r[2].to_string(),
+                r[3].to_string(),
             )
         })
         .collect();
@@ -1199,4 +1199,80 @@ fn breakdowns_survive_encrypting_the_database() {
         }
     );
     assert_eq!(snaps[0].3[1].region.as_deref(), Some("domestic"));
+}
+
+#[test]
+fn holdings_in_different_currencies_are_never_added_together() {
+    let (_t, repo) = repo_only();
+    let today = Utc::now().date_naive().to_string();
+    repo.execute_sql(
+        "INSERT INTO sys_accounts (account_id, name, currency) VALUES ('brokerage', 'Brokerage', 'USD')",
+    )
+    .unwrap();
+    let in_currency = |name: &str, value: &str, currency: Option<&str>| Holding {
+        currency: currency.map(String::from),
+        ..pos(name, None, value)
+    };
+    // What a Canadian brokerage account can look like. One position doesn't say.
+    let mut held = snap(vec![
+        in_currency("SHOPIFY", "300", Some("CAD")),
+        in_currency("CASH", "100", Some("CAD")),
+        in_currency("APPLE", "50", Some("USD")),
+        in_currency("OTHER", "150", None),
+    ]);
+    held.currency = None;
+    save(&repo, "brokerage", &today, &held);
+    let expected = |rows: &[(&str, &str, f64)]| -> Vec<Vec<serde_json::Value>> {
+        rows.iter()
+            .map(|(n, c, w)| vec![(*n).into(), (*c).into(), (*w).into()])
+            .collect()
+    };
+    for view in ["holdings", "holdings_history"] {
+        assert_eq!(
+            q(
+                &repo,
+                &format!("SELECT name, currency, weight::DOUBLE FROM {view} ORDER BY name")
+            ),
+            expected(&[
+                ("APPLE", "USD", 0.25),
+                ("CASH", "CAD", 0.25),
+                ("OTHER", "USD", 0.75),
+                ("SHOPIFY", "CAD", 0.75),
+            ]),
+            "{view}"
+        );
+    }
+
+    let h = HoldingsService::new(repo.clone());
+    h.classify(
+        &["SHOPIFY".into()],
+        None,
+        &[cw("stock", None, 100)],
+        None,
+        None,
+    )
+    .unwrap();
+    let report = h.classification_report().unwrap();
+    assert_eq!(
+        (report.total_value, report.classified_percent),
+        (None, None)
+    );
+    let by: Vec<_> = report
+        .by_currency
+        .iter()
+        .map(|c| (c.currency.as_str(), c.total_value, c.classified_percent))
+        .collect();
+    assert_eq!(
+        by,
+        [
+            ("CAD", Decimal::from(400), Decimal::from(75)),
+            ("USD", Decimal::from(200), Decimal::ZERO)
+        ]
+    );
+    let left: Vec<_> = report
+        .unclassified
+        .iter()
+        .map(|s| (s.name.as_deref().unwrap(), s.currency.as_str()))
+        .collect();
+    assert_eq!(left, [("CASH", "CAD"), ("OTHER", "USD"), ("APPLE", "USD")]);
 }
