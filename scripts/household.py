@@ -1414,7 +1414,9 @@ def one(seed, args):
         ok = False
         said = str(e) if isinstance(e, Wrong) else __import__("traceback").format_exc()
         print(f"\nfamily {seed}: WRONG, {said}\n\nWhat happened before:\n  " + "\n  ".join(family.diary[-args.diary:])
-              + f"\n\nThe same again: python3 scripts/household.py --seed {seed} --days {args.days}\n", flush=True)
+              + f"\n\nThe same again: python3 scripts/household.py --seed {seed} --days {args.days} --imports {args.imports:g}"
+              + (f" --passwords {args.passwords:g}" if args.passwords is not None else "") + (" --old <released tl>" if args.old else "")
+              + "\n", flush=True)
     finally:
         family.stop()
     if ok or not args.keep:

@@ -89,8 +89,8 @@ If a change needs one of them to be different, ask first.
 - **Turning the password on or off on a computer does the same to the hub's data**,
   the next time that computer syncs. Older backups keep the password they had.
 - Whenever the hub or a computer is stopped, even while it takes over data or its
-  password is turned on or off: it has the old data or the new, and that can be opened. Data that nobody could open is
-  refused.
+  password is turned on or off: it has the old data or the new, and that can be
+  opened. Data that nobody could open is refused.
 
 ## In general
 
