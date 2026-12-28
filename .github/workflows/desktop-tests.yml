@@ -64,6 +64,11 @@ jobs:
         with:
           repository: treeline-money/plugin-emergency-fund
           path: plugin-emergency-fund
+      - name: Checkout plugin-net-worth
+        uses: actions/checkout@v4
+        with:
+          repository: treeline-money/plugin-net-worth
+          path: plugin-net-worth
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
