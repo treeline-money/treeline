@@ -13,6 +13,7 @@ use rust_decimal::Decimal;
 use sqlparser::dialect::DuckDbDialect;
 use sqlparser::parser::Parser;
 
+use super::undo;
 use crate::domain::{
     Account, AllocationPart, AutoTagRule, BalanceSnapshot, Holding, HoldingsSnapshot, Transaction,
 };
@@ -62,8 +63,13 @@ pub const MEMORY_LIMIT_ENV: &str = "TL_DUCKDB_MEMORY_LIMIT";
 /// IMPORTANT: extension autoloading stays disabled to avoid macOS code
 /// signing issues (cached extensions in ~/.duckdb/extensions may have
 /// different Team IDs).
+///
+/// It also doesn't put changes in the database file by itself when there are many.
+/// That's done once, at the end: see [`undo`].
 pub(crate) fn base_config() -> Result<duckdb::Config> {
-    let mut config = duckdb::Config::default().enable_autoload_extension(false)?;
+    let mut config = duckdb::Config::default()
+        .enable_autoload_extension(false)?
+        .with("checkpoint_threshold", "1TB")?;
     if let Ok(limit) = std::env::var(MEMORY_LIMIT_ENV) {
         let limit = limit.trim();
         if !limit.is_empty() {
@@ -81,11 +87,27 @@ pub(crate) fn base_config() -> Result<duckdb::Config> {
 /// Everything that reads or writes the database, or replaces its file, holds
 /// this lock, so the app, CLI and hub never collide. It isn't reentrant: taking
 /// it twice, even in one process, waits forever.
+///
+/// If somebody was cut off halfway through a save, that's undone first.
 pub(crate) fn lock_database(db_path: &Path) -> Result<File> {
-    lock(&db_path.with_extension("duckdb.lock"))
+    let lock = lock(&db_path.with_extension("duckdb.lock"), File::lock_exclusive)?;
+    undo::undo_half_save(db_path)?;
+    Ok(lock)
 }
 
-fn lock(lock_path: &Path) -> Result<File> {
+/// The same for who only reads the file itself. Others can do that at the same time.
+pub(crate) fn lock_database_shared(db_path: &Path) -> Result<File> {
+    loop {
+        let lock = lock(&db_path.with_extension("duckdb.lock"), FileExt::lock_shared)?;
+        if !undo::is_half_saved(db_path) {
+            return Ok(lock);
+        }
+        drop(lock);
+        drop(lock_database(db_path)?);
+    }
+}
+
+fn lock(lock_path: &Path, how: fn(&File) -> std::io::Result<()>) -> Result<File> {
     let lock_file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -94,9 +116,7 @@ fn lock(lock_path: &Path) -> Result<File> {
         .open(lock_path)
         .map_err(|e| anyhow!("Failed to open lock file {}: {}", lock_path.display(), e))?;
 
-    lock_file
-        .lock_exclusive()
-        .map_err(|e| anyhow!("Failed to lock {}: {}", lock_path.display(), e))?;
+    how(&lock_file).map_err(|e| anyhow!("Failed to lock {}: {}", lock_path.display(), e))?;
 
     Ok(lock_file)
 }
@@ -148,7 +168,7 @@ fn lock_extensions() -> Option<File> {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
     let folder = Path::new(&home).join(".duckdb");
     std::fs::create_dir_all(&folder).ok()?;
-    lock(&folder.join("treeline-install.lock")).ok()
+    lock(&folder.join("treeline-install.lock"), File::lock_exclusive).ok()
 }
 
 /// How DuckDB starts an error about a download
@@ -192,10 +212,31 @@ pub fn has_unfinished_changes(db_path: &Path) -> bool {
 /// Before the database file is replaced by another one: DuckDB would make the
 /// unfinished changes to that one instead. The caller holds the lock.
 pub(crate) fn drop_unfinished_changes(db_path: &Path) -> std::io::Result<()> {
+    undo::forget(db_path)?;
+    let _ = std::fs::remove_dir_all(trial_path(db_path));
     match std::fs::remove_file(wal_path(db_path)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
+}
+
+/// Where a copy of the database is for a moment, to see whether it opens
+fn trial_path(db_path: &Path) -> PathBuf {
+    let mut trial = db_path.as_os_str().to_owned();
+    trial.push(".trial");
+    trial.into()
+}
+
+/// Copy the database to this folder. It has the same name there, because SQL can have
+/// that in it. The caller holds the lock.
+fn copy_with_changes(db_path: &Path, folder: &Path) -> Result<PathBuf> {
+    let copy = folder.join(db_path.file_name().context("No database")?);
+    std::fs::copy(db_path, &copy).context("Failed to copy the database")?;
+    // What's saved, but not yet in the database file itself
+    if has_unfinished_changes(db_path) {
+        std::fs::copy(wal_path(db_path), wal_path(&copy))?;
+    }
+    Ok(copy)
 }
 
 fn wal_path(db_path: &Path) -> PathBuf {
@@ -419,17 +460,18 @@ impl DuckDbRepository {
         // Acquire filesystem lock (released when _lock drops)
         let _lock = self.acquire_lock()?;
 
-        // Open connection (closed when conn drops)
-        let conn = Self::try_open_connection(&self.db_path, self.encryption_key.as_deref())?;
+        // Open connection
+        let key = self.encryption_key.as_deref();
+        Self::finish_last_changes(&self.db_path, key)?;
+        Self::prepare_undo(&self.db_path, key);
+        let conn = Self::connect(&self.db_path, key, false)?;
 
         // Execute the operation
         let result = f(&conn)?;
 
-        // Checkpoint to flush WAL before releasing lock
-        let _ = conn.execute("CHECKPOINT", []);
+        Self::finish_saving(&self.db_path, conn);
 
         Ok(result)
-        // conn drops here (connection closed)
         // _lock drops here (lock released)
     }
 
@@ -442,24 +484,90 @@ impl DuckDbRepository {
         F: FnOnce(&Connection) -> Result<T>,
     {
         let _lock = self.acquire_lock()?;
-        let conn = Self::try_open_connection_with_mode(
-            &self.db_path,
-            self.encryption_key.as_deref(),
-            true,
-        )?;
+        let key = self.encryption_key.as_deref();
+        Self::drop_damaged_changes(&self.db_path, key)?;
+        let conn = Self::connect(&self.db_path, key, true)?;
         f(&conn)
     }
 
-    /// Attempt to open a database connection (called by new() with retry logic)
+    /// Open a connection that can make changes.
     fn try_open_connection(db_path: &Path, encryption_key: Option<&str>) -> Result<Connection> {
-        Self::try_open_connection_with_mode(db_path, encryption_key, false)
+        Self::finish_last_changes(db_path, encryption_key)?;
+        Self::connect(db_path, encryption_key, false)
     }
 
-    /// Attempt to open a database connection with configurable access mode.
+    /// If the last changes were saved, but aren't in the database file itself yet
+    fn finish_last_changes(db_path: &Path, encryption_key: Option<&str>) -> Result<()> {
+        Self::drop_damaged_changes(db_path, encryption_key)?;
+        if has_unfinished_changes(db_path) {
+            Self::prepare_undo(db_path, encryption_key);
+            let conn = Self::connect(db_path, encryption_key, false)?;
+            conn.execute_batch("CHECKPOINT")
+                .context("Couldn't finish saving the last changes")?;
+            Self::finish_saving(db_path, conn);
+        }
+        Ok(())
+    }
+
+    /// If the power went off while changes were being saved, a part of them can be missing.
+    /// DuckDB only expects that of the end, and otherwise it doesn't open the database at
+    /// all. Those changes were never complete, so what was there before them is right.
+    ///
+    /// Tried with a copy: on Windows, DuckDB keeps a file open after failing to open it.
+    /// Then the copy can't be removed yet either, so the next save does that.
+    fn drop_damaged_changes(db_path: &Path, encryption_key: Option<&str>) -> Result<()> {
+        if !has_unfinished_changes(db_path) {
+            return Ok(());
+        }
+        let trial = trial_path(db_path);
+        let _ = std::fs::remove_dir_all(&trial);
+        let opened = std::fs::create_dir(&trial)
+            .map_err(anyhow::Error::from)
+            .and_then(|_| copy_with_changes(db_path, &trial))
+            .and_then(|copy| Self::connect(&copy, encryption_key, true).map(drop));
+        let _ = std::fs::remove_dir_all(&trial);
+        // If there's no copy, the disk is full, maybe. Usually nothing is damaged.
+        if let Err(e) = opened {
+            let e = e.to_string();
+            // The second one is how that looks with a password.
+            let damaged = e.contains("Corrupt WAL file") || e.contains("AES tag");
+            if e.contains("Failure while replaying WAL file") && damaged {
+                std::fs::remove_file(wal_path(db_path))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Put what was changed in the database file itself, and close it. That happens only
+    /// once per connection: after that, [`undo`] needs a new copy, for the next save.
+    fn finish_saving(db_path: &Path, conn: Connection) {
+        let _ = conn.execute("CHECKPOINT", []);
+        let blocks = undo::blocks(&conn);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(trial_path(db_path));
+        if let (Ok(blocks), false) = (blocks, undo::is_current(db_path)) {
+            // Saving also works without, it just can't be undone.
+            let _ = undo::keep(db_path, &blocks);
+        }
+    }
+
+    /// Usually the last save did this. But that could have been an older version, or it
+    /// was stopped right after saving. The database has to be closed.
+    fn prepare_undo(db_path: &Path, encryption_key: Option<&str>) {
+        if undo::is_current(db_path) {
+            return;
+        }
+        let blocks = Self::connect(db_path, encryption_key, true).and_then(|c| undo::blocks(&c));
+        if let Ok(blocks) = blocks {
+            let _ = undo::keep(db_path, &blocks);
+        }
+    }
+
+    /// Open a database connection.
     ///
     /// When `read_only` is true, opens the database in DuckDB's READ_ONLY mode,
     /// which prevents any write operations at the database engine level.
-    fn try_open_connection_with_mode(
+    fn connect(
         db_path: &Path,
         encryption_key: Option<&str>,
         read_only: bool,
@@ -468,7 +576,6 @@ impl DuckDbRepository {
         if cfg!(windows) {
             check_key(db_path, encryption_key)?;
         }
-        let unfinished = !read_only && has_unfinished_changes(db_path);
         // IMPORTANT: Disable extension autoloading to avoid macOS code signing issues
         // (cached extensions in ~/.duckdb/extensions may have different Team IDs)
         let conn = if let Some(key) = encryption_key {
@@ -495,11 +602,6 @@ impl DuckDbRepository {
             }
             Connection::open_with_flags(db_path, config)?
         };
-
-        if unfinished {
-            conn.execute_batch("CHECKPOINT")
-                .context("Couldn't finish saving the last changes")?;
-        }
 
         // Note: JSON extension is statically linked via Cargo feature "json"
         // No LOAD required - it's compiled into DuckDB
@@ -2034,18 +2136,11 @@ impl DuckDbRepository {
             return Err(anyhow!("This doesn't change anything, so just run it"));
         }
 
-        // The same name, because SQL can have the name of the database in it.
         let dir = tempfile::TempDir::new()?;
-        let name = self.db_path.file_name().context("No database")?;
-        let copy = dir.path().join(name);
-        {
+        let copy = {
             let _lock = self.acquire_lock()?;
-            std::fs::copy(&self.db_path, &copy).context("Failed to copy the database")?;
-            // What's saved, but not yet in the database file itself
-            if has_unfinished_changes(&self.db_path) {
-                std::fs::copy(wal_path(&self.db_path), wal_path(&copy))?;
-            }
-        }
+            copy_with_changes(&self.db_path, dir.path())?
+        };
         let conn = Self::try_open_connection(&copy, self.encryption_key.as_deref())?;
         // From here on DuckDB doesn't open any other file, whatever the SQL says.
         conn.execute_batch("SET enable_external_access = false")?;
@@ -2556,6 +2651,8 @@ impl DuckDbRepository {
             check_key(&self.db_path, self.encryption_key.as_deref())?;
         }
 
+        Self::finish_last_changes(&self.db_path, self.encryption_key.as_deref())?;
+
         // Proper DuckDB compaction: COPY FROM DATABASE to a new file
         // Note: VACUUM does not reclaim space in DuckDB - only COPY FROM DATABASE does
         // Reference: https://duckdb.org/docs/stable/operations_manual/footprint_of_duckdb/reclaiming_space
@@ -2576,22 +2673,18 @@ impl DuckDbRepository {
             ensure_encryption_support(&compact_conn)?;
         }
 
-        // Attach the source database (current db_path)
-        if let Some(key) = &self.encryption_key {
-            compact_conn.execute(
-                &format!(
-                    "ATTACH '{}' AS source_db (ENCRYPTION_KEY '{}')",
-                    self.db_path.display(),
-                    key
-                ),
-                [],
-            )?;
-        } else {
-            compact_conn.execute(
-                &format!("ATTACH '{}' AS source_db", self.db_path.display()),
-                [],
-            )?;
-        }
+        // Attach the source database (current db_path). Nothing changes in there.
+        let options = match &self.encryption_key {
+            Some(key) => format!("ENCRYPTION_KEY '{key}', READ_ONLY"),
+            None => "READ_ONLY".to_string(),
+        };
+        compact_conn.execute(
+            &format!(
+                "ATTACH '{}' AS source_db ({options})",
+                self.db_path.display()
+            ),
+            [],
+        )?;
 
         // Attach the target database (temp file)
         if let Some(key) = &self.encryption_key {
@@ -2615,22 +2708,18 @@ impl DuckDbRepository {
         // This copies schema (tables, constraints, indexes, sequences, macros) and data
         compact_conn.execute("COPY FROM DATABASE source_db TO target_db", [])?;
 
-        // Detach both databases to ensure they're flushed
+        // DETACH does this too, but doesn't say so if it fails (a full disk). Then the
+        // database would be replaced by one with things missing.
+        compact_conn.execute("CHECKPOINT target_db", [])?;
         compact_conn.execute("DETACH source_db", [])?;
         compact_conn.execute("DETACH target_db", [])?;
 
         // Close the compact connection
         drop(compact_conn);
 
-        // Replace the old database with the compacted one
-        // Backup the original first, then move temp in place
-        let backup_db = self.db_path.with_extension("duckdb.old");
-        let _ = fs::remove_file(&backup_db); // Remove old backup if exists
-        fs::rename(&self.db_path, &backup_db)?;
+        // In one step, so that there's always a database with this name.
+        drop_unfinished_changes(&self.db_path)?;
         fs::rename(&temp_db, &self.db_path)?;
-
-        // Clean up the backup file
-        let _ = fs::remove_file(&backup_db);
 
         // Lock is released when _lock drops
         Ok(())

@@ -12,7 +12,8 @@ use serde::Serialize;
 
 use super::replace_database::{finish_replacing_if_free, write_note, NOTE};
 use crate::adapters::duckdb::{
-    base_config, check_key, ensure_encryption_support, is_encrypted_file, lock_database,
+    base_config, check_key, drop_unfinished_changes, ensure_encryption_support, is_encrypted_file,
+    lock_database,
 };
 use crate::domain::{EncryptionMetadata, EncryptionStatus};
 
@@ -320,6 +321,8 @@ impl EncryptionService {
             return Err(e);
         }
         reached(Step::Noted);
+        // Without a password, there's a copy of some of it next to it.
+        drop_unfinished_changes(&self.db_path)?;
         swap(&new, &self.db_path)?;
         reached(Step::Replaced);
         match encryption {

@@ -20,11 +20,13 @@ use diffy_duck::{Diff3ChangeOrigin, Diff3RowChange, Diff3Side};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 
-use crate::adapters::duckdb::{check_key, has_unfinished_changes, is_encrypted_file, WRONG_KEY};
+use crate::adapters::duckdb::{
+    check_key, drop_unfinished_changes, has_unfinished_changes, is_encrypted_file, lock_database,
+    lock_database_shared, WRONG_KEY,
+};
 use crate::config::HubConfig;
 use crate::services::hub::{
-    acquire_db_lock, acquire_db_lock_shared, atomic_write, compute_bytes_hash, compute_file_hash,
-    SyncBundle, NO_HUB_DATABASE,
+    atomic_write, compute_bytes_hash, compute_file_hash, SyncBundle, NO_HUB_DATABASE,
 };
 use crate::services::merge::Merge;
 use crate::services::BackupService;
@@ -1196,7 +1198,7 @@ impl HubClient {
         // retry the merge against the new local state instead.
         let local_db_path = self.treeline_dir.join("treeline.duckdb");
         {
-            let _lock = acquire_db_lock(&self.treeline_dir)?;
+            let _lock = lock_database(&local_db_path)?;
             if compute_file_hash(&local_db_path)? != local_hash_at_merge
                 || has_unfinished_changes(&local_db_path)
             {
@@ -1206,6 +1208,7 @@ impl HubClient {
             BackupService::new(self.treeline_dir.clone(), "treeline.duckdb".to_string())
                 .archive(Some(20))
                 .context("Failed to back up before merging")?;
+            drop_unfinished_changes(&local_db_path)?;
             atomic_write(&local_db_path, &merged)?;
         }
 
@@ -1299,7 +1302,7 @@ impl HubClient {
         let temp = tempfile::TempDir::new()?;
         let db_path = temp.path().join("local.duckdb");
         let hash = {
-            let _lock = acquire_db_lock(&self.treeline_dir)?;
+            let _lock = lock_database(&local_db_path)?;
             std::fs::copy(&local_db_path, &db_path)?;
             compute_file_hash(&db_path)?
         };
@@ -1597,8 +1600,9 @@ fn rearm_after_sync(db_path: &Path, treeline_dir: &Path) -> Option<SystemTime> {
 /// What's in the database file right now. Holds the lock, because Windows doesn't let
 /// anybody open the database while its file is being read.
 fn local_db_hash(treeline_dir: &Path) -> Result<String> {
-    let _lock = acquire_db_lock_shared(treeline_dir)?;
-    compute_file_hash(&treeline_dir.join("treeline.duckdb"))
+    let db_path = treeline_dir.join("treeline.duckdb");
+    let _lock = lock_database_shared(&db_path)?;
+    compute_file_hash(&db_path)
 }
 
 /// Persist `.treeline.base.duckdb` from the exact DB bytes that were pushed

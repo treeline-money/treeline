@@ -13,11 +13,11 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use super::hub::{acquire_db_lock, atomic_write, compute_bytes_hash, compute_file_hash};
-use crate::adapters::duckdb::{drop_unfinished_changes, has_encrypted_flag};
+use super::hub::{atomic_write, compute_bytes_hash, compute_file_hash};
+use crate::adapters::duckdb::{drop_unfinished_changes, has_encrypted_flag, lock_database};
 use crate::domain::EncryptionMetadata;
 
-const DATABASE: &str = "treeline.duckdb";
+pub(super) const DATABASE: &str = "treeline.duckdb";
 const ENCRYPTION: &str = "encryption.json";
 pub(super) const NOTE: &str = "encryption.json.incoming";
 
@@ -114,7 +114,7 @@ pub fn finish_replacing(treeline_dir: &Path) -> Result<()> {
     if !treeline_dir.join(NOTE).exists() {
         return Ok(());
     }
-    let _lock = acquire_db_lock(treeline_dir)?;
+    let _lock = lock_database(&treeline_dir.join(DATABASE))?;
     follow_note(treeline_dir)
 }
 

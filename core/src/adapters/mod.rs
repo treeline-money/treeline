@@ -11,3 +11,4 @@ pub mod demo;
 pub mod duckdb;
 pub mod lunchflow;
 pub mod simplefin;
+mod undo;

@@ -267,7 +267,7 @@ fn somebody_still_at_it_isnt_disturbed() {
     let (open, locked) = (data("open", None), data("locked", Some("correct horse")));
     let folder = stopped_after(4, &open, &locked);
     let before = contents(folder.path());
-    let lock = acquire_db_lock(folder.path()).unwrap();
+    let lock = lock_database(&folder.path().join(DATABASE)).unwrap();
     finish_replacing_if_free(folder.path());
     assert_eq!(contents(folder.path()), before);
     drop(lock);

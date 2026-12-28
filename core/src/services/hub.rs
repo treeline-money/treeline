@@ -21,7 +21,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 
-use super::replace_database::{self, finish_replacing, follow_note, replace_database};
+use super::replace_database::{self, finish_replacing, follow_note, replace_database, DATABASE};
+use crate::adapters::duckdb::{lock_database, lock_database_shared};
 use crate::services::BackupService;
 
 /// Files the producer includes in sync bundles.
@@ -120,7 +121,7 @@ impl SyncBundle {
     /// the bundle.
     pub fn create(treeline_dir: &Path) -> Result<Vec<u8>> {
         finish_replacing(treeline_dir)?;
-        let _lock = acquire_db_lock_shared(treeline_dir)?;
+        let _lock = lock_database_shared(&treeline_dir.join(DATABASE))?;
         let mut buf = Vec::new();
         {
             let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
@@ -215,7 +216,7 @@ impl SyncBundle {
     /// alongside an open app).
     pub fn extract(data: &[u8], treeline_dir: &Path) -> Result<()> {
         fs::create_dir_all(treeline_dir)?;
-        let _lock = acquire_db_lock(treeline_dir)?;
+        let _lock = lock_database(&treeline_dir.join(DATABASE))?;
 
         // Sweep any orphan `.incoming` files left by a prior crashed extract.
         // Any *.incoming in treeline_dir is ours — produced by `atomic_write`
@@ -341,37 +342,6 @@ pub(crate) fn ct_eq(a: &str, b: &str) -> bool {
             .zip(b.bytes())
             .fold(0u8, |acc, (x, y)| acc | (x ^ y))
             == 0
-}
-
-fn open_db_lock_file(treeline_dir: &Path) -> Result<fs::File> {
-    let lock_path = treeline_dir.join("treeline.duckdb.lock");
-    fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock_path)
-        .with_context(|| format!("Failed to open {}", lock_path.display()))
-}
-
-/// Acquire the same exclusive file lock that `DuckDbRepository` takes per
-/// operation. Returns the held `File` — dropping it releases the lock.
-pub(crate) fn acquire_db_lock(treeline_dir: &Path) -> Result<fs::File> {
-    use fs2::FileExt;
-    let lock_file = open_db_lock_file(treeline_dir)?;
-    lock_file
-        .lock_exclusive()
-        .context("Failed to acquire treeline.duckdb.lock")?;
-    Ok(lock_file)
-}
-
-/// Shared variant — blocks while a DuckDB op holds the lock exclusively,
-/// but doesn't exclude other readers.
-pub(crate) fn acquire_db_lock_shared(treeline_dir: &Path) -> Result<fs::File> {
-    let lock_file = open_db_lock_file(treeline_dir)?;
-    fs2::FileExt::lock_shared(&lock_file)
-        .context("Failed to acquire treeline.duckdb.lock for bundle create")?;
-    Ok(lock_file)
 }
 
 /// Build the staging path used for atomic writes (`<target>.incoming`).
