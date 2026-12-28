@@ -527,19 +527,49 @@ def merge(bank, base, mine, theirs, restored, winner=None):
             base[table] = {i: t for i, t in base[table].items() if t["parent"] not in matched}
         return again
 
+    def tags_by_rule(a, b):
+        return b["tags"] if b["auto"] and not a["auto"] else a["tags"] if a["auto"] and not b["auto"] else \
+            [t for t in b["tags"] if t in a["tags"]]
+
     def account_from_bank(number, a, b):
         return {**b, "name": bank.accounts[number]["name"], "nickname": None, "type": None,
                 "classification": a["classification"] if a["classification"] == b["classification"] else "asset"}
 
     def transaction_from_bank(number, a, b):
         sent = bank.transactions[number]
-        by_rule = b["tags"] if b["auto"] and not a["auto"] else a["tags"] if a["auto"] and not b["auto"] else \
-            [t for t in b["tags"] if t in a["tags"]]
         return {**b, "amount": sent["amount"], "description": sent["description"], "date": sent["date"], "notes": None,
-                "deleted": None, "tags": by_rule}
+                "deleted": None, "tags": tags_by_rule(a, b)}
+
+    def match_files():
+        """What both imported from a file is there once. It started as what was in the file."""
+        def only_on(side, other):
+            found = collections.defaultdict(list)
+            for i, t in side["transactions"].items():
+                if t["fingerprint"] and not t["lf_id"] and i not in other["transactions"] and i not in base["transactions"]:
+                    found[t["fingerprint"]].append(t)
+            for same in found.values():  # Those that are most alike go together
+                same.sort(key=lambda t: (t["deleted"] is None, chr(31).join(sorted(t["tags"])), t["notes"] or "", t["id"]))
+            return found
+        ours, yours = only_on(mine, theirs), only_on(theirs, mine)
+        for number in ours.keys() & yours.keys():
+            original = dict(zip(("date", "amount", "description"), bank.files[number]))
+            for a, b in zip(ours[number], yours[number]):
+                if any(original[k] not in (a[k], b[k]) for k in original):
+                    continue  # Nobody can tell anymore what it was
+                old = a["id"]
+                mine["transactions"][b["id"]] = {**mine["transactions"].pop(old), "id": b["id"], "batch": b["batch"]}
+                for part in mine["transactions"].values():
+                    if part["parent"] == old:
+                        part["parent"] = b["id"]
+                base["transactions"][b["id"]] = {**b, **original, "notes": None, "deleted": None, "tags": tags_by_rule(a, b)}
+        days = {(b["account"], b["time"], b["balance"], b["source"]) for i, b in theirs["balances"].items() if i not in base["balances"]}
+        mine["balances"] = {i: b for i, b in mine["balances"].items() if i in base["balances"] or i in theirs["balances"] or
+                            b["source"] not in ("csv_import", "backfill") or
+                            (b["account"], b["time"], b["balance"], b["source"]) not in days}
 
     found_again = match("accounts", account_from_bank)
     match("transactions", transaction_from_bank)
+    match_files()
 
     def started_over(side, accounts):
         """What the bank sent before that is missing on this side, but nobody deleted it."""
@@ -678,7 +708,7 @@ class Family:
         # An older version only knows the real SimpleFIN.
         self.bank = Bank(self.rng, first, days, self.rng.choice(["lunchflow", "simplefin"]) if not old else "lunchflow")
         self.paper = Paper(self.rng, first, days)
-        self.fingerprints = {}
+        self.fingerprints = self.bank.files = {}  # What was in the files
         zones = self.rng.sample(["America/Denver", "Pacific/Honolulu", "Asia/Tokyo", "Europe/Berlin", "UTC"], 3)
         self.hub = Hub(self, "hub", "UTC", old or tl)
         self.laptop, self.desktop = Place(self, "laptop", zones[0], old or tl), Place(self, "desktop", zones[1], old or tl)
@@ -1292,7 +1322,7 @@ class Family:
             self.link(place)
             self.hub_sync(place)
         actions = [(self.bank_sync, 5), (self.edit, 5), (self.tag, 3), (self.delete, 2), (self.split, 2), (self.unsplit, 1),
-                   (self.add_transaction, 2), (self.account, 2), (self.balance, 2), (self.rule, 1), (self.import_file, 2),
+                   (self.add_transaction, 2), (self.account, 2), (self.balance, 2), (self.rule, 1), (self.import_file, self.imports),
                    (self.recalculate, 0.5), (self.backup, 1), (self.compact, 0.3), (self.at_once, 1),
                    (self.change_password, (self.rng.choice([0, 0, 0.2]) if self.often is None else self.often) * self.passwords), (self.hub_sync, 6)]
         for _ in range(self.days):
@@ -1374,7 +1404,7 @@ class Family:
 def one(seed, args):
     # Every other family starts with the older version, if there is one.
     family = Family(seed, args.days, args.tl, args.app, args.folder, args.old if seed % 2 else None)
-    family.skip, family.often = args.skip, args.passwords
+    family.skip, family.often, family.imports = args.skip, args.passwords, args.imports
     start = time.time()
     try:
         family.live()
@@ -1406,6 +1436,7 @@ def main():
     p.add_argument("--days", type=int, default=60)
     p.add_argument("--diary", type=int, default=1000, help="how many steps to print when something's wrong")
     p.add_argument("--passwords", type=float, help="how often they turn a password on or off (a sync with the hub is 6)")
+    p.add_argument("--imports", type=float, default=2, help="how often they import a file (a sync with the hub is 6)")
     p.add_argument("--skip", nargs="*", default=[], choices=["evening"],
                    help="leave out what's known to be wrong: a balance typed in the evening")
     p.add_argument("--keep", action="store_true", help="keep the folder of a family with a problem")

@@ -71,6 +71,8 @@ If a change needs one of them to be different, ask first.
   and notes from both.
 - That also holds if one of them got it again, after a backup was restored or an
   account removed.
+- **What's in a file is there once too**, if two computers import the same file or two
+  that overlap before they sync. Like importing both on one computer.
 - **Restoring a backup takes back what people did since then, not what the bank
   sent.** On the next sync with the hub, those transactions come back.
 - If both changed the same thing, you're asked. Treeline never picks a side.
@@ -86,8 +88,8 @@ If a change needs one of them to be different, ask first.
   replaces that data by itself.
 - **Turning the password on or off on a computer does the same to the hub's data**,
   the next time that computer syncs. Older backups keep the password they had.
-- Whenever the hub or a computer is stopped, even while it takes over data: it has
-  the old data or the new, and that can be opened. Data that nobody could open is
+- Whenever the hub or a computer is stopped, even while it takes over data or its
+  password is turned on or off: it has the old data or the new, and that can be opened. Data that nobody could open is
   refused.
 
 ## In general
@@ -96,3 +98,4 @@ If a change needs one of them to be different, ask first.
 - If something can't be read or saved, Treeline says so. It never skips it
   quietly.
 - What changes your data is in the core, once. The app and `tl` only call it.
+- Previewing a write runs it on a copy. The SQL never gets to the real database.

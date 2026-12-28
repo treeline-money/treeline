@@ -6,7 +6,9 @@ use chrono::{NaiveDate, Utc};
 use rust_decimal::Decimal;
 
 use super::*;
+use crate::config::ColumnMappings;
 use crate::domain::{Account, BalanceSnapshot, Transaction};
+use crate::services::import::{ImportOptions, ImportService};
 use crate::services::{
     AccountFields, AccountService, BackupService, EncryptionService, SplitPart, TagChange,
     TransactionFields, TransactionService,
@@ -139,6 +141,34 @@ impl Device {
             tags: tags.iter().map(|t| t.to_string()).collect(),
         };
         self.transactions().set_tags(&[change]).unwrap();
+    }
+
+    /// Import a file into the account.
+    fn import(&self, account: &str, file: &str) {
+        let path = self.dir.path().join("statement.csv");
+        std::fs::write(&path, file).unwrap();
+        let columns = ColumnMappings {
+            date: "Date".into(),
+            amount: "Amount".into(),
+            description: Some("Description".into()),
+            balance: Some("Balance".into()),
+            ..Default::default()
+        };
+        ImportService::new(self.repo.clone(), self.dir.path().into())
+            .import(&path, account, &columns, &ImportOptions::default(), false)
+            .unwrap();
+    }
+
+    fn change(&self, description: &str, new: &str, amount: i64, day: u32) {
+        let fields = TransactionFields {
+            description: Some(new.to_string()),
+            notes: None,
+            amount: amount.into(),
+            transaction_date: NaiveDate::from_ymd_opt(2026, 5, day).unwrap(),
+            tags: Vec::new(),
+        };
+        let id = self.id(description);
+        self.transactions().edit(&id, &fields).unwrap();
     }
 
     fn split(&self, description: &str, parts: &[(&str, i64)]) {
@@ -340,6 +370,92 @@ fn different_changes_to_one_transaction_are_no_question() {
     let result = merged(&base, &local, &hub);
     let shop = "SELECT notes, tags::VARCHAR FROM transactions WHERE description = 'Shop'";
     assert_eq!(result.rows(shop), ["sofa [home]"]);
+}
+
+const STATEMENT: &str = "Date,Description,Amount,Balance
+2026-05-01,Coffee,-3.50,96.50
+2026-05-01,Coffee,-3.50,93.00
+2026-05-02,Rent,-50.00,43.00
+2026-05-03,Gym,-9.00,34.00
+";
+
+/// Both have an account whose bank only offers files.
+fn start_with_files() -> (String, [Device; 3]) {
+    let base = Device::new(None);
+    let service = AccountService::new(base.repo.clone());
+    let account = service
+        .create(AccountFields::new("Paper", None), "USD", None)
+        .unwrap();
+    let (local, hub) = (base.copy(), base.copy());
+    (account, [base, local, hub])
+}
+
+#[test]
+fn the_same_file_on_both_is_there_once() {
+    let (account, [base, local, hub]) = start_with_files();
+    local.import(&account, STATEMENT);
+    hub.import(&account, STATEMENT);
+    let result = merged(&base, &local, &hub);
+    assert_eq!(
+        result.seen(),
+        ["Coffee -4 []", "Coffee -4 []", "Gym -9 []", "Rent -50 []"]
+    );
+    let balances = "SELECT snapshot_time::DATE, balance FROM sys_balance_snapshots ORDER BY 1";
+    assert_eq!(result.rows(balances), hub.rows(balances));
+
+    // Another file on one of them, with some of the same
+    local.import(
+        &account,
+        &format!("{STATEMENT}2026-05-04,Zoo,-1.00,33.00\n"),
+    );
+    assert_eq!(merged(&base, &local, &hub).seen().len(), 5);
+    assert_eq!(merged(&base, &hub, &local).seen().len(), 5);
+}
+
+#[test]
+fn what_both_did_with_an_imported_transaction_comes_together() {
+    let (account, [base, local, hub]) = start_with_files();
+    local.import(&account, STATEMENT);
+    hub.import(&account, STATEMENT);
+    local.tag("Rent", &["home"]);
+    local.change("Gym", "Climbing", -9, 3);
+    hub.change("Gym", "Gym", -12, 4);
+    // One of the two coffees on each. It has to be the same one, or both are gone.
+    for device in [&local, &hub] {
+        let id = device.id("Coffee");
+        device.transactions().delete(&[id]).unwrap();
+    }
+    let expected = ["Climbing -12 []", "Coffee -4 []", "Rent -50 [home]"];
+    assert_eq!(merged(&base, &local, &hub).seen(), expected);
+    assert_eq!(merged(&base, &hub, &local).seen(), expected);
+
+    let days = "SELECT transaction_date::VARCHAR FROM transactions WHERE amount = -12";
+    assert_eq!(merged(&base, &local, &hub).rows(days), ["2026-05-04"]);
+
+    // Another one that already has the same id on both
+    let both = "INSERT INTO sys_transactions
+                SELECT t.* REPLACE ('both' AS transaction_id, 'both' AS csv_batch_id, NULL AS deleted_at)
+                FROM sys_transactions t WHERE description = 'Coffee' LIMIT 1";
+    for device in [&local, &hub] {
+        device.sql(both);
+    }
+    let coffees = "SELECT count(*) FROM transactions WHERE description = 'Coffee'";
+    assert_eq!(merged(&base, &local, &hub).rows(coffees), ["2"]);
+    for device in [&local, &hub] {
+        device.sql("DELETE FROM sys_transactions WHERE transaction_id = 'both'");
+    }
+
+    // Changed so much on both that nobody can tell what it was: both stay.
+    let (before, there) = (local.copy(), hub.copy());
+    before.change("Climbing", "Climbing", -11, 3);
+    assert_eq!(merged(&base, &before, &there).seen().len(), 4);
+
+    // Differently on each is a question.
+    hub.tag("Rent", &["bills"]);
+    let result = decided(&base, &local, &hub, Side::A);
+    assert_eq!(result.seen(), expected);
+    let result = decided(&base, &local, &hub, Side::B);
+    assert_eq!(result.seen()[2], "Rent -50 [bills]");
 }
 
 #[test]

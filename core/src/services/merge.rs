@@ -18,6 +18,7 @@ use serde_json::Value;
 use crate::adapters::duckdb::{
     base_config, ensure_encryption_support, is_encrypted_file, DuckDbRepository,
 };
+use crate::services::import::generate_fingerprint;
 use crate::services::EncryptionService;
 
 /// In here, side A is this device and side B the hub.
@@ -218,25 +219,8 @@ impl Files {
             )?;
         }
         if same_from_bank(&conn, "sys_transactions", "transaction_id")? > 0 {
-            let columns = ["transaction_id", "parent_transaction_id"];
-            for name in ["local", "base"] {
-                change_ids(&conn, name, "transaction_id", &columns, "")?;
-            }
-            // One side starts again with the whole. The other may have split it.
-            conn.execute_batch(
-                "DELETE FROM base.sys_transactions
-                 WHERE parent_transaction_id IN (SELECT theirs FROM same)",
-            )?;
-            // Rules tag on both sides, maybe not in the same order.
-            conn.execute_batch(
-                "UPDATE local.sys_transactions AS l SET tags = h.tags
-                 FROM hub.sys_transactions h JOIN same ON h.transaction_id = theirs
-                 WHERE l.transaction_id = theirs AND list_sort(l.tags) = list_sort(h.tags)",
-            )?;
-            start_from_bank(
+            start_together(
                 &conn,
-                "sys_transactions",
-                "transaction_id",
                 &[
                     ("account_id", "h.account_id"),
                     (
@@ -248,16 +232,29 @@ impl Files {
                         "coalesce(try_cast(h.sf_amount AS DECIMAL(15,2)), h.lf_amount, h.amount)",
                     ),
                     ("transaction_date", "h.posted_date"),
-                    (
-                        "tags",
-                        // Tags that a rule gave it are how it started.
-                        "CASE WHEN h.tags_auto_applied AND NOT coalesce(l.tags_auto_applied, false) THEN h.tags
-                              WHEN l.tags_auto_applied AND NOT coalesce(h.tags_auto_applied, false) THEN l.tags
-                              ELSE [t FOR t IN coalesce(h.tags, []) IF list_contains(coalesce(l.tags, []), t)] END",
-                    ),
                 ],
             )?;
         }
+        if same_from_file(&conn)? > 0 {
+            start_together(
+                &conn,
+                &[
+                    ("account_id", "same.account_id"),
+                    ("description", "same.description"),
+                    ("amount", "same.amount"),
+                    ("transaction_date", "same.day"),
+                ],
+            )?;
+        }
+        // The balances in a file are the same on both too.
+        conn.execute_batch(
+            "DELETE FROM local.sys_balance_snapshots AS l USING hub.sys_balance_snapshots h
+             WHERE (l.account_id, l.snapshot_time, l.balance, l.source)
+                 = (h.account_id, h.snapshot_time, h.balance, h.source)
+               AND l.source IN ('csv_import', 'backfill') AND l.snapshot_id <> h.snapshot_id
+               AND l.snapshot_id NOT IN (SELECT snapshot_id FROM base.sys_balance_snapshots)
+               AND h.snapshot_id NOT IN (SELECT snapshot_id FROM base.sys_balance_snapshots)",
+        )?;
         if restored {
             started_over(&conn, "local", "true")?;
         }
@@ -382,6 +379,138 @@ fn same_from_bank(conn: &Connection, table: &str, id: &str) -> Result<usize> {
         only_on("hub", "local"),
     ))?;
     Ok(conn.query_row("SELECT count(*) FROM same", [], |row| row.get(0))?)
+}
+
+/// Find what both sides imported from a file since the last common version. That's the
+/// same if it looked the same in the file, like when it's imported twice on one device.
+/// Fills the table `same`, with what was in the file. Returns how many.
+fn same_from_file(conn: &Connection) -> Result<usize> {
+    let only_on = |side: &str, other: &str| {
+        // The same can be in a file more than once. Then those that still are most alike
+        // go together: if both sides deleted one of two, one of them has to be left.
+        format!(
+            "SELECT *, row_number() OVER (PARTITION BY csv_fingerprint ORDER BY
+                 deleted_at IS NULL, coalesce(array_to_string(list_sort(tags), chr(31)), ''),
+                 coalesce(notes, ''), transaction_id) AS n
+             FROM {side}.sys_transactions
+             WHERE csv_fingerprint IS NOT NULL AND coalesce(sf_id, lf_id) IS NULL
+               AND transaction_id NOT IN (SELECT transaction_id FROM base.sys_transactions)
+               AND transaction_id NOT IN (SELECT transaction_id FROM {other}.sys_transactions)"
+        )
+    };
+    conn.execute_batch(&format!(
+        "CREATE OR REPLACE TEMP TABLE same AS
+         SELECT l.transaction_id AS mine, h.transaction_id AS theirs, csv_fingerprint,
+                h.account_id, h.transaction_date AS day, h.amount, h.description,
+                (l.account_id, l.transaction_date, l.amount, l.description)
+                    IS DISTINCT FROM (h.account_id, h.transaction_date, h.amount, h.description)
+                    AS changed
+         FROM ({}) l JOIN ({}) h USING (csv_fingerprint, n)",
+        only_on("local", "hub"),
+        only_on("hub", "local"),
+    ))?;
+
+    // Somebody changed these on one side, or both. The fingerprint says what it was.
+    let mut stmt = conn.prepare(
+        "SELECT theirs, same.csv_fingerprint, [l.account_id, h.account_id],
+                [l.transaction_date::VARCHAR, h.transaction_date::VARCHAR],
+                [l.amount::VARCHAR, h.amount::VARCHAR], [l.description, h.description]
+         FROM same JOIN local.sys_transactions l ON l.transaction_id = mine
+         JOIN hub.sys_transactions h ON h.transaction_id = theirs
+         WHERE changed",
+    )?;
+    let changed = stmt
+        .query_map([], |row| {
+            let either = |i| -> duckdb::Result<Vec<Option<String>>> {
+                let duckdb::types::Value::List(values) = row.get(i)? else {
+                    return Ok(Vec::new());
+                };
+                let text = values.into_iter().map(|v| match v {
+                    duckdb::types::Value::Text(text) => Some(text),
+                    _ => None,
+                });
+                Ok(text.collect())
+            };
+            let id: String = row.get(0)?;
+            let fingerprint: String = row.get(1)?;
+            Ok((
+                id,
+                fingerprint,
+                [either(2)?, either(3)?, either(4)?, either(5)?],
+            ))
+        })?
+        .collect::<duckdb::Result<Vec<_>>>()?;
+    for (id, fingerprint, values) in changed {
+        match in_the_file(&fingerprint, &values) {
+            Some((account, day, amount, description)) => conn.execute(
+                "UPDATE same SET account_id = ?, day = ?, amount = ?, description = ?
+                 WHERE theirs = ?",
+                duckdb::params![account, day, amount, description, id],
+            )?,
+            // Both changed too much to tell. Then they stay two.
+            None => conn.execute("DELETE FROM same WHERE theirs = ?", [&id])?,
+        };
+    }
+    Ok(conn.query_row("SELECT count(*) FROM same", [], |row| row.get(0))?)
+}
+
+/// Which of these accounts, dates, amounts and descriptions were in the file.
+fn in_the_file(
+    fingerprint: &str,
+    [accounts, days, amounts, descriptions]: &[Vec<Option<String>>; 4],
+) -> Option<(String, String, String, Option<String>)> {
+    let mut found: Option<(String, String, String, Option<String>)> = None;
+    for account in accounts.iter().flatten() {
+        for day in days.iter().flatten() {
+            for amount in amounts.iter().flatten() {
+                for description in descriptions {
+                    let (Ok(date), Ok(value)) = (day.parse(), amount.parse()) else {
+                        continue;
+                    };
+                    let this = generate_fingerprint(account, &date, &value, description.as_deref());
+                    if this != fingerprint {
+                        continue;
+                    }
+                    let description = match &found {
+                        // "COFFEE" and "Coffee" are the same for a fingerprint.
+                        Some(other) if other.3 != *description => None,
+                        _ => description.clone(),
+                    };
+                    found = Some((account.clone(), day.clone(), amount.clone(), description));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Give this device's transactions in `same` the hub's id, and act as if both had
+/// started with the original: what the bank sent, or what was in the file.
+fn start_together(conn: &Connection, originals: &[(&str, &str)]) -> Result<()> {
+    let columns = ["transaction_id", "parent_transaction_id"];
+    for name in ["local", "base"] {
+        change_ids(conn, name, "transaction_id", &columns, "")?;
+    }
+    // One side starts again with the whole. The other may have split it.
+    conn.execute_batch(
+        "DELETE FROM base.sys_transactions
+         WHERE parent_transaction_id IN (SELECT theirs FROM same)",
+    )?;
+    // Rules tag on both sides, maybe not in the same order. And each import has its own number.
+    conn.execute_batch(
+        "UPDATE local.sys_transactions AS l SET tags = h.tags
+         FROM hub.sys_transactions h JOIN same ON h.transaction_id = theirs
+         WHERE l.transaction_id = theirs AND list_sort(l.tags) = list_sort(h.tags);
+         UPDATE local.sys_transactions AS l SET csv_batch_id = h.csv_batch_id
+         FROM hub.sys_transactions h JOIN same ON h.transaction_id = theirs
+         WHERE l.transaction_id = theirs",
+    )?;
+    // Tags that a rule gave it are how it started.
+    let tags = "CASE WHEN h.tags_auto_applied AND NOT coalesce(l.tags_auto_applied, false) THEN h.tags
+                     WHEN l.tags_auto_applied AND NOT coalesce(h.tags_auto_applied, false) THEN l.tags
+                     ELSE [t FOR t IN coalesce(h.tags, []) IF list_contains(coalesce(l.tags, []), t)] END";
+    let originals = [originals, &[("tags", tags)]].concat();
+    start_from_bank(conn, "sys_transactions", "transaction_id", &originals)
 }
 
 /// Replace this device's ids by the hub's, in every table with one of these columns,

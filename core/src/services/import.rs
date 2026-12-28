@@ -850,7 +850,7 @@ fn newest_first(rows: &[(Transaction, Option<Decimal>)], is_liability: bool) -> 
 
 /// Generate a fingerprint for transaction deduplication
 /// Based on account_id, date, amount, and normalized description
-fn generate_fingerprint(
+pub(super) fn generate_fingerprint(
     account_id: &str,
     date: &NaiveDate,
     amount: &Decimal,
