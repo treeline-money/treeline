@@ -70,8 +70,8 @@ jobs:
           mkdir programs
           cp target/debug/tl target/debug/examples/as_the_app programs/
 
-      # What people have now. Kept, so that it's downloaded once for each release and
-      # doesn't count as somebody installing it every night.
+      # What people have now, built like the new one: a real download doesn't listen to
+      # the family's clock. Kept, so that it's built once for each release.
       - name: Find the released version
         id: released
         env:
@@ -82,12 +82,16 @@ jobs:
         uses: actions/cache@v4
         with:
           path: old-tl
-          key: released-tl-linux-x64-${{ steps.released.outputs.version }}
-      - name: Download the released version
+          key: released-tl-debug-linux-x64-${{ steps.released.outputs.version }}
+      - name: Build the released version
         if: steps.old.outputs.cache-hit != 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release download ${{ steps.released.outputs.version }} -p tl-linux-x64 -O old-tl
+          VERSION: ${{ steps.released.outputs.version }}
+        run: |
+          git fetch --depth 1 origin "refs/tags/$VERSION:refs/tags/$VERSION"
+          git worktree add ../released "$VERSION"
+          cargo build -p treeline-cli --manifest-path ../released/Cargo.toml --target-dir target
+          cp target/debug/tl old-tl
 
       - run: cp old-tl programs/old-tl
       - uses: actions/upload-artifact@v4

@@ -295,6 +295,9 @@ def change_and_kill(family, call, at, log):
     """The desktop turns its password on or off, and is killed at this step."""
     desktop = family.desktop
     what = "decrypt" if desktop.lock else "encrypt"
+    # The first time, it also downloads what DuckDB needs for passwords. That would be
+    # counted too, and then it's never stopped at some of what matters.
+    shutil.copytree(os.path.join(family.laptop.dir, ".duckdb"), os.path.join(desktop.dir, ".duckdb"), dirs_exist_ok=True)
     done = subprocess.run(strace(call, at, log, [desktop.tl_path, what, "--json"]), stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, env={**desktop.env, "TREELINE_PASSWORD": ONE})
     return done.returncode in (-signal.SIGKILL, 128 + signal.SIGKILL)

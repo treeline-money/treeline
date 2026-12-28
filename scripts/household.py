@@ -497,10 +497,11 @@ def merge_modes(base, mine, theirs):
     return result
 
 
-def merge(bank, base, mine, theirs, restored, winner=None):
+def merge(bank, base, mine, theirs, restored, winner=None, files=True):
     """What two computers should have after they come together, and what somebody has
     to decide first. `winner` is "mine" or "theirs". After a backup was `restored`, what
-    the bank sent later is only missing."""
+    the bank sent later is only missing. Not every version knows that two
+    copies of what was in the same file are one (`files`)."""
     base, mine = copy.deepcopy(base), copy.deepcopy(mine)
 
     # What both got from the bank is there once. It started as what the bank sent.
@@ -569,7 +570,8 @@ def merge(bank, base, mine, theirs, restored, winner=None):
 
     found_again = match("accounts", account_from_bank)
     match("transactions", transaction_from_bank)
-    match_files()
+    if files:
+        match_files()
 
     def started_over(side, accounts):
         """What the bank sent before that is missing on this side, but nobody deleted it."""
@@ -705,8 +707,7 @@ class Family:
         # and macOS may ask whoever is at this computer whether that's all right.
         self.passwords = sys.platform != "darwin"
         first = dt.date.today() - dt.timedelta(days=days - 1)
-        # An older version only knows the real SimpleFIN.
-        self.bank = Bank(self.rng, first, days, self.rng.choice(["lunchflow", "simplefin"]) if not old else "lunchflow")
+        self.bank = Bank(self.rng, first, days, self.rng.choice(["lunchflow", "simplefin"]))
         self.paper = Paper(self.rng, first, days)
         self.fingerprints = self.bank.files = {}  # What was in the files
         zones = self.rng.sample(["America/Denver", "Pacific/Honolulu", "Asia/Tokyo", "Europe/Berlin", "UTC"], 3)
@@ -715,6 +716,8 @@ class Family:
         self.computers = [self.laptop, self.desktop]
         for place in self.computers + [self.hub]:
             place.old = bool(old)
+            # That came in the same version as this option.
+            place.knows_files = not old or "--preview" in place.tl("query", "--help")
         self.last_import = None
         self.home = False  # At the end, when nothing gets interrupted anymore
 
@@ -725,8 +728,6 @@ class Family:
         """Compare a place with the books, then go on with what's really there."""
         actual = place.look()
         wrong = differences(expected, actual)
-        if place.old:  # That could leave out what the bank sent. The new version gets it later.
-            wrong = [line for line in wrong if not (line.startswith("transactions: missing") and '"lf_id"' in line)]
         if wrong:
             ids = {line.split('"lf_id": "')[1].split('"')[0] for line in wrong if '"lf_id": "' in line}
             before = [f"{short(t)} posted {t['posted']}" for t in place.books["transactions"].values() if t["lf_id"] in ids]
@@ -753,7 +754,7 @@ class Family:
     def do(self, place, what, act, expected, whole=True):
         """Do something and compare. Now and then the program is killed halfway: then
         everything has to be as it was, or as it should have become."""
-        killed = self.rng.random() < 0.06 and not self.home and not place.old
+        killed = self.rng.random() < 0.06 and not self.home
         after = self.rng.uniform(0.02, 0.4) * (4 if place.lock else 1) if killed else None
         self.note(f"{place.name}: {what}" + (" (interrupted)" if killed else ""))
         out = act(after)
@@ -1163,9 +1164,7 @@ class Family:
         os.replace(self.clock + ".new", self.clock)
 
     def change_password(self, place):
-        """Turn it on or off. A hub with an older version can't handle that."""
-        if any(p.old for p in [*self.computers, self.hub]):
-            return
+        """Turn it on or off."""
         what = "decrypt" if place.lock else "encrypt"
         self.note(f"{place.name}: {what}s")
         _, was_locked = place.look_at_base()
@@ -1217,11 +1216,10 @@ class Family:
             if place.remember_base() or "interrupted" not in self.diary[-1]:
                 place.common = hub.books
             return
-        merged, questions = merge(self.bank, place.common, books, hub.books, place.restored)
+        merged, questions = merge(self.bank, place.common, books, hub.books, place.restored, files=place.knows_files)
         self.note(f"{place.name}: syncs with the hub" + (f", {len(questions)} questions" if questions else ""))
-        old = place.old or hub.old  # Those can leave half of it
-        kill_after = self.rng.uniform(0.05, 1.2) if self.rng.random() < 0.1 and not self.home and not old else None
-        hub_stops = self.rng.uniform(0.05, 1.5) if self.rng.random() < 0.1 and not (self.home or kill_after or old) else None
+        kill_after = self.rng.uniform(0.05, 1.2) if self.rng.random() < 0.1 and not self.home else None
+        hub_stops = self.rng.uniform(0.05, 1.5) if self.rng.random() < 0.1 and not (self.home or kill_after) else None
         try:
             with hub.stopped_after(hub_stops):
                 said = place.tl("hub", "push", "--json", kill_after=kill_after)
@@ -1286,7 +1284,8 @@ class Family:
 
     def decide(self, place):
         winner = self.rng.choice(["local", "hub"])
-        merged, questions = merge(self.bank, place.common, place.books, self.hub.books, place.restored, "mine" if winner == "local" else "theirs")
+        merged, questions = merge(self.bank, place.common, place.books, self.hub.books, place.restored,
+                                  "mine" if winner == "local" else "theirs", place.knows_files)
         self.note(f"{place.name}: decides for {winner}: {questions[:3]}")
         try:
             place.tl("hub", "resolve", winner, "--json")
@@ -1347,7 +1346,7 @@ class Family:
 
     def update(self, place):
         self.note(f"{place.name}: updates to the new version")
-        place.old, place.tl_path = False, self.tl
+        place.old, place.knows_files, place.tl_path = False, True, self.tl
         if place is self.hub:
             place.server.terminate()
             place.server.wait(30)
