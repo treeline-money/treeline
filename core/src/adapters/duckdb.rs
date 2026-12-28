@@ -2468,6 +2468,21 @@ impl DuckDbRepository {
         })
     }
 
+    /// Up to when each account has everything from its bank (UTC, RFC 3339), by account
+    /// id. Accounts that don't get transactions from a bank are absent.
+    pub fn get_account_sync_times(&self) -> Result<HashMap<String, String>> {
+        self.with_connection(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT account_id, strftime(last_synced_at, '%Y-%m-%dT%H:%M:%SZ')
+                 FROM sys_account_syncs",
+            )?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<duckdb::Result<_>>()?;
+            Ok(rows)
+        })
+    }
+
     /// Date of each account's latest balance snapshot, keyed by account id.
     /// Accounts with no snapshots are absent.
     pub fn get_latest_snapshot_dates(&self) -> Result<HashMap<String, NaiveDate>> {

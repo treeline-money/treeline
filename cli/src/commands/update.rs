@@ -80,9 +80,18 @@ fn get_artifact_name() -> Result<&'static str> {
     }
 }
 
-/// How often to look for a new version, and how soon to try again if that failed.
+/// How often to look for a new version, and how soon to look again if that failed.
 const CHECK_EVERY_HOURS: i64 = 24;
 const RETRY_AFTER_HOURS: i64 = 2;
+
+/// When to look for a new version. If this one is newer than the latest one known, that's
+/// from before the update, or this one isn't out for everybody yet.
+fn check_every(current: &str, latest_known: Option<&str>) -> i64 {
+    match latest_known {
+        Some(latest) if is_newer_version(latest, current) => RETRY_AFTER_HOURS,
+        _ => CHECK_EVERY_HOURS,
+    }
+}
 
 static RUNNING_AS_HUB: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -142,13 +151,14 @@ pub fn is_dev_build(version: &str) -> bool {
 }
 
 /// The latest released version, refreshed from GitHub when the cached value
-/// is more than a day old. Falls back to the cached value if the refresh fails,
+/// is more than a day old, or older than this version. Falls back to the cached value if the refresh fails,
 /// and never touches the network when TREELINE_DISABLE_UPDATE_CHECKS is set.
 pub fn latest_known_version() -> Option<String> {
     let mut state = UpdateState::load();
+    let every = check_every(CURRENT_VERSION, state.latest_version.as_deref());
     let stale = state
         .last_check
-        .map(|last| Utc::now().signed_duration_since(last).num_hours() >= CHECK_EVERY_HOURS)
+        .map(|last| Utc::now().signed_duration_since(last).num_hours() >= every)
         .unwrap_or(true);
     if stale && !update_checks_disabled() {
         match fetch_latest_version(&releases_url()) {
@@ -158,7 +168,7 @@ pub fn latest_known_version() -> Option<String> {
             }
             // Don't slow down every command while offline.
             Err(_) => {
-                let wait = chrono::Duration::hours(CHECK_EVERY_HOURS - RETRY_AFTER_HOURS);
+                let wait = chrono::Duration::hours(every - RETRY_AFTER_HOURS);
                 state.last_check = Some(Utc::now() - wait);
             }
         }
@@ -455,6 +465,21 @@ mod tests {
         );
         assert!(fetch_latest_version(&url).is_err());
         server.join().unwrap();
+    }
+
+    #[test]
+    fn right_after_an_update_it_looks_again_soon() {
+        let every = |known| check_every("26.12.2801", known);
+        assert_eq!(every(Some("26.12.2606")), RETRY_AFTER_HOURS);
+        assert_eq!(every(Some("26.12.2801")), CHECK_EVERY_HOURS);
+        assert_eq!(every(Some("26.12.2901")), CHECK_EVERY_HOURS);
+        assert_eq!(every(None), CHECK_EVERY_HOURS);
+        let dev = |known| check_every("26.12.2801-dev.g10130fa", Some(known));
+        assert_eq!(dev("26.12.2801"), CHECK_EVERY_HOURS);
+        assert_eq!(
+            check_every("0.0.0-dev", Some("26.12.2801")),
+            CHECK_EVERY_HOURS
+        );
     }
 
     #[test]

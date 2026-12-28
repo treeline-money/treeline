@@ -6,6 +6,7 @@ use anyhow::Result;
 use chrono::{NaiveDate, Utc};
 use serde::Serialize;
 
+use super::sync::gets_transactions;
 use crate::adapters::duckdb::DuckDbRepository;
 
 /// A manual account whose latest balance is older than this is reported in
@@ -35,13 +36,27 @@ impl StatusService {
         let sync_times = self.repository.get_integration_sync_times()?;
         let date_range = self.repository.get_transaction_date_range()?;
         let snapshot_dates = self.repository.get_latest_snapshot_dates()?;
+        let mut account_sync_times = self.repository.get_account_sync_times()?;
+        let integrations = self.repository.get_integrations()?;
 
         let accounts: Vec<AccountSummary> = accounts
             .into_iter()
             .map(|a| {
                 let id = a.id.to_string();
                 let balance_as_of = snapshot_dates.get(&id).copied();
+                // It keeps the time from before it was disconnected or set to balances only.
+                let still_gets_them = integrations.iter().any(|i| {
+                    let ext_id = match i.name.as_str() {
+                        "simplefin" => a.sf_id.as_deref(),
+                        "lunchflow" => a.lf_id.as_deref(),
+                        "demo" => Some(a.name.as_str()),
+                        _ => None,
+                    };
+                    ext_id.is_some_and(|id| gets_transactions(&i.settings, id))
+                });
+                let transactions_until = account_sync_times.remove(&id);
                 AccountSummary {
+                    transactions_until: transactions_until.filter(|_| still_gets_them),
                     id,
                     name: a.name,
                     institution_name: a.institution_name,
@@ -126,6 +141,9 @@ pub struct AccountSummary {
     pub is_manual: bool,
     /// Date of the latest balance snapshot (YYYY-MM-DD), if any.
     pub balance_as_of: Option<String>,
+    /// Up to when this account has all of its bank's transactions (UTC, RFC 3339).
+    /// None if it doesn't get any from a bank, and until the first clean sync.
+    pub transactions_until: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

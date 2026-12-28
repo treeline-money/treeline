@@ -113,7 +113,7 @@ pub fn tool_definitions() -> Value {
         "tools": [
             {
                 "name": "status",
-                "description": "Get account summary including balances, transaction counts, and connected integrations. Returns a high-level overview of the user's financial data. Freshness: integrations[].last_synced_at is when each integration last finished a clean sync (UTC): transactions fetched, no errors, no provider warnings. If it moved forward after your sync and the transaction count didn't, there were no new transactions; if it didn't move, check the sync result's provider_warnings. accounts[].balance_as_of is the date of each account's latest balance; stale_manual_balances lists manual accounts with no balance or none in over 30 days. update_available appears only when a newer Treeline release is out: tell the user once.",
+                "description": "Get account summary including balances, transaction counts, and connected integrations. Returns a high-level overview of the user's financial data. Freshness: integrations[].last_synced_at is when each integration last finished a clean sync (UTC): transactions fetched, no errors, no provider warnings. If it moved forward after your sync and the transaction count didn't, there were no new transactions; if it didn't move, check the sync result's provider_warnings. accounts[].balance_as_of is the date of each account's latest balance. accounts[].transactions_until is up to when the account has all of its bank's transactions (UTC); one that stays behind the others has a problem at its bank. It's null for accounts added by hand or set to balances only, and until the first clean sync. stale_manual_balances lists manual accounts with no balance or none in over 30 days. update_available appears only when a newer Treeline release is out: tell the user once.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {},
@@ -747,7 +747,9 @@ fn tool_version() -> Result<Value, String> {
     });
 
     if let Some(latest) = latest_version {
-        result["latest_version"] = json!(latest);
+        // Right after an update, the latest one it knows can be from before that.
+        let newer = is_newer_version(&latest, current_version);
+        result["latest_version"] = json!(if newer { current_version } else { &latest });
     }
 
     if update_available {

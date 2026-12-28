@@ -11,7 +11,7 @@ use rust_decimal::Decimal;
 use tempfile::TempDir;
 use treeline_core::adapters::duckdb::DuckDbRepository;
 use treeline_core::domain::{Account, BalanceSnapshot};
-use treeline_core::services::{StatusService, SyncService};
+use treeline_core::services::{AccountMode, StatusService, SyncService};
 
 /// Minimal Lunch Flow API: `n_accounts` active accounts, a balance each, and
 /// `tx_per_account` transactions each. Returns the base URL and a log of
@@ -248,6 +248,49 @@ fn stale_manual_balances_lists_only_old_manual_accounts() {
     );
     assert!(!by_name("Linked but old").is_manual);
     assert_eq!(by_name("Manual, no balance yet").balance_as_of, None);
+    assert_eq!(by_name("House value").transactions_until, None);
+}
+
+#[test]
+fn each_account_says_up_to_when_it_has_all_transactions() {
+    let until = |status: &StatusService| -> Vec<Option<String>> {
+        let accounts = status.get_status().unwrap().accounts;
+        accounts.into_iter().map(|a| a.transactions_until).collect()
+    };
+    // Balances don't count, and neither do transactions that couldn't be fetched.
+    let (base, _log) = fake_lunchflow_with(2, 3, true);
+    let (_temp, _repo, sync, status) = setup();
+    sync.setup_lunchflow("test-key", Some(&base)).unwrap();
+    sync.sync(Some("lunchflow"), false, true, None).unwrap();
+    assert_eq!(until(&status), [None, None]);
+    sync.sync(Some("lunchflow"), false, false, None).unwrap();
+    assert_eq!(until(&status), [None, None]);
+
+    let (base, _log) = fake_lunchflow(2, 3);
+    let (_temp, repo, sync, status) = setup();
+    sync.setup_lunchflow("test-key", Some(&base)).unwrap();
+    sync.sync(Some("lunchflow"), false, false, None).unwrap();
+    let today = Utc::now().date_naive().to_string();
+    for until in until(&status) {
+        let until = until.unwrap();
+        assert!(until.starts_with(&today) && until.ends_with('Z'), "{until}");
+    }
+    // One whose bank has a problem stays behind.
+    repo.execute_sql(
+        "UPDATE sys_account_syncs SET last_synced_at = '2026-01-02 03:04:05'
+         WHERE account_id = (SELECT min(account_id) FROM sys_account_syncs)",
+    )
+    .unwrap();
+    let behind = Some("2026-01-02T03:04:05Z".to_string());
+    assert_eq!(until(&status).iter().filter(|u| **u == behind).count(), 1);
+    // Without transactions there's nothing to be behind with.
+    for mode in [AccountMode::BalancesOnly, AccountMode::Disabled] {
+        sync.set_account_mode("lunchflow", "1000", mode).unwrap();
+        assert_eq!(until(&status).iter().flatten().count(), 1);
+    }
+    sync.set_account_mode("lunchflow", "1000", AccountMode::Full)
+        .unwrap();
+    assert_eq!(until(&status).iter().flatten().count(), 2);
 }
 
 #[test]

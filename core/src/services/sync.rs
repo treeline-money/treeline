@@ -521,24 +521,7 @@ impl SyncService {
             // Fetch transactions (excluding per-account balances-only and disabled settings)
             let ext_account_ids: Vec<String> = external_to_internal
                 .keys()
-                .filter(|ext_id| {
-                    // Include account only if NOT marked as balancesOnly or disabled
-                    if let Some(settings_map) = account_settings {
-                        if let Some(acc_settings) = settings_map.get(*ext_id) {
-                            let is_balances_only = acc_settings
-                                .get("balancesOnly")
-                                .and_then(|v| v.as_bool())
-                                .unwrap_or(false);
-                            let is_disabled = acc_settings
-                                .get("disabled")
-                                .and_then(|v| v.as_bool())
-                                .unwrap_or(false);
-                            return !is_balances_only && !is_disabled;
-                        }
-                    }
-                    // No settings for this account = include it
-                    true
-                })
+                .filter(|ext_id| gets_transactions(settings, ext_id))
                 .cloned()
                 .collect();
 
@@ -892,6 +875,12 @@ impl SyncService {
         }
         self.setup_integration("lunchflow", &options)
     }
+}
+
+/// Whether an account of an integration isn't set to balances only, or turned off.
+pub(super) fn gets_transactions(settings: &serde_json::Value, ext_id: &str) -> bool {
+    let account = &settings["accountSettings"][ext_id];
+    account["balancesOnly"] != true && account["disabled"] != true
 }
 
 #[derive(Debug, Serialize)]
