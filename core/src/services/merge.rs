@@ -16,7 +16,8 @@ use duckdb::Connection;
 use serde_json::Value;
 
 use crate::adapters::duckdb::{
-    base_config, ensure_encryption_support, is_encrypted_file, DuckDbRepository,
+    base_config, ensure_encryption_support, has_unfinished_changes, is_encrypted_file,
+    DuckDbRepository,
 };
 use crate::services::import::generate_fingerprint;
 use crate::services::EncryptionService;
@@ -136,6 +137,16 @@ impl Merge {
             Ok(_) | Err(diffy_duck::DiffError::NothingToMerge) => {}
             Err(e) => anyhow::bail!("Failed to merge: {}", e),
         }
+        // If there's no space, a change can be next to the file instead of in it, and
+        // nobody says so. This does.
+        let merged = DuckDbRepository::new(&files.merged, files.key(&files.merged))?;
+        merged
+            .checkpoint()
+            .context("Failed to finish the merged database")?;
+        anyhow::ensure!(
+            !has_unfinished_changes(&files.merged),
+            "Failed to finish the merged database"
+        );
         Ok(std::fs::read(&files.merged)?)
     }
 }

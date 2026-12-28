@@ -70,6 +70,10 @@ fn path(db_path: &Path) -> PathBuf {
     with(db_path, ".undo")
 }
 
+pub(super) fn exists(db_path: &Path) -> bool {
+    path(db_path).exists()
+}
+
 /// What it's called until it's complete
 fn new_path(db_path: &Path) -> PathBuf {
     with(db_path, ".undo.new")

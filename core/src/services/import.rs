@@ -397,7 +397,9 @@ impl ImportService {
         // Apply auto-tag rules to newly imported transactions
         if !new_tx_ids.is_empty() {
             // Best-effort tagging - don't fail import if rules fail
-            let _ = self.tag_service.apply_auto_tag_rules(&new_tx_ids);
+            if let Err(e) = self.tag_service.apply_auto_tag_rules(&new_tx_ids) {
+                eprintln!("Warning: your rules couldn't tag what was imported: {}", e);
+            }
         }
 
         // Best-effort auto-compact after a real import. Failures here shouldn't

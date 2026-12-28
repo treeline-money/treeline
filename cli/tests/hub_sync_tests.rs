@@ -181,6 +181,47 @@ fn different_changes_on_both_devices_are_merged() {
     }
 }
 
+/// Whatever fails for lack of space, the next try gets both sides' changes together.
+#[cfg(unix)]
+#[test]
+fn a_full_disk_loses_nothing_when_syncing_with_the_hub() {
+    let (_hub, laptop, desktop) = hub_with_two_devices();
+    let size = std::fs::metadata(desktop.path().join("treeline.duckdb"))
+        .unwrap()
+        .len();
+    let mut failed = 0;
+    // The parts of a sync write files of different sizes, so each limit stops another one.
+    for part in 1..=15 {
+        let limit = size * part / 10;
+        let (left, right) = (format!("l{part}"), format!("d{part}"));
+        tag(&laptop, "Whole Foods Market", &left);
+        laptop.tl(&["hub", "push"]);
+        tag(&desktop, "Netflix Subscription", &right);
+
+        let out = desktop.on_a_full_disk(limit, &["hub", "push"]);
+        failed += !out.status.success() as usize;
+        assert!(
+            tags(&desktop, "Netflix Subscription").contains(&right),
+            "the desktop's change is gone, {part} of 10: {out:?}"
+        );
+        desktop.tl(&["hub", "push"]);
+        assert!(
+            tags(&desktop, "Whole Foods Market").contains(&left),
+            "the laptop's change is gone, {part} of 10: {out:?}"
+        );
+
+        let out = laptop.on_a_full_disk(limit, &["hub", "pull"]);
+        failed += !out.status.success() as usize;
+        laptop.tl(&["hub", "pull"]);
+        for device in [&laptop, &desktop] {
+            assert!(tags(device, "Whole Foods Market").contains(&left));
+            assert!(tags(device, "Netflix Subscription").contains(&right));
+            assert_eq!(device.number("SELECT count(*) FROM sys_transactions"), 3);
+        }
+    }
+    assert!(failed > 0, "the limit did nothing");
+}
+
 /// What a bank sync adds: the same transaction, but with an id of its own.
 fn sync_with_bank(device: &Treeline, sf_id: &str, day: &str) {
     device.tl(&[

@@ -41,6 +41,18 @@ impl Treeline {
         command
     }
 
+    /// A command on a disk that's full: no file can get larger than `limit` bytes.
+    #[cfg(unix)]
+    pub fn on_a_full_disk(&self, limit: u64, args: &[&str]) -> Output {
+        let blocks = (limit / 512).to_string();
+        let script = "trap '' XFSZ; ulimit -f $0; exec \"$@\"";
+        let program = env!("CARGO_BIN_EXE_tl");
+        let args = [&["-c", script, &blocks, program], args].concat();
+        self.command_from(Path::new("/bin/sh"), &args)
+            .output()
+            .unwrap()
+    }
+
     pub fn try_tl(&self, args: &[&str]) -> Output {
         self.command(args).output().unwrap()
     }

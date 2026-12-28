@@ -95,8 +95,9 @@ If a change needs one of them to be different, ask first.
 
 ## In general
 
-- An action happens completely or not at all. If Treeline is stopped or the power
-  goes off in the middle of a save, everything from before it is still there.
+- An action happens completely or not at all. If Treeline is stopped, the power
+  goes off or the disk is full in the middle of a save, everything from before it is
+  still there.
 - If something can't be read or saved, Treeline says so. It never skips it
   quietly.
 - What changes your data is in the core, once. The app and `tl` only call it.

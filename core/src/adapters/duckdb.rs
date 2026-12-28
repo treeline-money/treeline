@@ -121,6 +121,73 @@ fn lock(lock_path: &Path, how: fn(&File) -> std::io::Result<()>) -> Result<File>
     Ok(lock_file)
 }
 
+fn attach(
+    conn: &Connection,
+    path: &Path,
+    name: &str,
+    key: Option<&str>,
+    read_only: bool,
+) -> duckdb::Result<()> {
+    let key = key.map(|key| format!("ENCRYPTION_KEY '{key}'"));
+    let read_only = read_only.then(|| "READ_ONLY".to_string());
+    let options: Vec<String> = key.into_iter().chain(read_only).collect();
+    let options = match options.is_empty() {
+        true => String::new(),
+        false => format!(" ({})", options.join(", ")),
+    };
+    let path = path.display().to_string().replace('\'', "''");
+    conn.execute_batch(&format!("ATTACH '{path}' AS {name}{options}"))
+}
+
+/// Make sure `new` has everything `old` has, down to the contents of each row.
+pub(crate) fn compare(conn: &Connection) -> Result<()> {
+    for kind in [
+        "schemas",
+        "tables",
+        "views",
+        "indexes",
+        "sequences",
+        "types",
+    ] {
+        let count = |database: &str| -> Result<i64> {
+            Ok(conn.query_row(
+                &format!("SELECT count(*) FROM duckdb_{kind}() WHERE database_name = '{database}'"),
+                [],
+                |row| row.get(0),
+            )?)
+        };
+        let (old, new) = (count("old")?, count("new")?);
+        if old != new {
+            anyhow::bail!("The copy has {new} {kind} instead of {old}. Nothing was changed.");
+        }
+    }
+    for table in tables(conn, "old")? {
+        let contents = |database: &str| -> Result<(i64, Option<String>)> {
+            Ok(conn.query_row(
+                &format!(
+                    "SELECT count(*), sum(hash(t)::HUGEINT)::VARCHAR FROM {database}.{table} t"
+                ),
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        };
+        if contents("old")? != contents("new")? {
+            anyhow::bail!("The copy of {table} doesn't match the original. Nothing was changed.");
+        }
+    }
+    Ok(())
+}
+
+/// Quoted `"schema"."table"` names.
+pub(crate) fn tables(conn: &Connection, database: &str) -> Result<Vec<String>> {
+    let mut query = conn.prepare(
+        r#"SELECT '"' || replace(schema_name, '"', '""') || '"."' || replace(table_name, '"', '""') || '"'
+           FROM duckdb_tables() WHERE database_name = ? AND NOT internal ORDER BY 1"#,
+    )?;
+    let names = query.query_map([database], |row| row.get(0))?;
+    Ok(names.collect::<duckdb::Result<_>>()?)
+}
+
 /// Ensure the DuckDB connection has full encryption support (not just read-only).
 ///
 /// DuckDB 1.4.2+ disabled mbedtls for write encryption (CVE-2025-64429) and requires
@@ -207,6 +274,23 @@ pub(crate) fn is_encrypted_file(db_path: &Path) -> bool {
 /// A `CHECKPOINT` right after opening does it properly.
 pub fn has_unfinished_changes(db_path: &Path) -> bool {
     std::fs::metadata(wal_path(db_path)).is_ok_and(|file| file.len() > 0)
+}
+
+/// The size of an empty database. Anything in it takes a whole block more.
+const EMPTY: u64 = 3 * 4096;
+
+fn is_new(db_path: &Path) -> bool {
+    std::fs::metadata(db_path).is_ok_and(|file| file.len() <= EMPTY)
+        && !has_unfinished_changes(db_path)
+}
+
+/// A new database that couldn't be written, on a full disk for example. DuckDB can't open
+/// it anymore, and nothing can be in it.
+fn drop_unfinished_file(db_path: &Path) {
+    let too_short = std::fs::metadata(db_path).is_ok_and(|file| (1..EMPTY).contains(&file.len()));
+    if too_short && !has_unfinished_changes(db_path) && !undo::exists(db_path) {
+        let _ = std::fs::remove_file(db_path);
+    }
 }
 
 /// Before the database file is replaced by another one: DuckDB would make the
@@ -498,6 +582,7 @@ impl DuckDbRepository {
 
     /// If the last changes were saved, but aren't in the database file itself yet
     fn finish_last_changes(db_path: &Path, encryption_key: Option<&str>) -> Result<()> {
+        drop_unfinished_file(db_path);
         Self::drop_damaged_changes(db_path, encryption_key)?;
         if has_unfinished_changes(db_path) {
             Self::prepare_undo(db_path, encryption_key);
@@ -578,22 +663,18 @@ impl DuckDbRepository {
         }
         // IMPORTANT: Disable extension autoloading to avoid macOS code signing issues
         // (cached extensions in ~/.duckdb/extensions may have different Team IDs)
-        let conn = if let Some(key) = encryption_key {
-            // Encrypted database: open in-memory first, then ATTACH encrypted file
-            let config = base_config()?;
-            let conn = Connection::open_in_memory_with_flags(config)?;
-            // Ensure OpenSSL crypto module is available for encrypted database access
-            ensure_encryption_support(&conn)?;
-            let access_mode = if read_only { ", READ_ONLY" } else { "" };
-            conn.execute(
-                &format!(
-                    "ATTACH '{}' AS main_db (ENCRYPTION_KEY '{}'{access_mode})",
-                    db_path.display(),
-                    key
-                ),
-                [],
-            )?;
-            conn.execute("USE main_db", [])?;
+        //
+        // An encrypted database has to be attached to one in memory. One that has changes
+        // next to it too: opening it directly fails if a table was altered (DuckDB 1.4.5:
+        // "GetDefaultDatabase with no default database set").
+        let conn = if encryption_key.is_some() || has_unfinished_changes(db_path) {
+            let conn = Connection::open_in_memory_with_flags(base_config()?)?;
+            if encryption_key.is_some() {
+                // Ensure OpenSSL crypto module is available for encrypted database access
+                ensure_encryption_support(&conn)?;
+            }
+            attach(&conn, db_path, "main_db", encryption_key, read_only)?;
+            conn.execute_batch("USE main_db")?;
             conn
         } else {
             let mut config = base_config()?;
@@ -638,8 +719,54 @@ impl DuckDbRepository {
 
     /// Ensure database schema exists (runs pending migrations)
     pub fn ensure_schema(&self) -> Result<()> {
-        self.run_migrations()?;
+        if !self.set_up_new()? {
+            self.run_migrations()?;
+        }
         Ok(())
+    }
+
+    /// Set up a new database next to where it goes, and put it there when it's complete.
+    /// Some migrations can't be repeated if only a part of them was done.
+    /// Returns false if it isn't new.
+    fn set_up_new(&self) -> Result<bool> {
+        if !is_new(&self.db_path) {
+            return Ok(false);
+        }
+        let _lock = self.acquire_lock()?;
+        if !is_new(&self.db_path) {
+            return Ok(false);
+        }
+        self.write_next_to_it(|new| {
+            let conn = Self::connect(new, self.encryption_key.as_deref(), false)?;
+            MigrationService::new(&conn).run_pending()?;
+            Ok(conn.execute_batch("CHECKPOINT")?)
+        })?;
+        Ok(true)
+    }
+
+    /// Write another database file next to this one, which then replaces it in one step.
+    /// The caller holds the lock.
+    fn write_next_to_it(&self, write: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+        let new = self.db_path.with_extension("duckdb.tmp");
+        let changes = self.db_path.with_extension("duckdb.tmp.wal");
+        let remove_new = || {
+            let _ = std::fs::remove_file(&new);
+            let _ = std::fs::remove_file(&changes);
+        };
+        remove_new(); // From a run that was stopped
+        let written = write(&new).and_then(|_| {
+            // It all has to be in that file itself.
+            anyhow::ensure!(
+                !changes.exists(),
+                "The new database couldn't be finished. Nothing was changed."
+            );
+            drop_unfinished_changes(&self.db_path)?;
+            Ok(std::fs::rename(&new, &self.db_path)?)
+        });
+        if written.is_err() {
+            remove_new();
+        }
+        written
     }
 
     /// Force a checkpoint to flush WAL to the main database file.
@@ -2643,8 +2770,6 @@ impl DuckDbRepository {
     // === Maintenance operations ===
 
     pub fn compact(&self) -> Result<()> {
-        use std::fs;
-
         // Acquire lock for the entire compaction operation
         let _lock = self.acquire_lock()?;
         if cfg!(windows) {
@@ -2653,75 +2778,30 @@ impl DuckDbRepository {
 
         Self::finish_last_changes(&self.db_path, self.encryption_key.as_deref())?;
 
-        // Proper DuckDB compaction: COPY FROM DATABASE to a new file
-        // Note: VACUUM does not reclaim space in DuckDB - only COPY FROM DATABASE does
-        // Reference: https://duckdb.org/docs/stable/operations_manual/footprint_of_duckdb/reclaiming_space
+        self.write_next_to_it(|copy| self.write_compacted(copy))
+    }
 
-        // Create temp path for the compacted database
-        let temp_db = self.db_path.with_extension("duckdb.tmp");
-
-        // Remove temp file if it exists from a previous failed run
-        let _ = fs::remove_file(&temp_db);
-
-        // Create a new in-memory connection for the compact operation
-        // This allows us to attach both source and target databases
-        let config = base_config()?;
-        let compact_conn = Connection::open_in_memory_with_flags(config)?;
-
-        // Ensure OpenSSL crypto module is available if database is encrypted
+    /// Write a copy of the database without the free space in it.
+    ///
+    /// VACUUM doesn't do that in DuckDB, only COPY FROM DATABASE does:
+    /// https://duckdb.org/docs/stable/operations_manual/footprint_of_duckdb/reclaiming_space
+    fn write_compacted(&self, copy: &Path) -> Result<()> {
+        let conn = Connection::open_in_memory_with_flags(base_config()?)?;
         if self.encryption_key.is_some() {
-            ensure_encryption_support(&compact_conn)?;
+            ensure_encryption_support(&conn)?;
         }
-
-        // Attach the source database (current db_path). Nothing changes in there.
-        let options = match &self.encryption_key {
-            Some(key) => format!("ENCRYPTION_KEY '{key}', READ_ONLY"),
-            None => "READ_ONLY".to_string(),
-        };
-        compact_conn.execute(
-            &format!(
-                "ATTACH '{}' AS source_db ({options})",
-                self.db_path.display()
-            ),
-            [],
-        )?;
-
-        // Attach the target database (temp file)
-        if let Some(key) = &self.encryption_key {
-            compact_conn.execute(
-                &format!(
-                    "ATTACH '{}' AS target_db (ENCRYPTION_KEY '{}')",
-                    temp_db.display(),
-                    key
-                ),
-                [],
-            )?;
-        } else {
-            compact_conn.execute(&format!("ATTACH '{}' AS target_db", temp_db.display()), [])?;
-        }
-
-        // Workaround for DuckDB issue #16785: COPY FROM DATABASE with foreign keys
-        // Setting threads to 1 may help with foreign key constraint ordering
-        compact_conn.execute("SET threads TO 1", [])?;
-
-        // Copy all data from source to target
-        // This copies schema (tables, constraints, indexes, sequences, macros) and data
-        compact_conn.execute("COPY FROM DATABASE source_db TO target_db", [])?;
-
+        let key = self.encryption_key.as_deref();
+        attach(&conn, &self.db_path, "old", key, true)?;
+        attach(&conn, copy, "new", key, false)?;
+        // One thread, because of foreign keys (DuckDB issue #16785)
+        conn.execute_batch("SET threads TO 1; COPY FROM DATABASE old TO new")?;
         // DETACH does this too, but doesn't say so if it fails (a full disk). Then the
-        // database would be replaced by one with things missing.
-        compact_conn.execute("CHECKPOINT target_db", [])?;
-        compact_conn.execute("DETACH source_db", [])?;
-        compact_conn.execute("DETACH target_db", [])?;
-
-        // Close the compact connection
-        drop(compact_conn);
-
-        // In one step, so that there's always a database with this name.
-        drop_unfinished_changes(&self.db_path)?;
-        fs::rename(&temp_db, &self.db_path)?;
-
-        // Lock is released when _lock drops
+        // database would be replaced by an empty one.
+        conn.execute_batch("CHECKPOINT new; DETACH new")?;
+        // What replaces everything is read once before.
+        attach(&conn, copy, "new", key, true)?;
+        compare(&conn)?;
+        conn.execute_batch("DETACH new; DETACH old")?;
         Ok(())
     }
 

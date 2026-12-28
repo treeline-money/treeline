@@ -12,8 +12,8 @@ use serde::Serialize;
 
 use super::replace_database::{finish_replacing_if_free, write_note, NOTE};
 use crate::adapters::duckdb::{
-    base_config, check_key, drop_unfinished_changes, ensure_encryption_support, is_encrypted_file,
-    lock_database,
+    base_config, check_key, compare, drop_unfinished_changes, ensure_encryption_support,
+    is_encrypted_file, lock_database, tables,
 };
 use crate::domain::{EncryptionMetadata, EncryptionStatus};
 
@@ -538,55 +538,6 @@ fn copy_parents_first(conn: &Connection) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// Make sure `new` has everything `old` has, down to the contents of each row.
-fn compare(conn: &Connection) -> Result<()> {
-    for kind in [
-        "schemas",
-        "tables",
-        "views",
-        "indexes",
-        "sequences",
-        "types",
-    ] {
-        let count = |database: &str| -> Result<i64> {
-            Ok(conn.query_row(
-                &format!("SELECT count(*) FROM duckdb_{kind}() WHERE database_name = '{database}'"),
-                [],
-                |row| row.get(0),
-            )?)
-        };
-        let (old, new) = (count("old")?, count("new")?);
-        if old != new {
-            anyhow::bail!("The copy has {new} {kind} instead of {old}. Nothing was changed.");
-        }
-    }
-    for table in tables(conn, "old")? {
-        let contents = |database: &str| -> Result<(i64, Option<String>)> {
-            Ok(conn.query_row(
-                &format!(
-                    "SELECT count(*), sum(hash(t)::HUGEINT)::VARCHAR FROM {database}.{table} t"
-                ),
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?)
-        };
-        if contents("old")? != contents("new")? {
-            anyhow::bail!("The copy of {table} doesn't match the original. Nothing was changed.");
-        }
-    }
-    Ok(())
-}
-
-/// Quoted `"schema"."table"` names.
-fn tables(conn: &Connection, database: &str) -> Result<Vec<String>> {
-    let mut query = conn.prepare(
-        r#"SELECT '"' || replace(schema_name, '"', '""') || '"."' || replace(table_name, '"', '""') || '"'
-           FROM duckdb_tables() WHERE database_name = ? AND NOT internal ORDER BY 1"#,
-    )?;
-    let names = query.query_map([database], |row| row.get(0))?;
-    Ok(names.collect::<duckdb::Result<_>>()?)
 }
 
 #[derive(Debug, Serialize)]

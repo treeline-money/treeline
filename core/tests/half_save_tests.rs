@@ -456,6 +456,56 @@ fn compacting_again_after_it_was_cut_off() {
 
 /// The change goes in the `.wal` file first. If the power goes off during that, any part
 /// of it can be missing. DuckDB only expects that of the end.
+/// DuckDB itself can't open a database if a change to a table's columns is still next to it:
+/// an update of Treeline or a plugin that was cut off.
+#[test]
+fn a_changed_table_thats_still_next_to_the_database_isnt_lost() {
+    for key in [None, Some(KEY)] {
+        let treeline = Treeline::new(key);
+        treeline.save("CREATE SCHEMA plugin_a; CREATE TABLE plugin_a.goals (id INTEGER)");
+        let conn = treeline.duckdb();
+        conn.execute_batch(
+            "PRAGMA disable_checkpoint_on_shutdown;
+             ALTER TABLE plugin_a.goals ADD COLUMN currency VARCHAR DEFAULT 'EUR';
+             INSERT INTO plugin_a.goals VALUES (1, 'BRL');
+             ALTER TABLE sys_accounts ADD COLUMN extra VARCHAR",
+        )
+        .unwrap();
+        drop(conn);
+        let journal = treeline.path.with_extension("duckdb.wal");
+        assert!(journal.exists());
+
+        let with_it = fs::read(&journal).unwrap();
+        let database = treeline.file();
+        // Reading, writing and compacting each have to manage it.
+        for how in ["read", "write", "compact"] {
+            fs::write(&treeline.path, &database).unwrap();
+            fs::write(&journal, &with_it).unwrap();
+            let repo = treeline.open();
+            match how {
+                "read" => {}
+                "write" => drop(repo.execute_sql("UPDATE sys_accounts SET extra = 'x'")),
+                _ => repo.compact().unwrap(),
+            }
+            let goals = repo.execute_query("SELECT id, currency FROM plugin_a.goals");
+            assert_eq!(
+                goals.unwrap().rows,
+                [[serde_json::json!(1), serde_json::json!("BRL")]],
+                "{how}"
+            );
+            let all =
+                "SELECT count(*), (SELECT count(extra) FROM sys_accounts) FROM sys_transactions";
+            let extra = i64::from(how == "write");
+            assert_eq!(
+                repo.execute_query(all).unwrap().rows,
+                [[serde_json::json!(3000), serde_json::json!(extra)]],
+                "{how}"
+            );
+            assert!(!journal.exists(), "{how}");
+        }
+    }
+}
+
 #[test]
 fn a_change_that_was_only_partly_written_down_is_dropped() {
     for key in [None, Some(KEY)] {
