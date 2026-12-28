@@ -45,7 +45,7 @@
 
   <div class="setting-group">
     <h4 class="group-title">Currency</h4>
-    <p class="group-desc">Choose the currency for displaying amounts throughout the app. All your accounts should be in this currency.</p>
+    <p class="group-desc">Choose the currency for displaying amounts. An account can have a different one, which you can change when you edit the account.</p>
 
     <div class="currency-select-wrapper">
       <select

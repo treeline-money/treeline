@@ -2,7 +2,7 @@
   /**
    * SplitTransactionModal - Modal for splitting a transaction into multiple parts
    */
-  import { Modal, formatUserCurrency, parseAmount } from "../../shared";
+  import { Modal, formatInCurrency, parseAmount } from "../../shared";
   import type { Transaction, SplitAmount } from "./types";
 
   interface Props {
@@ -61,7 +61,7 @@
       <div class="txn-preview">
         <div class="txn-preview-desc">{transaction.description}</div>
         <div class="txn-preview-amount" class:negative={transaction.amount < 0}>
-          Original: {formatUserCurrency(transaction.amount)}
+          Original: {formatInCurrency(transaction.amount, transaction.currency)}
         </div>
       </div>
 
@@ -93,7 +93,7 @@
       </button>
 
       <div class="split-summary" class:error={!isValid}>
-        Total: {formatUserCurrency(splitTotal)} | Remaining: {formatUserCurrency(remaining)}
+        Total: {formatInCurrency(splitTotal, transaction.currency)} | Remaining: {formatInCurrency(remaining, transaction.currency)}
       </div>
     </div>
   {/if}

@@ -63,6 +63,7 @@ export interface RuleTestResult {
     transaction_id: string;
     description: string;
     amount: number;
+    currency: string;
     account_name: string;
     transaction_date: string;
     tags: string[];

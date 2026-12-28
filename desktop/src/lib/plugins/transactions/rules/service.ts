@@ -75,7 +75,7 @@ export async function testSqlCondition(sqlCondition: string, limit: number = 10)
 
     // Get sample matches
     const sampleResult = await executeQuery(`
-      SELECT transaction_id, description, amount, account_name, transaction_date, tags
+      SELECT transaction_id, description, amount, account_name, transaction_date, tags, currency
       FROM transactions
       WHERE ${sqlCondition}
       ORDER BY transaction_date DESC
@@ -89,6 +89,7 @@ export async function testSqlCondition(sqlCondition: string, limit: number = 10)
       account_name: row[3] as string,
       transaction_date: row[4] as string,
       tags: (row[5] as string[]) || [],
+      currency: row[6] as string,
     }));
 
     return { matchingCount, sampleMatches };

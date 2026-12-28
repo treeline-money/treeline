@@ -5,7 +5,7 @@
    */
   import {
     Modal,
-    getUserCurrencySymbol,
+    symbolOfCurrency,
     OWED_HINT,
     shownBalance,
     parseAmount,
@@ -21,6 +21,7 @@
     accountId: string;
     accountName: string;
     classification: BalanceClassification;
+    currency: string;
     currentBalance?: number | null;
     currentBalanceDate?: string | null;
     onclose: () => void;
@@ -32,6 +33,7 @@
     accountId,
     accountName,
     classification,
+    currency,
     currentBalance = null,
     currentBalanceDate = null,
     onclose,
@@ -101,7 +103,7 @@
     {#if hasExistingBalance}
       <div class="current-balance">
         <span class="current-label">Current balance:</span>
-        <span class="current-value">{shownBalance(currentBalance!, classification)}</span>
+        <span class="current-value">{shownBalance(currentBalance!, classification, currency)}</span>
         {#if currentBalanceDate}
           <span class="current-date">as of {currentBalanceDate}</span>
         {/if}
@@ -111,7 +113,7 @@
     <div class="form-group">
       <label for="balance-input">Balance</label>
       <div class="input-with-prefix">
-        <span class="input-prefix">{getUserCurrencySymbol()}</span>
+        <span class="input-prefix">{symbolOfCurrency(currency)}</span>
         <input
           id="balance-input"
           type="number"

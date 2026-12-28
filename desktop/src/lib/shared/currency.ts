@@ -1,8 +1,10 @@
 /**
  * Currency formatting utilities for Treeline UI.
  *
- * MVP: Single currency per user - user picks their currency upfront and
- * all their accounts must be in that currency.
+ * Accounts can have different currencies. Amounts in another one than the user's
+ * are written the way the user is used to, with a symbol that can't be mistaken for
+ * theirs: with US dollars in Settings, Canadian ones are CA$1,234.56. There are no
+ * exchange rates, so amounts in different currencies are never added together.
  */
 
 // Supported currencies with their symbols and locales
@@ -35,11 +37,25 @@ export const SUPPORTED_CURRENCIES: Record<
 export const DEFAULT_CURRENCY = "USD";
 
 /**
- * Get the symbol for a currency code.
+ * Get the symbol for a currency code. For somebody who uses another one, it's one that
+ * can't be mistaken for theirs.
  */
-export function getCurrencySymbol(currency: string): string {
+export function getCurrencySymbol(currency: string, userCurrency: string = currency): string {
   const upper = currency.toUpperCase();
-  return SUPPORTED_CURRENCIES[upper]?.symbol ?? currency;
+  if (upper !== userCurrency.toUpperCase()) {
+    try {
+      const format = new Intl.NumberFormat(getCurrencyLocale(userCurrency), { style: "currency", currency: upper });
+      return format.formatToParts(0).find((part) => part.type === "currency")?.value ?? upper;
+    } catch {
+      return shortName(currency);
+    }
+  }
+  return SUPPORTED_CURRENCIES[upper]?.symbol ?? shortName(currency);
+}
+
+/** Banks can also have points or miles. In SimpleFIN, those are a web address. */
+function shortName(currency: string): string {
+  return currency.split("/").filter(Boolean).pop() ?? "";
 }
 
 /**
@@ -51,7 +67,7 @@ export function getCurrencyLocale(currency: string): string {
 }
 
 /**
- * Format an amount in the specified currency.
+ * Format an amount in the specified currency, for somebody who uses that one or another.
  */
 export function formatCurrency(
   amount: number,
@@ -59,17 +75,23 @@ export function formatCurrency(
   options: {
     minimumFractionDigits?: number;
     maximumFractionDigits?: number;
+    userCurrency?: string;
   } = {}
 ): string {
-  const { minimumFractionDigits = 2, maximumFractionDigits = 2 } = options;
-  const locale = getCurrencyLocale(currency);
+  const { minimumFractionDigits = 2, maximumFractionDigits = 2, userCurrency = currency } = options;
+  const digits = { minimumFractionDigits, maximumFractionDigits };
+  const locale = getCurrencyLocale(userCurrency);
 
-  return new Intl.NumberFormat(locale, {
-    style: "currency",
-    currency: currency.toUpperCase(),
-    minimumFractionDigits,
-    maximumFractionDigits,
-  }).format(amount);
+  try {
+    return new Intl.NumberFormat(locale, {
+      style: "currency",
+      currency: currency.toUpperCase(),
+      ...digits,
+    }).format(amount);
+  } catch {
+    // Not a currency code
+    return `${new Intl.NumberFormat(locale, digits).format(amount)} ${shortName(currency)}`.trim();
+  }
 }
 
 /**
@@ -77,9 +99,10 @@ export function formatCurrency(
  */
 export function formatCurrencyCompact(
   amount: number,
-  currency: string = DEFAULT_CURRENCY
+  currency: string = DEFAULT_CURRENCY,
+  userCurrency: string = currency
 ): string {
-  const symbol = getCurrencySymbol(currency);
+  const symbol = getCurrencySymbol(currency, userCurrency);
   const absAmount = Math.abs(amount);
   const isNegative = amount < 0;
 

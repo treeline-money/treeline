@@ -7,7 +7,7 @@
    * 2. Preview calculated end-of-day balances
    * 3. Apply - replaces all existing snapshots in range
    */
-  import { Modal, formatUserCurrency, getUserCurrencySymbol, OWED_HINT, type BalanceClassification } from "../../shared";
+  import { Modal, formatInCurrency, symbolOfCurrency, OWED_HINT, type BalanceClassification } from "../../shared";
   import { backfillPreview, backfillExecute, type BalanceSnapshotPreview } from "../../sdk";
   import { today } from "../../shared/dates";
   import { formatSource } from "./types";
@@ -19,6 +19,7 @@
     accountId: string;
     accountName: string;
     classification: BalanceClassification;
+    currency: string;
     onclose: () => void;
     onsuccess: () => void;
   }
@@ -28,6 +29,7 @@
     accountId,
     accountName,
     classification,
+    currency,
     onclose,
     onsuccess,
   }: Props = $props();
@@ -202,7 +204,7 @@
       <div class="form-group">
         <label for="balance-input">Known Balance</label>
         <div class="input-with-prefix">
-          <span class="input-prefix">{getUserCurrencySymbol()}</span>
+          <span class="input-prefix">{symbolOfCurrency(currency)}</span>
           <input
             id="balance-input"
             type="text"
@@ -303,7 +305,7 @@
                 >
                   {#if snapshot.daily_change !== 0}
                     <span class="change-value" class:has-transactions={snapshot.transactions && snapshot.transactions.length > 0}>
-                      {snapshot.daily_change > 0 ? "+" : ""}{formatUserCurrency(snapshot.daily_change)}
+                      {snapshot.daily_change > 0 ? "+" : ""}{formatInCurrency(snapshot.daily_change, currency)}
                       {#if snapshot.transactions && snapshot.transactions.length > 0}
                         <span class="tx-count">({snapshot.transactions.length})</span>
                       {/if}
@@ -312,10 +314,10 @@
                     <span class="no-change">—</span>
                   {/if}
                 </td>
-                <td class="balance-cell">{formatUserCurrency(snapshot.balance)}</td>
+                <td class="balance-cell">{formatInCurrency(snapshot.balance, currency)}</td>
                 <td class="balance-cell existing">
                   {#if snapshot.existing_balance !== null}
-                    {formatUserCurrency(snapshot.existing_balance)}
+                    {formatInCurrency(snapshot.existing_balance, currency)}
                   {:else}
                     <span class="no-existing">—</span>
                   {/if}
@@ -340,7 +342,7 @@
             <div class="tx-tooltip-row">
               <span class="tx-desc">{tx.description || "(no description)"}</span>
               <span class="tx-amount" class:positive={tx.amount > 0} class:negative={tx.amount < 0}>
-                {tx.amount > 0 ? "+" : ""}{formatUserCurrency(tx.amount)}
+                {tx.amount > 0 ? "+" : ""}{formatInCurrency(tx.amount, currency)}
               </span>
             </div>
           {/each}

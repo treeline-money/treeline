@@ -6,7 +6,7 @@
   import {
     Modal,
     Icon,
-    formatUserCurrency,
+    formatInCurrency,
     AddOrUpdateAccountForm,
     OWED_HINT,
     parseAmount,
@@ -38,7 +38,7 @@
     type ImportProfile,
     type NumberFormat,
   } from "../sdk";
-  import { getUserCurrencySymbol } from "../shared";
+  import { symbolOfCurrency } from "../shared";
   import { dayToDate, today } from "../shared/dates";
   import { formatSource, loadAccountsWithClassification, type AccountBasicInfo } from "../plugins/accounts/types";
   import { errorText } from "../shared/errors";
@@ -103,6 +103,7 @@
 
   // Selected account info for display
   let selectedAccount = $derived(accounts.find(a => a.id === selectedAccountId));
+  let currency = $derived(selectedAccount?.currency ?? "");
 
   // Derived: latest transaction date from preview (empty string if no preview yet)
   let latestTransactionDate = $derived.by(() => {
@@ -975,7 +976,7 @@
               <div class="balance-input-group">
                 <label for="anchor-balance">Ending balance</label>
                 <div class="input-with-prefix">
-                  <span class="input-prefix">{getUserCurrencySymbol()}</span>
+                  <span class="input-prefix">{symbolOfCurrency(currency)}</span>
                   <input
                     id="anchor-balance"
                     type="text"
@@ -1051,9 +1052,9 @@
                         {#each preview.balance_changes as change}
                           <tr>
                             <td class="date">{change.date}</td>
-                            <td class="amount">{change.balance === null ? "—" : formatUserCurrency(change.balance)}</td>
+                            <td class="amount">{change.balance === null ? "—" : formatInCurrency(change.balance, currency)}</td>
                             <td class="amount existing">
-                              {formatUserCurrency(change.existing)}
+                              {formatInCurrency(change.existing, currency)}
                               {#if change.existing_source}
                                 <span class="source">({formatSource(change.existing_source)})</span>
                               {/if}
@@ -1085,11 +1086,11 @@
                       <span class="preview-date">{txn.date}</span>
                       <span class="preview-desc">{txn.description || ""}</span>
                       <span class="preview-amount" class:negative={txn.amount < 0}>
-                        {formatUserCurrency(txn.amount)}
+                        {formatInCurrency(txn.amount, currency)}
                       </span>
                       {#if showBalanceInPreview}
                         <span class="preview-balance">
-                          {txn.balance != null ? formatUserCurrency(txn.balance) : "—"}
+                          {txn.balance != null ? formatInCurrency(txn.balance, currency) : "—"}
                         </span>
                       {/if}
                     </div>

@@ -4,7 +4,7 @@
  * core turns what's typed into what's stored: Account::stored_balance.
  */
 import type { BalanceClassification } from "./AddOrUpdateAccountForm.svelte";
-import { formatUserCurrency } from "./currencyStore.svelte";
+import { formatInCurrency } from "./currencyStore.svelte";
 
 export const OWED_HINT = "Amount owed (will be stored as negative)";
 
@@ -36,7 +36,7 @@ export function typedBalance(balance: number, classification: BalanceClassificat
 }
 
 /** What's owed is shown without a minus. A plus means the card is overpaid. */
-export function shownBalance(balance: number, classification: BalanceClassification): string {
-  if (classification === "asset") return formatUserCurrency(balance);
-  return (balance > 0 ? "+" : "") + formatUserCurrency(Math.abs(balance));
+export function shownBalance(balance: number, classification: BalanceClassification, currency: string): string {
+  if (classification === "asset") return formatInCurrency(balance, currency);
+  return (balance > 0 ? "+" : "") + formatInCurrency(Math.abs(balance), currency);
 }

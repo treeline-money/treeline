@@ -4,6 +4,8 @@
    * Used by both AccountsView and ImportModal
    */
   import { OWED_HINT } from "./balance";
+  import { SUPPORTED_CURRENCIES } from "./currency";
+  import { getCurrency } from "./currencyStore.svelte";
 
   export type BalanceClassification = "asset" | "liability";
 
@@ -13,6 +15,7 @@
     institution_name: string;
     account_type: string;
     classification: BalanceClassification;
+    currency?: string;
     initial_balance: string;
   }
 
@@ -24,6 +27,8 @@
     showClassification?: boolean;
     submitLabel?: string;
     initialValues?: Partial<AddAccountFormData>;
+    /** The bank says which one it is, so it can't be changed here. */
+    bankCurrency?: string;
   }
 
   let {
@@ -34,6 +39,7 @@
     showClassification = true,
     submitLabel = "Add Account",
     initialValues,
+    bankCurrency,
   }: Props = $props();
 
   let form = $state<AddAccountFormData>({
@@ -42,7 +48,18 @@
     institution_name: initialValues?.institution_name ?? "",
     account_type: initialValues?.account_type ?? "",
     classification: initialValues?.classification ?? "asset",
+    currency: bankCurrency ? undefined : (initialValues?.currency ?? getCurrency()),
     initial_balance: initialValues?.initial_balance ?? "",
+  });
+
+  // An account can have one that isn't in the list
+  let currencies = $derived.by(() => {
+    const listed = Object.entries(SUPPORTED_CURRENCIES).map(([code, { symbol, name }]) => ({
+      code,
+      label: `${symbol} ${name} (${code})`,
+    }));
+    const own = initialValues?.currency;
+    return own && !SUPPORTED_CURRENCIES[own] ? [{ code: own, label: own }, ...listed] : listed;
   });
 
   // Track if user has manually changed classification
@@ -146,6 +163,20 @@
     </div>
   {/if}
 
+  <label class="form-field">
+    Currency
+    {#if bankCurrency}
+      <span class="bank-currency">{bankCurrency}</span>
+      <span class="field-hint">Set by your bank</span>
+    {:else}
+      <select bind:value={form.currency} aria-label="Currency">
+        {#each currencies as { code, label }}
+          <option value={code}>{label}</option>
+        {/each}
+      </select>
+    {/if}
+  </label>
+
   {#if showInitialBalance}
     <label class="form-field">
       Initial Balance (optional)
@@ -203,6 +234,30 @@
     font-weight: 400;
   }
 
+  .form-field select {
+    padding: 8px 12px;
+    background: var(--bg-primary);
+    border: 1px solid var(--border-primary);
+    border-radius: 4px;
+    color: var(--text-primary);
+    font-size: 13px;
+    font-weight: 400;
+    padding-right: 28px;
+    appearance: none;
+    -webkit-appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%239ca3af' d='M2 4l4 4 4-4'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 8px center;
+    cursor: pointer;
+  }
+
+  .bank-currency {
+    font-size: 13px;
+    font-weight: 400;
+    color: var(--text-primary);
+  }
+
+  .form-field select:focus,
   .form-field input[type="text"]:focus {
     outline: none;
     border-color: var(--accent-primary);

@@ -16,7 +16,7 @@
     getPluginSettings,
     updatePluginSettings,
   } from "../../sdk";
-  import { RowMenu, type RowMenuItem, Icon, CopyButton, formatUserCurrency, parseAmount, TagInput, Modal } from "../../shared";
+  import { RowMenu, type RowMenuItem, Icon, CopyButton, formatInCurrency, parseAmount, TagInput, Modal } from "../../shared";
   import { FrequencyBasedSuggester } from "./suggestions";
   import type { Transaction, TagSuggestion, SplitAmount, AccountInfo } from "./types";
   import DeleteConfirmModal from "./DeleteConfirmModal.svelte";
@@ -280,25 +280,20 @@
     const selected = Array.from(selectedIndices).map(i => transactions[i]).filter(Boolean);
     if (selected.length === 0) return null;
 
-    const amounts = selected.map(t => t.amount);
-    const sum = amounts.reduce((a, b) => a + b, 0);
-    const avg = sum / amounts.length;
-    const min = Math.min(...amounts);
-    const max = Math.max(...amounts);
-
-    // Count positive vs negative
-    const positiveCount = amounts.filter(a => a >= 0).length;
-    const negativeCount = amounts.filter(a => a < 0).length;
-
-    return {
-      count: selected.length,
-      sum,
-      avg,
-      min,
-      max,
-      positiveCount,
-      negativeCount,
-    };
+    // Different currencies can't be added together, so with several there's only a sum for each.
+    const currencies = [...new Set(selected.map(t => t.currency))].sort();
+    const stats = currencies.flatMap(currency => {
+      const amounts = selected.filter(t => t.currency === currency).map(t => t.amount);
+      const sum = amounts.reduce((a, b) => a + b, 0);
+      if (currencies.length > 1) return [{ label: "Sum", value: sum, currency }];
+      return [
+        { label: "Sum", value: sum, currency },
+        { label: "Average", value: sum / amounts.length, currency },
+        { label: "Min", value: Math.min(...amounts), currency },
+        { label: "Max", value: Math.max(...amounts), currency },
+      ];
+    });
+    return { count: selected.length, stats };
   });
 
   // Group split transactions by parent_id for visual grouping
@@ -451,7 +446,7 @@
 
       // Load all accounts with IDs for the add transaction modal
       const accountsResult = await executeQuery(`
-        SELECT account_id, name
+        SELECT account_id, name, currency
         FROM sys_accounts
         WHERE name IS NOT NULL AND name != ''
         ORDER BY name
@@ -459,6 +454,7 @@
       accountsWithIds = accountsResult.rows.map(r => ({
         id: r[0] as string,
         name: r[1] as string,
+        currency: r[2] as string,
       }));
     } catch (e) {
       console.error("Failed to load accounts:", e);
@@ -526,7 +522,8 @@
         t.parent_transaction_id,
         a.nickname as account_nickname,
         t.tags_auto_applied,
-        t.notes
+        t.notes,
+        t.currency
       FROM transactions t
       LEFT JOIN sys_accounts a ON t.account_id = a.account_id
     `;
@@ -614,6 +611,7 @@
       account_nickname: row[8] as string | null,
       tags_auto_applied: row[9] as boolean | null ?? false,
       notes: (row[10] as string | null) ?? null,
+      currency: row[11] as string,
     }));
   }
 
@@ -1794,6 +1792,7 @@
         account_id: parent.account_id,
         account_name: parent.account_name,
         amount: part.amount,
+        currency: parent.currency,
         description: part.description ?? "",
         transaction_date: parent.transaction_date,
         tags: [...parent.tags],
@@ -1868,15 +1867,16 @@
         tags: data.tags,
       });
 
-      // Find account name for the selected account
-      const accountName = accountsWithIds.find(a => a.id === data.accountId)?.name || "";
+      // Find the name and currency of the selected account
+      const account = accountsWithIds.find(a => a.id === data.accountId);
 
       // Add to local list
       const newTxn: Transaction = {
         transaction_id: txnId,
         account_id: data.accountId,
-        account_name: accountName,
+        account_name: account?.name || "",
         amount: data.amount,
+        currency: account?.currency ?? "",
         description: data.description,
         transaction_date: data.date,
         tags: data.tags,
@@ -2277,8 +2277,8 @@
               role="gridcell"
               tabindex="-1"
             >
-              <span class="amount-text">{formatUserCurrency(txn.amount)}</span>
-              <CopyButton value={formatUserCurrency(txn.amount)} class="copy-btn-amount" />
+              <span class="amount-text">{formatInCurrency(txn.amount, txn.currency)}</span>
+              <CopyButton value={formatInCurrency(txn.amount, txn.currency)} class="copy-btn-amount" />
             </div>
             <div
               class="row-tags"
@@ -2421,30 +2421,14 @@
         <div class="sidebar-section selection-stats">
           <div class="sidebar-title">Stats</div>
           <div class="stats-grid">
-            <div class="stat-row">
-              <span class="stat-label">Sum</span>
-              <span class="stat-value" class:negative={selectionStats.sum < 0} class:positive={selectionStats.sum >= 0}>
-                {formatUserCurrency(selectionStats.sum)}
-              </span>
-            </div>
-            <div class="stat-row">
-              <span class="stat-label">Average</span>
-              <span class="stat-value" class:negative={selectionStats.avg < 0} class:positive={selectionStats.avg >= 0}>
-                {formatUserCurrency(selectionStats.avg)}
-              </span>
-            </div>
-            <div class="stat-row">
-              <span class="stat-label">Min</span>
-              <span class="stat-value" class:negative={selectionStats.min < 0} class:positive={selectionStats.min >= 0}>
-                {formatUserCurrency(selectionStats.min)}
-              </span>
-            </div>
-            <div class="stat-row">
-              <span class="stat-label">Max</span>
-              <span class="stat-value" class:negative={selectionStats.max < 0} class:positive={selectionStats.max >= 0}>
-                {formatUserCurrency(selectionStats.max)}
-              </span>
-            </div>
+            {#each selectionStats.stats as { label, value, currency }}
+              <div class="stat-row">
+                <span class="stat-label">{label}</span>
+                <span class="stat-value" class:negative={value < 0} class:positive={value >= 0}>
+                  {formatInCurrency(value, currency)}
+                </span>
+              </div>
+            {/each}
           </div>
         </div>
       {:else}
@@ -2528,7 +2512,7 @@
               <div class="txn-detail-row">
                 <span class="txn-detail-label">Amount</span>
                 <span class="txn-detail-value" class:negative={currentTxn.amount < 0} class:positive={currentTxn.amount >= 0}>
-                  {formatUserCurrency(currentTxn.amount)}
+                  {formatInCurrency(currentTxn.amount, currentTxn.currency)}
                 </span>
               </div>
               <div class="txn-detail-desc">
@@ -2581,13 +2565,13 @@
                 <div class="split-sibling" class:current={sibling.transaction_id === currentTxn.transaction_id}>
                   <span class="sibling-desc">{sibling.description}</span>
                   <span class="sibling-amount" class:negative={sibling.amount < 0} class:positive={sibling.amount >= 0}>
-                    {formatUserCurrency(Math.abs(sibling.amount))}
+                    {formatInCurrency(Math.abs(sibling.amount), sibling.currency)}
                   </span>
                 </div>
               {/each}
               <div class="split-total">
                 <span class="total-label">Total:</span>
-                <span class="total-amount">{formatUserCurrency(Math.abs(siblings.reduce((sum, s) => sum + s.amount, 0)))}</span>
+                <span class="total-amount">{formatInCurrency(Math.abs(siblings.reduce((sum, s) => sum + s.amount, 0)), currentTxn.currency)}</span>
               </div>
             </div>
           </div>

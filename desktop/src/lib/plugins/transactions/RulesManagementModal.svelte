@@ -7,7 +7,7 @@
    * List, create, edit, delete, and test auto-tag rules.
    */
   import { onMount } from "svelte";
-  import { Modal, formatUserCurrency, TagInput } from "../../shared";
+  import { Modal, formatInCurrency, TagInput } from "../../shared";
   import { executeQuery, deleteRule, tagMatching } from "../../sdk";
   import type { Transaction } from "./types";
   import type { TagRule, RuleTestResult } from "./rules";
@@ -722,7 +722,7 @@
                         <span class="sample-date">{new Date(match.transaction_date + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span>
                         <span class="sample-desc">{match.description}</span>
                         <span class="sample-amount" class:negative={match.amount < 0} class:positive={match.amount >= 0}>
-                          {formatUserCurrency(match.amount)}
+                          {formatInCurrency(match.amount, match.currency)}
                         </span>
                       </div>
                       <div class="sample-row-2">

@@ -10,6 +10,8 @@ export interface Transaction {
   account_id: string;
   description: string;
   amount: number;
+  /** That of its account */
+  currency: string;
   tags: string[];
   account_name?: string;
   account_nickname?: string | null;

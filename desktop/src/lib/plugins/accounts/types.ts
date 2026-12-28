@@ -44,6 +44,11 @@ export function getSourceLabel(source: AccountSource): string {
   }
 }
 
+/** Whether a sync keeps this account up to date */
+export function isFromBank(account: AccountWithStats): boolean {
+  return account.source === "simplefin" || account.source === "lunchflow";
+}
+
 // Default asset/liability mapping based on account_type
 export function getDefaultClassification(accountType: string | null): BalanceClassification {
   if (!accountType) return "asset";
@@ -60,6 +65,7 @@ export interface AccountBasicInfo {
   institution_name: string | null;
   account_type: string | null;
   classification: BalanceClassification;
+  currency: string;
 }
 
 /**
@@ -68,7 +74,7 @@ export interface AccountBasicInfo {
  */
 export async function loadAccountsWithClassification(): Promise<AccountBasicInfo[]> {
   const res = await executeQuery(`
-    SELECT account_id, name, institution_name, account_type, classification
+    SELECT account_id, name, institution_name, account_type, classification, currency
     FROM sys_accounts
     ORDER BY name
   `);
@@ -79,6 +85,7 @@ export async function loadAccountsWithClassification(): Promise<AccountBasicInfo
     institution_name: row[2] as string | null,
     account_type: row[3] as string | null,
     classification: (row[4] as BalanceClassification) || "asset",
+    currency: row[5] as string,
   }));
 }
 

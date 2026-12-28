@@ -2,7 +2,7 @@
   /**
    * DeleteConfirmModal - Confirmation dialog for deleting a transaction
    */
-  import { Modal, formatUserCurrency } from "../../shared";
+  import { Modal, formatInCurrency } from "../../shared";
   import type { Transaction } from "./types";
 
   interface Props {
@@ -22,7 +22,7 @@
       <div class="txn-preview">
         <div class="txn-preview-desc">{transaction.description}</div>
         <div class="txn-preview-amount" class:negative={transaction.amount < 0}>
-          {formatUserCurrency(transaction.amount)}
+          {formatInCurrency(transaction.amount, transaction.currency)}
         </div>
       </div>
     {/if}

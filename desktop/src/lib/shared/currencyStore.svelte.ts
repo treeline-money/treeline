@@ -63,6 +63,27 @@ export function formatUserCurrency(
 }
 
 /**
+ * Format an amount in the currency it's in, like that of an account.
+ */
+export function formatInCurrency(amount: number, currency: string): string {
+  return formatCurrencyBase(amount, currency || currentCurrency, { userCurrency: currentCurrency });
+}
+
+/**
+ * The same, but compactly.
+ */
+export function formatInCurrencyCompact(amount: number, currency: string): string {
+  return formatCurrencyCompactBase(amount, currency || currentCurrency, currentCurrency);
+}
+
+/**
+ * The symbol to put in front of an amount in this currency.
+ */
+export function symbolOfCurrency(currency: string): string {
+  return getCurrencySymbolBase(currency || currentCurrency, currentCurrency);
+}
+
+/**
  * Format amount compactly using the user's currency preference.
  */
 export function formatUserCurrencyCompact(amount: number): string {

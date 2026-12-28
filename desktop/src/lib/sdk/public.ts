@@ -29,6 +29,8 @@ import {
   getCurrency,
   formatUserCurrency,
   formatUserCurrencyCompact,
+  formatInCurrency,
+  formatInCurrencyCompact,
   getUserCurrencySymbol,
 } from "../shared/currencyStore.svelte";
 
@@ -163,8 +165,8 @@ export function createPluginSDK(pluginId: string, permissions: PluginTablePermis
 
     // Currency formatting (uses user's currency preference by default)
     currency: {
-      format: (amount: number, currency?: string) => currency ? formatCurrency(amount, currency) : formatUserCurrency(amount),
-      formatCompact: (amount: number, currency?: string) => currency ? formatCurrencyCompact(amount, currency) : formatUserCurrencyCompact(amount),
+      format: (amount: number, currency?: string) => currency ? formatInCurrency(amount, currency) : formatUserCurrency(amount),
+      formatCompact: (amount: number, currency?: string) => currency ? formatInCurrencyCompact(amount, currency) : formatUserCurrencyCompact(amount),
       formatAmount: (amount: number) => formatAmount(amount),
       getSymbol: (currency?: string) => currency ? getCurrencySymbol(currency) : getUserCurrencySymbol(),
       getUserCurrency: () => getCurrency(),

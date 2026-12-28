@@ -15,7 +15,7 @@
     ActionBar,
     AddOrUpdateAccountForm,
     LineAreaChart,
-    formatUserCurrency,
+    formatInCurrency,
     shownBalance,
     parseOptionalAmount,
     type RowMenuItem,
@@ -27,7 +27,7 @@
   import { executeQuery, showToast, createAccount, editAccount, deleteAccount, deleteBalance } from "../../sdk";
   import { registry } from "../../sdk/registry";
   import type { AccountWithStats, BalanceClassification, AccountSource } from "./types";
-  import { getDefaultClassification, getSourceLabel } from "./types";
+  import { getDefaultClassification, getSourceLabel, isFromBank } from "./types";
   import SetBalanceModal from "./SetBalanceModal.svelte";
   import ImportModal from "../../core/ImportModal.svelte";
   import RecalculateBalancesModal from "./RecalculateBalancesModal.svelte";
@@ -310,6 +310,7 @@
       institution_name: selectedAccount.institution_name || "",
       account_type: selectedAccount.account_type || "",
       classification: selectedAccount.classification,
+      currency: selectedAccount.currency,
     };
     showEditModal = true;
   }
@@ -537,7 +538,7 @@
                   </span>
                 </div>
                 {#if account.balance !== null}
-                  <span class="row-balance" class:negative={isLiability && account.balance <= 0}>{shownBalance(account.balance, account.classification)}</span>
+                  <span class="row-balance" class:negative={isLiability && account.balance <= 0}>{shownBalance(account.balance, account.classification, account.currency)}</span>
                 {:else}
                   <span class="row-balance no-balance">—</span>
                 {/if}
@@ -568,7 +569,7 @@
 
           {#if selectedAccount.balance !== null}
             <div class="detail-balance">
-              {shownBalance(selectedAccount.balance, selectedAccount.classification)}
+              {shownBalance(selectedAccount.balance, selectedAccount.classification, selectedAccount.currency)}
             </div>
           {:else}
             <div class="detail-balance no-balance">
@@ -584,7 +585,7 @@
               <LineAreaChart
                 data={balanceHistory}
                 height={140}
-                formatValue={(v) => formatUserCurrency(v)}
+                formatValue={(v) => formatInCurrency(v, selectedAccount.currency)}
                 invertTrend={selectedAccount.classification === "liability"}
               />
             {:else}
@@ -617,7 +618,7 @@
                   {#each snapshots as snap}
                     <div class="snapshot-row">
                       <span class="snapshot-date">{snap.date}</span>
-                      <span class="snapshot-balance">{formatUserCurrency(snap.balance)}</span>
+                      <span class="snapshot-balance">{formatInCurrency(snap.balance, selectedAccount.currency)}</span>
                       <span class="snapshot-source">{snap.source}</span>
                       <button class="snapshot-delete" onclick={() => handleDeleteSnapshot(snap.id)} title="Delete snapshot">
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -676,6 +677,7 @@
           showInitialBalance={false}
           submitLabel="Save"
           initialValues={editInitialValues}
+          bankCurrency={selectedAccount && isFromBank(selectedAccount) ? selectedAccount.currency : undefined}
         />
       {/key}
     </div>
@@ -688,6 +690,7 @@
       accountId={selectedAccount.account_id}
       accountName={getDisplayName(selectedAccount)}
       classification={selectedAccount.classification}
+      currency={selectedAccount.currency}
       currentBalance={selectedAccount.balance}
       currentBalanceDate={selectedAccount.balance_as_of?.split("T")[0]}
       onclose={() => { showSetBalanceModal = false; }}
@@ -710,6 +713,7 @@
       accountId={selectedAccount.account_id}
       accountName={getDisplayName(selectedAccount)}
       classification={selectedAccount.classification}
+      currency={selectedAccount.currency}
       onclose={() => { showRecalculateModal = false; }}
       onsuccess={() => { showRecalculateModal = false; loadAccounts(); loadDetailData(selectedAccount.account_id); }}
     />

@@ -134,10 +134,12 @@ export interface AccountFields {
   institution_name: string;
   account_type: string;
   classification: "asset" | "liability";
+  /** Nothing means the one from Settings, or for an account that's there already, the one it has. */
+  currency?: string;
 }
 
 /**
- * Add an account in the currency from Settings, with what it had at the end of a day if that's known.
+ * Add an account, with what it had at the end of a day if that's known.
  * For a card or loan that's what's owed. Returns the account's id.
  */
 export function createAccount(
