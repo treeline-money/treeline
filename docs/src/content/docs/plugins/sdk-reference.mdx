@@ -386,7 +386,8 @@ Format an amount with currency symbol.
 
 ```typescript
 sdk.currency.format(1234.56);         // "$1,234.56" (user's currency)
-sdk.currency.format(1234.56, "EUR");  // "EUR 1,234.56"
+sdk.currency.format(1234.56, "EUR");  // "€1,234.56"
+sdk.currency.format(1234.56, "CAD");  // "CA$1,234.56", so it can't be mistaken for theirs
 sdk.currency.format(-50);             // "-$50.00"
 ```
 
@@ -398,8 +399,10 @@ Format large amounts compactly.
 sdk.currency.formatCompact(1234567);      // "$1.2M"
 sdk.currency.formatCompact(50000);        // "$50K"
 sdk.currency.formatCompact(999);          // "$999"
-sdk.currency.formatCompact(1234567, "GBP"); // "GBP 1.2M"
+sdk.currency.formatCompact(1234567, "GBP"); // "£1.2M"
 ```
+
+Accounts can have different currencies (`currency` in `accounts` and `transactions`), and there are no exchange rates. Give one total per currency instead of adding them together.
 
 ### sdk.currency.formatAmount()
 
@@ -416,9 +419,9 @@ Get the symbol for a currency code.
 
 ```typescript
 sdk.currency.getSymbol("USD");   // "$"
-sdk.currency.getSymbol("EUR");   // "EUR"
-sdk.currency.getSymbol("GBP");   // "GBP"
-sdk.currency.getSymbol("JPY");   // "JPY"
+sdk.currency.getSymbol("EUR");   // "€"
+sdk.currency.getSymbol("GBP");   // "£"
+sdk.currency.getSymbol("JPY");   // "¥"
 ```
 
 ### sdk.currency.getUserCurrency()

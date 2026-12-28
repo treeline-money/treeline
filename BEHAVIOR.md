@@ -30,8 +30,15 @@ If a change needs one of them to be different, ask first.
 
 ## Currency
 
-- All accounts are meant to be in one currency, the one from Settings. An account
-  you add by hand in the app gets it.
+- **Each account has its own currency.** A new one gets the one from Settings, in the
+  app and with `tl import`, unless you choose another.
+- You can change it when you edit the account. The amounts stay the same: it only says
+  what they're in. For a synced account, the bank says which one it is.
+- **Net worth has one total for each currency.** They're never added together, because
+  there are no exchange rates.
+- A transaction has the currency of its account. If you select several, you get a sum
+  for each currency.
+- Budgets and other plugins show every amount in the currency from Settings.
 
 ## Transactions
 

@@ -47,6 +47,8 @@ The queries below exclude rows with `list_has_any(tags, ['transfer', 'payment'])
 
 **Net worth comes from `balance_snapshots`, not `accounts.balance`.** Take the latest snapshot per account and sum the raw balances. Balances carry their own sign — liabilities are negative — so do **not** flip signs by `classification`; that adds debt back and inflates net worth. Snapshots can be sparse (manual accounts, paused syncs), so time-series queries must carry each account's last known balance forward rather than bucketing snapshots by period.
 
+**Never add different currencies together.** Each account has a `currency`, and so does each row in `transactions`. Treeline has no exchange rates, so give one total per currency: the net worth queries below do. For spending and income, check `SELECT DISTINCT currency FROM accounts` first. If there's more than one, add `currency` to the `SELECT` and the `GROUP BY`, and ask before converting anything yourself.
+
 **Tags are a `VARCHAR[]` column.** Use `list_contains(tags, 'foo')` for membership (wrap in `COALESCE(..., false)` — untagged rows are `NULL`), and `UNNEST(tags)` in a subquery to group by tag.
 
 **Use `now()::TIMESTAMP::DATE` for "today".** `CURRENT_DATE` needs the icu extension, which Treeline deliberately doesn't load (`tl query`, the desktop app, and MCP all reject it) — the double cast works everywhere.
@@ -59,10 +61,14 @@ WITH latest AS (
   FROM balance_snapshots
   QUALIFY ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY snapshot_time DESC) = 1
 )
-SELECT ROUND(SUM(balance), 2) AS net_worth FROM latest;
+SELECT a.currency, ROUND(SUM(l.balance), 2) AS net_worth
+FROM latest l
+JOIN accounts a USING (account_id)
+GROUP BY a.currency
+ORDER BY a.currency;
 ```
 
-Latest snapshot per account, raw sum. No sign flipping (see conventions).
+Latest snapshot per account, raw sum. No sign flipping (see conventions). One row per currency, because they can't be added together.
 
 ## Net worth over time
 
@@ -80,11 +86,12 @@ carried AS (
   FROM months m
   JOIN balance_snapshots s ON s.snapshot_time < m.month + INTERVAL 1 MONTH
 )
-SELECT month, ROUND(SUM(balance), 2) AS net_worth
-FROM carried
+SELECT month, a.currency, ROUND(SUM(c.balance), 2) AS net_worth
+FROM carried c
+JOIN accounts a USING (account_id)
 WHERE rn = 1
-GROUP BY month
-ORDER BY month;
+GROUP BY month, a.currency
+ORDER BY month, a.currency;
 ```
 
 For each month, every account contributes its last balance *as of* that month's end — not just snapshots taken during the month. Real snapshot data is sparse (manual accounts, paused syncs); bucketing by snapshot month silently drops accounts and produces wild swings.
@@ -97,7 +104,7 @@ WITH latest AS (
   FROM balance_snapshots
   QUALIFY ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY snapshot_time DESC) = 1
 )
-SELECT a.name, a.account_type, a.classification, l.balance,
+SELECT a.name, a.account_type, a.classification, l.balance, a.currency,
        CAST(l.snapshot_time AS DATE) AS as_of
 FROM latest l
 JOIN accounts a USING (account_id)
