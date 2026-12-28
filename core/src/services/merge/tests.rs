@@ -413,6 +413,28 @@ fn a_split_stays_whole_if_only_one_part_was_changed() {
 }
 
 #[test]
+fn undoing_a_split_on_both_is_no_question_after_restoring_a_backup() {
+    let (before, _, _) = start();
+    let split = before.copy();
+    split.split("Shop", &[("a1", -10), ("a2", -40)]);
+    let parent = "SELECT DISTINCT parent_transaction_id FROM sys_transactions
+                  WHERE parent_transaction_id IS NOT NULL";
+    let parent = split.rows(parent).remove(0);
+    let (base, other) = (split.copy(), split.copy());
+    for device in [&base, &other] {
+        device.transactions().unsplit(&parent).unwrap();
+    }
+    // The other one undid it later, so the hub has that moment now.
+    let hub = merged(&split, &base, &other);
+    let restored = Device {
+        restored: true,
+        ..before.copy()
+    };
+    let whole = ["Bakery -20 [food]", "Shop -50 []"];
+    assert_eq!(merged(&base, &restored, &hub).seen(), whole);
+}
+
+#[test]
 fn deleting_or_splitting_what_the_other_changed_is_a_question() {
     for split in [true, false] {
         let (base, local, hub) = start();

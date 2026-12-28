@@ -496,10 +496,15 @@ fn is_bookkeeping(table: &TableRef, column: &str) -> bool {
 
 /// Whether somebody changed this row, other than the bank.
 fn changed_by_hand(table: &TableRef, before: &Row, after: &Row) -> bool {
+    let deleted = |row: &Row| row.get("deleted_at").is_some_and(|v| !v.is_null());
+    // Deleted on both, only not at the same moment
+    let still_deleted = deleted(before) && deleted(after);
     let mut changed = after
         .iter()
         .filter(|(name, v)| before.get(*name) != Some(v));
-    changed.any(|(name, _)| !is_bookkeeping(table, name))
+    changed.any(|(name, _)| {
+        !(is_bookkeeping(table, name) || (still_deleted && name.as_str() == "deleted_at"))
+    })
 }
 
 /// Whether somebody added this row, other than a sync.
