@@ -919,9 +919,11 @@ impl DuckDbRepository {
         self.with_connection_write(|conn| {
             for (id, at) in accounts {
                 let at = at.naive_utc().format("%Y-%m-%d %H:%M:%S").to_string();
+                // `created_at` is given, because the table may have no default for it: if a
+                // device with an older version got it in a merge, it made it without one.
                 conn.execute(
-                    "INSERT INTO sys_account_syncs (account_id, last_synced_at)
-                     VALUES (?, CAST(? AS TIMESTAMP))
+                    "INSERT INTO sys_account_syncs (account_id, last_synced_at, created_at)
+                     VALUES (?, CAST(? AS TIMESTAMP), now()::TIMESTAMP)
                      ON CONFLICT DO UPDATE SET
                          last_synced_at = greatest(last_synced_at, excluded.last_synced_at)",
                     params![id, at],

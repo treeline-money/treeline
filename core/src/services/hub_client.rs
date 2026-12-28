@@ -502,7 +502,7 @@ impl HubClient {
 
         // What the bank sent after a backup is still on the hub. It would accept this
         // device's data without it, if nobody else changed anything.
-        if !force && hub.restored && self.base_snapshot(&hub).is_some() {
+        if !force && hub.restored && hub.base_hash.is_some() {
             let hub_hash = hub.base_hash.clone().unwrap_or_default();
             return self.handle_conflict(ctx, &mut hub, hub_hash);
         }
@@ -607,13 +607,22 @@ impl HubClient {
     }
 
     /// The last state this device and the hub had in common, if there is one.
-    /// A file left from an earlier link doesn't count.
-    fn base_snapshot(&self, hub: &HubConfig) -> Option<PathBuf> {
+    /// A file left from an earlier link doesn't count. `key`: of this device's database.
+    fn base_snapshot(&self, hub: &HubConfig, key: Option<&str>) -> Result<Option<PathBuf>> {
         let path = self.treeline_dir.join(".treeline.base.duckdb");
-        // Without a password on this device, there's nothing to open an encrypted one.
-        let database = self.treeline_dir.join("treeline.duckdb");
-        let usable = path.exists() && (!is_encrypted_file(&path) || is_encrypted_file(&database));
-        (hub.base_hash.is_some() && usable).then_some(path)
+        if hub.base_hash.is_none() || !path.exists() {
+            return Ok(None);
+        }
+        if is_encrypted_file(&path) {
+            // The database can have another password by now, or none: a backup from
+            // before the last change of the password was restored.
+            let Some(key) = key else { return Ok(None) };
+            match check_key(&path, Some(key)) {
+                Err(e) if e.to_string() == WRONG_KEY => return Ok(None),
+                checked => checked?,
+            }
+        }
+        Ok(Some(path))
     }
 
     /// Pull the hub's DB to local. Backs up current local state first.
@@ -1036,11 +1045,11 @@ impl HubClient {
         let mut hub = HubConfig::load(&self.treeline_dir)?
             .ok_or_else(|| anyhow::anyhow!("Not linked to a hub. Run 'tl hub link' first."))?;
 
-        if self.base_snapshot(&hub).is_none() {
+        let key = ctx.repository.encryption_key();
+        if self.base_snapshot(&hub, key)?.is_none() {
             return match resolution {
                 ConflictResolution::KeepHub => self.take_hub_data(),
                 ConflictResolution::KeepLocal => {
-                    let key = ctx.repository.encryption_key();
                     let hub_snap = self.download_hub_snapshot(&mut hub)?;
                     if hub_snap.is_some_and(|h| Contents::read(&h.db_path, key).is_none()) {
                         anyhow::bail!(
@@ -1073,7 +1082,7 @@ impl HubClient {
         let mut hub = HubConfig::load(&self.treeline_dir)?
             .ok_or_else(|| anyhow::anyhow!("Not linked to a hub. Run 'tl hub link' first."))?;
 
-        let base_db_path = self.base_snapshot(&hub);
+        let base_db_path = self.base_snapshot(&hub, ctx.repository.encryption_key())?;
         let hub_snap = self
             .download_hub_snapshot(&mut hub)?
             .context("The hub has no database yet")?;
@@ -1109,7 +1118,8 @@ impl HubClient {
         hub_hash: String,
         winner: Option<Diff3Side>,
     ) -> Result<PushOutcome> {
-        let Some(base_db_path) = self.base_snapshot(hub) else {
+        let key = ctx.repository.encryption_key();
+        let Some(base_db_path) = self.base_snapshot(hub, key)? else {
             return Ok(PushOutcome::NoBaseSnapshot { hub_hash });
         };
 
@@ -1661,6 +1671,49 @@ mod tests {
         let hub = snapshot(None);
         hub.check_password(Some(&key("a"))).unwrap();
         hub.check_password(None).unwrap();
+    }
+
+    #[test]
+    fn a_copy_of_the_last_sync_with_another_password_isnt_used() {
+        use crate::services::EncryptionService;
+        let encrypted = |password: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("treeline.duckdb");
+            let repo = crate::adapters::duckdb::DuckDbRepository::new(&path, None).unwrap();
+            repo.ensure_schema().unwrap();
+            drop(repo);
+            let service = EncryptionService::new(dir.path().into(), path.clone());
+            let backups = BackupService::new(dir.path().into(), "treeline.duckdb".into());
+            service.encrypt(password, &backups).unwrap();
+            let key = service.derive_key_for_connection(password).unwrap();
+            (dir, path, key)
+        };
+        // The same password gives another key each time.
+        let (dir, path, key) = encrypted("correct horse");
+        let (_dir, _, other_key) = encrypted("correct horse");
+        let base = dir.path().join(".treeline.base.duckdb");
+        let client = HubClient::new(dir.path().into());
+        let mut hub: HubConfig = serde_json::from_value(serde_json::json!({
+            "url": "", "accessToken": "", "refreshToken": "", "deviceName": "", "baseHash": "x"
+        }))
+        .unwrap();
+        let used = |hub: &HubConfig, key: Option<&str>| {
+            let found = client.base_snapshot(hub, key).unwrap();
+            found.is_some()
+        };
+
+        assert!(!used(&hub, Some(&key)), "there is none yet");
+        std::fs::copy(&path, &base).unwrap();
+        assert!(used(&hub, Some(&key)));
+        assert!(!used(&hub, Some(&other_key)));
+        assert!(!used(&hub, None));
+
+        std::fs::remove_file(&base).unwrap();
+        crate::adapters::duckdb::DuckDbRepository::new(&base, None).unwrap();
+        assert!(used(&hub, None));
+        assert!(used(&hub, Some(&key)), "it gets the password when merging");
+        hub.base_hash = None;
+        assert!(!used(&hub, None), "that's from another hub");
     }
 
     #[test]

@@ -1080,6 +1080,32 @@ fn test_accept_push_rejects_bundle_with_corrupt_database() {
     );
 }
 
+/// After an update, the first question to a hub changes the schema. Whoever gets the data
+/// then has to be able to push with the hash of what it got.
+#[test]
+fn a_device_can_push_after_the_hub_changed_its_own_database() {
+    let device = TempDir::new().unwrap();
+    create_test_repo(&device);
+    let hub_dir = TempDir::new().unwrap();
+    let hub = create_hub_service(&hub_dir);
+    hub.accept_push(&bundle_from(device.path()), None).unwrap();
+    let db = hub_dir.path().join("treeline.duckdb");
+    let repo = treeline_core::adapters::duckdb::DuckDbRepository::new(&db, None).unwrap();
+    repo.execute_sql("CREATE TABLE sys_from_an_update (i INT)")
+        .unwrap();
+    drop(repo);
+
+    let got = hub.get_bundle_for_pull().unwrap();
+    let database = SyncBundle::db_entry_bytes(&got).unwrap().unwrap();
+    let hash = treeline_core::services::hub::compute_bytes_hash(&database);
+    assert_eq!(hub.current_hash().unwrap(), Some(hash.clone()));
+    let said = hub.accept_push(&got, Some(&hash)).unwrap();
+    assert!(
+        matches!(said, treeline_core::services::PushOutcome::Accepted { .. }),
+        "{said:?}"
+    );
+}
+
 #[test]
 fn test_accept_push_still_accepts_real_database_bundle() {
     let source = TempDir::new().unwrap();

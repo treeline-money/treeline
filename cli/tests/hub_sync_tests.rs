@@ -437,6 +437,24 @@ fn restoring_a_backup_when_nobody_else_changed_anything() {
     }
 }
 
+/// That can happen after changing the password a few times.
+#[test]
+fn restoring_a_backup_with_nothing_to_compare_it_to_is_a_question() {
+    let (_hub, laptop, desktop) = hub_with_two_devices();
+    let backup = back_up(&laptop);
+    sync_with_bank(&laptop, "TRN-1", "2026-05-04");
+    laptop.tl(&["hub", "push"]);
+    laptop.tl(&["backup", "restore", &backup, "--force"]);
+    std::fs::remove_file(laptop.path().join(".treeline.base.duckdb")).unwrap();
+
+    let out = laptop.try_tl(&["hub", "push", "--json"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("no_base_snapshot"));
+    desktop.tl(&["hub", "pull"]);
+    assert_eq!(transactions(&desktop), 4);
+    laptop.tl(&["hub", "resolve", "hub"]);
+    assert_eq!(transactions(&laptop), 4);
+}
+
 #[test]
 fn restoring_a_backup_doesnt_lose_what_the_bank_sent_since() {
     let (_hub, laptop, desktop) = hub_with_two_devices();

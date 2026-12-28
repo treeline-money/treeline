@@ -866,6 +866,10 @@ impl HubService {
             anyhow::bail!("{NO_HUB_DATABASE}. Push a database first.");
         }
 
+        // Whoever gets this pushes with its hash. The one from the last change can be of
+        // another file: after an update, just looking something up changes the schema.
+        finish_replacing(&self.treeline_dir)?;
+        self.compute_and_store_hash()?;
         SyncBundle::create(&self.treeline_dir)
     }
 

@@ -253,7 +253,7 @@ pub struct SyncedTransactions {
 
 /// SimpleFIN recommends asking for at most this many days at once, and says that it
 /// may give no more than that one day.
-const DAYS_PER_REQUEST: i64 = 45;
+pub(crate) const DAYS_PER_REQUEST: i64 = 45;
 
 /// The first and last day of each request
 fn requests(start: NaiveDate, end: NaiveDate) -> Vec<(NaiveDate, NaiveDate)> {

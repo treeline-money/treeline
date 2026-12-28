@@ -246,6 +246,23 @@ fn a_new_account_gets_everything_even_if_its_bank_has_a_problem() {
     assert_eq!(treeline.asked(), [8]);
 }
 
+/// Off for a while and then on again, or a backup was restored from when it was on
+#[test]
+fn what_simplefin_has_doesnt_wait_until_the_bank_works_again() {
+    let accounts = vec![account("Checking", &[1]), account("Visa", &[25, 12, 2])];
+    let treeline = Treeline::new(accounts);
+    treeline.sync(None);
+    treeline.last_complete("Visa", 30);
+    treeline.change(1, |visa| (visa.needs_sign_in, visa.updated) = (true, 10));
+    treeline.sync(None);
+    assert_eq!(treeline.asked(), [38]);
+    let there = "SELECT count(*) FROM sys_transactions WHERE sf_id LIKE 'Visa%'";
+    assert_eq!(treeline.value(there), 2);
+    treeline.change(1, |visa| (visa.needs_sign_in, visa.updated) = (false, 0));
+    treeline.sync(None);
+    treeline.everything_is_there();
+}
+
 #[test]
 fn a_bank_that_falls_behind_without_saying_so_catches_up() {
     let accounts = vec![account("Checking", &[1]), account("Visa", &[25, 12, 2])];

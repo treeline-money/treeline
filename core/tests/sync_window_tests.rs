@@ -164,3 +164,27 @@ fn rent_thats_due_next_month_doesnt_stop_the_bank() {
     treeline.sync();
     treeline.all_there();
 }
+
+/// A device with an older version doesn't know this table. If it gets it in a merge, it
+/// makes one without the default and without NOT NULL.
+#[test]
+fn a_table_that_an_older_version_made_gets_complete_rows() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let repo = DuckDbRepository::new(&dir.path().join("treeline.duckdb"), None).unwrap();
+    repo.ensure_schema().unwrap();
+    for sql in [
+        "DROP TABLE sys_account_syncs",
+        "CREATE TABLE sys_account_syncs (account_id VARCHAR PRIMARY KEY, last_synced_at TIMESTAMP, created_at TIMESTAMP)",
+    ] {
+        repo.execute_sql(sql).unwrap();
+    }
+    for _ in 0..2 {
+        repo.set_synced_until(&[("a".to_string(), chrono::Utc::now())])
+            .unwrap();
+    }
+    let rows = repo.execute_query(
+        "SELECT count(*) FROM sys_account_syncs
+         WHERE last_synced_at IS NOT NULL AND abs(epoch(created_at) - epoch(last_synced_at)) < 60",
+    );
+    assert_eq!(rows.unwrap().rows, vec![vec![serde_json::json!(1)]]);
+}

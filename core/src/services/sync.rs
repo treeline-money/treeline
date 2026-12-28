@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::adapters::demo::DemoDataProvider;
 use crate::adapters::duckdb::DuckDbRepository;
 use crate::adapters::lunchflow::LunchflowProvider;
-use crate::adapters::simplefin::SimpleFINProvider;
+use crate::adapters::simplefin::{SimpleFINProvider, DAYS_PER_REQUEST};
 use crate::ports::{
     DataAggregationProvider, FetchTransactionsResult, IntegrationProvider, IssueKind, ProviderIssue,
 };
@@ -587,12 +587,19 @@ impl SyncService {
                 // The same days for all accounts, from the earliest any of them needs. Not
                 // for those that wouldn't get anything more now: a bank to sign in to
                 // again, or an account that isn't at the provider anymore.
+                let has_more = |id: &String| {
+                    // One that was off for a while, for example. This happens at every sync
+                    // until the bank works again, so only if it fits in one request.
+                    let first = end_date - Duration::days(DAYS_PER_REQUEST - 1);
+                    known(id).is_some_and(|until| provider_until[id].date_naive() > until.day)
+                        && start_of(id) >= first
+                };
                 let limit = end_date - Duration::days(lookback_days.unwrap_or(FIRST_SYNC_DAYS));
                 let there = ext_account_ids.iter();
                 let there = there.filter(|id| provider_until.contains_key(*id));
-                let working = there
-                    .clone()
-                    .filter(|id| !incomplete.contains(*id) || new_accounts.contains(*id));
+                let working = there.clone().filter(|id| {
+                    !incomplete.contains(*id) || new_accounts.contains(*id) || has_more(id)
+                });
                 let first = working.map(start_of).min();
                 let first = first.or_else(|| there.map(start_of).min()).unwrap_or(limit);
                 let mut result = provider.get_transactions(
