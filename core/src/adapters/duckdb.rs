@@ -1644,7 +1644,7 @@ impl DuckDbRepository {
         self.with_connection_write(|conn| {
             let sql = format!(
                 "UPDATE sys_transactions SET tags = {}, description = ?, notes = ?,
-                        amount = CAST(? AS DECIMAL(15,2)), transaction_date = ?
+                        amount = CAST(? AS DECIMAL(15,2)), transaction_date = ?, updated_at = ?
                  WHERE transaction_id = ?",
                 format_tags_array(&fields.tags)
             );
@@ -1655,6 +1655,7 @@ impl DuckDbRepository {
                     fields.notes,
                     fields.amount.to_string(),
                     fields.transaction_date.to_string(),
+                    Utc::now().to_rfc3339(),
                     id,
                 ],
             )?;
@@ -1719,8 +1720,9 @@ impl DuckDbRepository {
                 params![Utc::now().to_rfc3339(), id],
             )?;
             let restored = conn.execute(
-                "UPDATE sys_transactions SET deleted_at = NULL WHERE transaction_id = ?",
-                params![id],
+                "UPDATE sys_transactions SET deleted_at = NULL, updated_at = ?
+                 WHERE transaction_id = ?",
+                params![Utc::now().to_rfc3339(), id],
             )?;
             anyhow::ensure!(
                 restored == 1,
@@ -2019,6 +2021,40 @@ impl DuckDbRepository {
                 })
             })
         }
+    }
+
+    /// What a write would do, tried on a copy that's thrown away. The SQL never gets to
+    /// this database, so whatever it says and however it ends, nothing in here changes.
+    pub fn preview_write(&self, sql: &str) -> Result<QueryResult> {
+        let statements = parse_statements(sql)?;
+        if statements.as_ref().is_some_and(|s| s.len() != 1) {
+            return Err(anyhow!("Preview one statement at a time"));
+        }
+        if statements.is_some_and(|s| statements_are_read_only(&s)) {
+            return Err(anyhow!("This doesn't change anything, so just run it"));
+        }
+
+        // The same name, because SQL can have the name of the database in it.
+        let dir = tempfile::TempDir::new()?;
+        let name = self.db_path.file_name().context("No database")?;
+        let copy = dir.path().join(name);
+        {
+            let _lock = self.acquire_lock()?;
+            std::fs::copy(&self.db_path, &copy).context("Failed to copy the database")?;
+            // What's saved, but not yet in the database file itself
+            if has_unfinished_changes(&self.db_path) {
+                std::fs::copy(wal_path(&self.db_path), wal_path(&copy))?;
+            }
+        }
+        let conn = Self::try_open_connection(&copy, self.encryption_key.as_deref())?;
+        // From here on DuckDB doesn't open any other file, whatever the SQL says.
+        conn.execute_batch("SET enable_external_access = false")?;
+        let affected = conn.execute(sql, [])?;
+        Ok(QueryResult {
+            columns: vec!["would_affect_rows".to_string()],
+            rows: vec![vec![serde_json::json!(affected)]],
+            row_count: 1,
+        })
     }
 
     /// Execute a write at most once per `idempotency_key`.

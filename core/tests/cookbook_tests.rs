@@ -77,6 +77,115 @@ fn every_cookbook_query_runs_against_the_demo_database() {
     );
 }
 
+/// The page's block that starts with this comment
+fn block(first_line: &str) -> String {
+    let markdown = std::fs::read_to_string(cookbook_path()).unwrap();
+    let mut blocks = extract_sql_blocks(&markdown).into_iter();
+    blocks.find(|b| b.starts_with(first_line)).unwrap()
+}
+
+#[test]
+fn what_changed_since_finds_each_kind_of_change() {
+    use chrono::NaiveDate;
+    use std::sync::Arc;
+    use treeline_core::services::{SplitPart, TagChange, TransactionFields, TransactionService};
+
+    let dir = TempDir::new().unwrap();
+    let repo = DuckDbRepository::new(&dir.path().join("treeline.duckdb"), None).unwrap();
+    repo.ensure_schema().unwrap();
+    repo.execute_sql("INSERT INTO sys_accounts (account_id, name) VALUES ('a', 'Checking')")
+        .unwrap();
+    let repo = Arc::new(repo);
+    let transactions = TransactionService::new(repo.clone());
+    let fields = |description: &str| TransactionFields {
+        description: Some(description.into()),
+        notes: None,
+        amount: (-10).into(),
+        transaction_date: NaiveDate::from_ymd_opt(2026, 5, 4).unwrap(),
+        tags: vec![],
+    };
+    let add = |description: &str| transactions.add("a", fields(description)).unwrap().id;
+    let half = |description: &str| SplitPart {
+        description: Some(description.into()),
+        amount: (-5).into(),
+    };
+    let ids = ["same", "tagged", "deleted", "split", "long gone", "wrong"].map(add);
+    transactions.delete(&[ids[4].clone()]).unwrap();
+    repo.execute_sql(
+        "UPDATE sys_transactions SET created_at = '2026-05-04', updated_at = '2026-05-04',
+             deleted_at = CASE WHEN deleted_at IS NOT NULL THEN TIMESTAMP '2026-05-04' END",
+    )
+    .unwrap();
+
+    let change = TagChange {
+        transaction_id: ids[1].clone(),
+        tags: vec!["food".into()],
+    };
+    transactions.set_tags(&[change]).unwrap();
+    transactions.delete(&[ids[2].clone()]).unwrap();
+    transactions.edit(&ids[5], &fields("edited")).unwrap();
+    transactions
+        .split(&ids[3], &[half("one"), half("two")])
+        .unwrap();
+    add("new");
+    let gone = add("added and deleted again");
+    transactions.delete(&[gone]).unwrap();
+
+    let found = repo
+        .execute_query(&block("-- Transactions that are new"))
+        .unwrap();
+    let mut found: Vec<String> = found
+        .rows
+        .iter()
+        .map(|r| format!("{}: {}", r[0].as_str().unwrap(), r[3].as_str().unwrap()))
+        .collect();
+    found.sort();
+    let expected = [
+        "changed: edited",
+        "changed: tagged",
+        "deleted: deleted",
+        "new: new",
+        "new: one",
+        "new: two",
+        "split: split",
+    ];
+    assert_eq!(found, expected);
+
+    // Putting it back together
+    repo.execute_sql(
+        "UPDATE sys_transactions SET created_at = '2026-05-04', updated_at = '2026-05-04',
+             deleted_at = CASE WHEN deleted_at IS NOT NULL THEN TIMESTAMP '2026-05-04' END",
+    )
+    .unwrap();
+    transactions.unsplit(&ids[3]).unwrap();
+    let found = repo
+        .execute_query(&block("-- Transactions that are new"))
+        .unwrap();
+    let mut found: Vec<String> = found
+        .rows
+        .iter()
+        .map(|r| format!("{}: {}", r[0].as_str().unwrap(), r[3].as_str().unwrap()))
+        .collect();
+    found.sort();
+    assert_eq!(found, ["changed: split", "deleted: one", "deleted: two"]);
+
+    repo.execute_sql(
+        "INSERT INTO sys_balance_snapshots (snapshot_id, account_id, balance, snapshot_time, source)
+         VALUES ('1', 'a', 100, '2026-05-04 23:59:59', 'manual')",
+    )
+    .unwrap();
+    let moved = block("-- Accounts whose balance moved");
+    assert_eq!(repo.execute_query(&moved).unwrap().row_count, 0);
+    repo.execute_sql(
+        "INSERT INTO sys_balance_snapshots (snapshot_id, account_id, balance, snapshot_time, source)
+         VALUES ('2', 'a', 75, now()::TIMESTAMP, 'manual')",
+    )
+    .unwrap();
+    let rows = repo.execute_query(&moved).unwrap().rows;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][3].as_f64(), Some(-25.0));
+}
+
 #[test]
 fn cookbook_net_worth_matches_demo_snapshots() {
     let dir = TempDir::new().unwrap();

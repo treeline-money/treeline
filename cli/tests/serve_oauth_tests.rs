@@ -325,6 +325,52 @@ async fn mcp_with_read_scope_rejects_write_tool() {
     );
 }
 
+/// What a tool says about itself has to be what the hub does.
+#[tokio::test]
+async fn every_tool_that_changes_something_needs_write_scope() {
+    let hub = spawn_hub().await;
+    let (access, _, _) = full_oauth_flow(&hub, "read").await;
+    let tools = treeline_cli::commands::mcp::tool_definitions();
+    let tools = tools["tools"].as_array().unwrap();
+    assert!(tools.len() > 10);
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        let reads = tool["annotations"]["readOnlyHint"].as_bool().unwrap();
+        // A preview changes nothing, but whoever can't write doesn't need it.
+        let allowed = reads && name != "query_preview";
+        let said = mcp_tools_call(&hub, &access, name, serde_json::json!({})).await;
+        let expected = match allowed {
+            true => StatusCode::OK,
+            false => StatusCode::FORBIDDEN,
+        };
+        assert_eq!(said.status(), expected, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_preview_says_how_many_rows_and_changes_nothing() {
+    let hub = spawn_hub().await;
+    let (access, _, _) = full_oauth_flow(&hub, "read write").await;
+    let call = async |tool: &str, sql: &str| -> String {
+        let args = serde_json::json!({ "sql": sql });
+        let said = mcp_tools_call(&hub, &access, tool, args).await;
+        let body: serde_json::Value = said.json().await.unwrap();
+        let text = &body["result"]["content"][0]["text"];
+        text.as_str().unwrap().split_whitespace().collect()
+    };
+    call(
+        "query_write",
+        "CREATE TABLE preview_test AS SELECT i FROM range(7) t(i)",
+    )
+    .await;
+    let said = call("query_preview", "DELETE FROM preview_test WHERE i < 5").await;
+    assert!(said.contains(r#""would_affect_rows""#), "{said}");
+    assert!(said.contains(r#""rows":[[5]]"#), "{said}");
+    let said = call("query", "SELECT count(*) FROM preview_test").await;
+    assert!(said.contains(r#""rows":[[7]]"#), "{said}");
+    call("query_write", "DROP TABLE preview_test").await;
+}
+
 #[tokio::test]
 async fn mcp_with_write_scope_allows_write_tool() {
     let hub = spawn_hub().await;

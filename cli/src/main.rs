@@ -135,6 +135,9 @@ enum Commands {
         /// Allow write operations (INSERT, UPDATE, DELETE, etc). Without this flag, the database is opened read-only.
         #[arg(long)]
         allow_writes: bool,
+        /// Say how many rows a write would change, without changing anything. It's tried on a temporary copy.
+        #[arg(long, conflicts_with = "allow_writes")]
+        preview: bool,
     },
 
     /// Show database schema (tables, views, columns)
@@ -358,9 +361,10 @@ fn run(cli: Cli) -> Result<()> {
             format,
             json,
             allow_writes,
+            preview,
         } => {
             let fmt = if json { "json".to_string() } else { format };
-            query::run(sql.as_deref(), file.as_deref(), &fmt, allow_writes)
+            query::run(sql.as_deref(), file.as_deref(), &fmt, allow_writes, preview)
         }
         Commands::Schema {
             table,

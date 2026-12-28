@@ -8,7 +8,13 @@ use comfy_table::{ContentArrangement, Table};
 
 use super::get_context;
 
-pub fn run(sql: Option<&str>, file: Option<&Path>, format: &str, allow_writes: bool) -> Result<()> {
+pub fn run(
+    sql: Option<&str>,
+    file: Option<&Path>,
+    format: &str,
+    allow_writes: bool,
+    preview: bool,
+) -> Result<()> {
     // Get SQL from: argument, file, or stdin
     let sql_content = if let Some(sql) = sql {
         sql.to_string()
@@ -29,7 +35,9 @@ pub fn run(sql: Option<&str>, file: Option<&Path>, format: &str, allow_writes: b
     };
 
     let ctx = get_context()?;
-    let result = if allow_writes {
+    let result = if preview {
+        ctx.query_service.preview_write(&sql_content)?
+    } else if allow_writes {
         eprintln!("Warning: Write access enabled. Changes to the database are permanent.");
         ctx.query_service.execute_sql(&sql_content)?
     } else {

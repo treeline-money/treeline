@@ -147,7 +147,7 @@ pub fn tool_definitions() -> Value {
             },
             {
                 "name": "query_write",
-                "description": "Execute a SQL query with write access (INSERT, UPDATE, DELETE, CREATE TABLE). Use for modifying data like creating plugin tables or updating records. Always confirm with the user before running write queries. Pass a fresh idempotency_key with every write that must not run twice (INSERTs especially): if the call is retried with the same key and SQL, the write is not repeated and the original result comes back with replayed: true.",
+                "description": "Execute a SQL query with write access (INSERT, UPDATE, DELETE, CREATE TABLE). Use for modifying data like creating plugin tables or updating records. Always confirm with the user before running write queries, and try UPDATE and DELETE with query_preview first: it says how many rows would change. In your own UPDATEs also set updated_at = now()::TIMESTAMP, so that it's known what changed when. Pass a fresh idempotency_key with every write that must not run twice (INSERTs especially): if the call is retried with the same key and SQL, the write is not repeated and the original result comes back with replayed: true.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -167,6 +167,26 @@ pub fn tool_definitions() -> Value {
                     "title": "SQL Query (Read/Write)",
                     "readOnlyHint": false,
                     "destructiveHint": true,
+                    "openWorldHint": false
+                }
+            },
+            {
+                "name": "query_preview",
+                "description": "Find out how many rows a query_write would change, without changing anything. It runs the SQL on a temporary copy of the database that's thrown away right after, and returns would_affect_rows, or the error the write would give. Use it before every UPDATE or DELETE, and compare the number with what you expect (count the rows with query). One statement per call.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "sql": {
+                            "type": "string",
+                            "description": "The SQL you're about to run with query_write"
+                        }
+                    },
+                    "required": ["sql"],
+                    "additionalProperties": false
+                },
+                "annotations": {
+                    "title": "Preview a Write",
+                    "readOnlyHint": true,
                     "openWorldHint": false
                 }
             },
@@ -426,6 +446,15 @@ pub fn execute_tool(name: &str, args: &Value) -> Result<Value, String> {
                 Some(key) => tool_query_write_once(sql, key),
                 None => tool_query(sql, true),
             }
+        }
+        "query_preview" => {
+            let sql = args
+                .get("sql")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing required parameter: sql")?;
+            let ctx = get_context().map_err(|e| e.to_string())?;
+            let result = ctx.query_service.preview_write(sql);
+            serde_json::to_value(result.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
         }
         "sync" => {
             let integration = args.get("integration").and_then(|v| v.as_str());

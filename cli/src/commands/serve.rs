@@ -11,7 +11,7 @@
 //! so registered clients and issued tokens survive server restarts.
 //!
 //! Scopes: `read` (query/status/schema/etc) and `write` (adds
-//! query_write, sync, tag, demo). The master token is only
+//! query_write, sync, tag, holdings, demo). The master token is only
 //! accepted on `/api/*` — never on `/mcp`.
 
 use std::net::SocketAddr;
@@ -66,7 +66,16 @@ const MCP_SCOPES: &[&str] = &[SCOPE_READ, SCOPE_WRITE];
 const REPLICATE_SCOPES: &[&str] = &[SCOPE_PULL, SCOPE_PUSH];
 
 /// MCP tools that mutate state. Calling these requires `write` scope.
-const WRITE_TOOLS: &[&str] = &["query_write", "sync", "tag", "demo"];
+const WRITE_TOOLS: &[&str] = &[
+    "query_write",
+    // Changes nothing, but it's only of use to who can.
+    "query_preview",
+    "sync",
+    "tag",
+    "holdings_settings",
+    "holdings_classify",
+    "demo",
+];
 
 /// MCP tools that read or write the DuckDB database. Calling these on a hub
 /// with no `treeline.duckdb` yet returns a JSON-RPC isError result rather than
@@ -76,8 +85,11 @@ const TOOLS_REQUIRING_DB: &[&str] = &[
     "status",
     "query",
     "query_write",
+    "query_preview",
     "sync",
     "tag",
+    "holdings_settings",
+    "holdings_classify",
     "doctor",
     "schema",
 ];

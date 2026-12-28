@@ -39,6 +39,11 @@ impl QueryService {
         self.repository.execute_sql(sql)
     }
 
+    /// How many rows a write would change, without changing anything.
+    pub fn preview_write(&self, sql: &str) -> Result<QueryResult> {
+        self.repository.preview_write(sql)
+    }
+
     /// Execute a write at most once per idempotency key.
     /// Returns the result and whether it was replayed from an earlier call.
     pub fn execute_sql_idempotent(&self, sql: &str, key: &str) -> Result<(QueryResult, bool)> {

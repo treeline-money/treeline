@@ -239,6 +239,53 @@ LIMIT 25;
 
 The review queue. If you're tagging on the user's behalf, propose tags and let them confirm — check their existing tag vocabulary first (`SELECT DISTINCT UNNEST(tags) FROM transactions`).
 
+## What changed since last time
+
+For a daily run: use the moment your last run started (UTC) instead of `INTERVAL 1 DAY`.
+
+```sql
+-- Transactions that are new, changed, deleted or split since then
+WITH since AS (SELECT now()::TIMESTAMP - INTERVAL 1 DAY AS t)
+SELECT
+  CASE
+    WHEN s.deleted_at IS NOT NULL AND EXISTS (
+      SELECT 1 FROM sys_transactions p WHERE p.parent_transaction_id = s.transaction_id AND p.deleted_at IS NULL
+    ) THEN 'split'
+    WHEN s.deleted_at IS NOT NULL THEN 'deleted'
+    WHEN s.created_at >= since.t THEN 'new'
+    ELSE 'changed'
+  END AS what,
+  s.transaction_id, s.posted_date, s.description, s.amount, s.tags, a.name AS account_name
+FROM sys_transactions s
+CROSS JOIN since
+JOIN accounts a USING (account_id)
+WHERE greatest(s.created_at, s.updated_at, coalesce(s.deleted_at, s.created_at)) >= since.t
+  -- Deleted long ago, or gone again before you ever saw it
+  AND (s.deleted_at IS NULL OR (s.deleted_at >= since.t AND s.created_at < since.t))
+ORDER BY what, s.posted_date DESC;
+```
+
+```sql
+-- Accounts whose balance moved since then
+WITH since AS (SELECT now()::TIMESTAMP - INTERVAL 1 DAY AS t)
+SELECT account_name, before, now_, now_ - before AS moved
+FROM (
+  SELECT account_name,
+    arg_max(balance, snapshot_time) FILTER (WHERE snapshot_time < since.t) AS before,
+    arg_max(balance, snapshot_time) AS now_
+  FROM balance_snapshots, since
+  GROUP BY account_id, account_name
+)
+WHERE before IS DISTINCT FROM now_
+ORDER BY abs(now_ - coalesce(before, 0)) DESC;
+```
+
+This is one of the few places to read `sys_transactions`: the `transactions` view leaves out deleted rows and doesn't say when something changed. What it can't tell you:
+- **It says that a row changed, not what was there before.** Keep what you need from the last run if you have to compare.
+- **Changes made with SQL only show up if that SQL also sets `updated_at = now()::TIMESTAMP`.** Do that in your own `UPDATE`s. The app, `tag` and `sync` do it for you.
+- **Rows removed with SQL `DELETE` leave nothing behind.** The same goes for an import that was undone, and for a removed account.
+- **Transactions from another computer keep the time they were added there.** If someone also uses the app, look back a day further than your last run and skip the ids you already know.
+
 ## Budget vs actual (Budget plugin)
 
 The Budget plugin stores a **complete category set per month** in `plugin_budget.categories` — there is no template that carries forward, so a month with no rows simply hasn't been set up. If the tables are missing or contain no rows at all, the user likely doesn't have the Budget plugin installed — say so rather than reporting a zero budget.
@@ -496,7 +543,7 @@ Things agents running Treeline every day have tripped over.
 
 **Cast `now()` before doing date math.** `now()` is a `TIMESTAMPTZ`, and time-zone arithmetic needs the icu extension that Treeline doesn't load. `date_diff('day', snapshot_time, now())` fails; `now()::TIMESTAMP::DATE - INTERVAL 30 DAY` and `date_diff('day', snapshot_time::DATE, now()::TIMESTAMP::DATE)` work.
 
-**Prove freshness with `status`, not by diffing counts.** `integrations[].last_synced_at` is when each integration last finished a clean sync (UTC): transactions fetched, no errors, no provider warnings. If it moved forward after your sync and the transaction count didn't, there were simply no new transactions. If it didn't move, the sync wasn't clean: the sync result's `provider_warnings` say why, and `issues` says the same thing in a form you can act on (see below). `accounts[].balance_as_of` is the date of each account's latest balance, and `stale_manual_balances` lists manual accounts (a house value, a 529) with no balance or none in over 30 days, so you can say "the mortgage balance is from June" instead of presenting it as current.
+**Prove freshness with `status`, not by diffing counts.** `integrations[].last_synced_at` is when each integration last finished a clean sync (UTC): transactions fetched, no errors, no provider warnings. If it moved forward after your sync and the transaction count didn't, there were simply no new transactions. If it didn't move, the sync wasn't clean: the sync result's `provider_warnings` say why, and `issues` says the same thing in a form you can act on (see below). `accounts[].balance_as_of` is the date of each account's latest balance. `accounts[].transactions_until` is up to when an account has all of its bank's transactions (UTC): if one stays behind the others, its bank connection has a problem, even though the rest synced fine. It's `null` for accounts added by hand or set to balances only. `stale_manual_balances` lists manual accounts (a house value, a 529) with no balance or none in over 30 days, so you can say "the mortgage balance is from June" instead of presenting it as current.
 
 **Tell the user what to do about a sync problem from `issues`.** Each sync result has an `issues` list (left out when empty), one entry per provider warning: `kind`, `message`, and when the provider says, `code`, `account_id`/`account_name` and `connection` (the bank). Act on `kind`:
 - `reconnect`: a bank login broke at the provider. The user signs in to that bank again in SimpleFIN Bridge or the Lunch Flow dashboard; Treeline can't fix it.
@@ -512,6 +559,8 @@ Older hubs never return `issues`; on those, read `provider_warnings`. When an in
 - `sync` accepts `integration` (sync just one), `lookback_days`, and `dry_run`.
 - `schema` accepts `table` and `plugins` to narrow what it returns.
 - Tool annotations mark which tools are read-only, which helps when deciding what an unattended agent may call.
+
+**Preview an `UPDATE` or `DELETE` before running it.** `query_preview` (or `tl query --preview`) takes the same SQL, tries it on a temporary copy and returns `would_affect_rows`. If that isn't the number you expected, the `WHERE` is wrong. Older hubs don't have this tool; there, count the rows with the same `WHERE` first.
 
 **Make writes safe to repeat.** If a request times out, you can't tell whether a `query_write` committed. Pass a fresh `idempotency_key` (a UUID you generate) with each write: if you retry the same SQL with the same key, Treeline returns the first result with `"replayed": true` instead of writing again. Never reuse a key for different SQL; Treeline refuses it. Without a key (or on a hub older than 26.12.2101), write inserts so a retry is a no-op (`INSERT ... SELECT ... WHERE NOT EXISTS (...)`, as in the budget-month query above), guard updates on the current value, and check the result with a read afterward.
 
