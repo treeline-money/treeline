@@ -57,6 +57,11 @@ CONDITIONS = {
 }
 
 
+CURRENCIES = ["USD", "EUR", "BRL", "CAD", "JPY"]
+with open(os.path.join(ROOT, "docs/src/content/docs/ai-agents/query-cookbook.mdx"), encoding="utf-8") as f:
+    NET_WORTH = f.read().split("\n## Net worth right now\n")[1].split("```sql\n")[1].split("```")[0]
+
+
 class Wrong(Exception):
     """Treeline did something it shouldn't."""
 
@@ -71,15 +76,21 @@ def money(value):
 class Bank:
     """Knows everything about its accounts. Answers like Lunch Flow or SimpleFIN does."""
 
-    def __init__(self, rng, first_day, days, provider):
+    def __init__(self, rng, first_day, days, provider, currencies=1):
         self.today, self.provider = first_day, provider
         # A first sync with SimpleFIN goes 90 days back. Here, it always gets everything.
         history = 120 if provider == "lunchflow" else 85 - days
         self.accounts, self.transactions, self.down = {}, {}, {}
+        # Half of them have everything in dollars, like most families. SimpleFIN can also have points.
+        several = rng.random() < (0.5 if currencies <= 1 else 1)
+        choice = CURRENCIES + ["https://www.example.com/flight-miles"] * (provider == "simplefin")
+        # Lunch Flow says it with the account, or only along with the balance.
+        self.says_currency = rng.random() < (0.7 if currencies <= 1 else 0.4)
         for i, (name, kind) in enumerate([("Checking", "asset"), ("Savings", "asset"), ("Visa", "liability")]):
             number = str(100 + i)
             opening = Decimal(rng.randint(-90000, 900000)) / 100
-            self.accounts[number] = {"name": name, "kind": kind, "opening": opening}
+            currency = rng.choice(choice) if several else "USD"
+            self.accounts[number] = {"name": name, "kind": kind, "opening": opening, "currency": currency}
             busy = [0.9, 0.15, 0.6][i]
             for d in range(-history, days + 1):
                 day = first_day + dt.timedelta(days=d)
@@ -106,6 +117,11 @@ class Bank:
     def known_until(self, number):
         """SimpleFIN goes on with what it had before the bank asked for a new sign-in."""
         return self.down[number][0] - dt.timedelta(days=1) if self.is_down(number) else self.today
+
+    def known_currency(self, number, before="USD"):
+        """What Treeline can know about it now."""
+        silent = self.provider == "lunchflow" and not self.says_currency and self.is_down(number)
+        return before if silent else self.accounts[number]["currency"]
 
     def settled(self, number):
         day = self.known_until(number)
@@ -148,15 +164,16 @@ class Bank:
 
     def answer(self, parts, asked):
         if parts == ["accounts"]:
-            rows = [{"id": int(n), "name": a["name"], "institution_name": "First Bank", "currency": "USD", "status": "ACTIVE"}
+            rows = [{"id": int(n), "name": a["name"], "institution_name": "First Bank", "status": "ACTIVE"}
+                    | ({"currency": a["currency"]} if self.says_currency else {})
                     for n, a in self.accounts.items()]
             return 200, {"accounts": rows, "total": len(rows)}
         number, what = parts[1], parts[2]
         if self.is_down(number):
             return 503, {"error": "Sign in to your bank again"}
         if what == "balance":
-            return 200, {"balance": {"amount": float(self.balance(number)), "currency": "USD"}}
-        rows = [{"id": i, "accountId": number, "amount": float(t["amount"]), "currency": "USD", "date": t["date"],
+            return 200, {"balance": {"amount": float(self.balance(number)), "currency": self.accounts[number]["currency"]}}
+        rows = [{"id": i, "accountId": number, "amount": float(t["amount"]), "currency": self.accounts[number]["currency"], "date": t["date"],
                  "merchant": t["merchant"], "description": t["description"], "isPending": False}
                 for i, t in self.settled(number).items()
                 if asked.get("from", "") <= t["date"] <= asked.get("to", "9999")]
@@ -175,7 +192,7 @@ class Bank:
             posted = {i: at(dt.date.fromisoformat(t["date"])) for i, t in self.settled(n).items()}
             rows = [{"id": i, "posted": when, "amount": self.transactions[i]["amount"], "description": self.transactions[i]["description"]}
                     for i, when in posted.items() if first <= when <= last]
-            accounts.append({"id": n, "conn_id": f"c-{n}", "name": a["name"], "currency": "USD", "balance": self.balance(n),
+            accounts.append({"id": n, "conn_id": f"c-{n}", "name": a["name"], "currency": a["currency"], "balance": self.balance(n),
                              "balance-date": at(self.known_until(n)), "transactions": rows})
         return {"errlist": problems, "connections": [{"conn_id": f"c-{n}", "name": "First Bank"} for n in self.accounts], "accounts": accounts}
 
@@ -695,7 +712,8 @@ def merge(bank, base, mine, theirs, restored, winner=None, files=True):
 class Family:
     PASSWORD = "correct horse"
 
-    def __init__(self, seed, days, tl, app, folder, old=None):
+    def __init__(self, seed, days, tl, app, folder, old=None, currencies=1):
+        self.currencies = currencies
         self.seed, self.rng, self.app, self.tl = seed, random.Random(seed), app, tl
         self.dir = os.path.join(folder, f"family-{seed}")
         shutil.rmtree(self.dir, ignore_errors=True)
@@ -707,14 +725,17 @@ class Family:
         # and macOS may ask whoever is at this computer whether that's all right.
         self.passwords = sys.platform != "darwin"
         first = dt.date.today() - dt.timedelta(days=days - 1)
-        self.bank = Bank(self.rng, first, days, self.rng.choice(["lunchflow", "simplefin"]))
+        self.bank = Bank(self.rng, first, days, self.rng.choice(["lunchflow", "simplefin"]), currencies)
         self.paper = Paper(self.rng, first, days)
         self.fingerprints = self.bank.files = {}  # What was in the files
         zones = self.rng.sample(["America/Denver", "Pacific/Honolulu", "Asia/Tokyo", "Europe/Berlin", "UTC"], 3)
+        self.currency = self.rng.choice(["USD", "USD", "EUR", "BRL"])  # From Settings
         self.hub = Hub(self, "hub", "UTC", old or tl)
         self.laptop, self.desktop = Place(self, "laptop", zones[0], old or tl), Place(self, "desktop", zones[1], old or tl)
         self.computers = [self.laptop, self.desktop]
         for place in self.computers + [self.hub]:
+            with open(os.path.join(place.dir, "settings.json"), "w") as f:
+                json.dump({"app": {"currency": self.currency}}, f)
             place.old = bool(old)
             # That came in the same version as this option.
             place.knows_files = not old or "--preview" in place.tl("query", "--help")
@@ -798,7 +819,7 @@ class Family:
                 "date": str(day), "posted": str(day), "tags": [], "deleted": None, "parent": None, "lf_id": None,
                 "batch": None, "fingerprint": None, "auto": False, **more}
 
-    def after_bank_sync(self, state):
+    def after_bank_sync(self, state, old=False):
         state = copy.deepcopy(state)
         modes = state["banks"][self.bank.provider]["accounts"]
         numbers = {a["lf_id"]: i for i, a in state["accounts"].items() if a["lf_id"]}
@@ -811,9 +832,12 @@ class Family:
                 numbers[number] = f"?{number}"
                 state["accounts"][f"?{number}"] = {
                     "id": f"?{number}", "name": account["name"], "nickname": None, "type": None, "classification": "asset",
-                    "institution": "First Bank", "currency": "USD", "manual": False, "lf_id": number}
+                    "institution": "First Bank", "currency": self.bank.known_currency(number), "manual": False, "lf_id": number}
             else:
-                state["accounts"][numbers[number]].update(name=account["name"], institution="First Bank")
+                before = state["accounts"][numbers[number]]
+                # Older versions made it dollars when the bank didn't say.
+                before.update(name=account["name"], institution="First Bank",
+                              currency=self.bank.known_currency(number, "USD" if old else before["currency"]))
             if self.bank.is_down(number) and self.bank.provider == "lunchflow":
                 continue
             state["balances"][f"?{number}"] = {"id": f"?{number}", "account": numbers[number], "source": "sync",
@@ -829,7 +853,7 @@ class Family:
     def bank_sync(self, place):
         if self.bank.provider not in place.books["banks"]:
             return
-        expected = self.after_bank_sync(place.books)
+        expected = self.after_bank_sync(place.books, place.old)
         sync = (lambda k: place.tool("sync", k)) if place is self.hub else (lambda k: place.tl("sync", "--json", kill_after=k))
         # Interrupted, it may have part of it. The next sync gets the rest.
         said = self.do(place, "syncs with the bank", sync, lambda _: expected, whole=False)
@@ -949,12 +973,15 @@ class Family:
             name = f"Account {self.rng.randint(0, 999)}"
             kind = "liability" if liability else "asset"
             fields = {"name": f" {name} ", "nickname": "", "account_type": "loan" if liability else "cash", "classification": kind}
+            currency = self.rng.choice(CURRENCIES + [None])  # None: the one from Settings
+            if currency:
+                fields["currency"] = currency.lower()
             after["accounts"]["?"] = {"id": "?", "name": name, "nickname": None, "type": fields["account_type"], "classification": kind,
-                                      "institution": None, "currency": "USD", "manual": True, "lf_id": None}
+                                      "institution": None, "currency": currency or self.currency, "manual": True, "lf_id": None}
             after["balances"]["?b"] = {"id": "?b", "account": "?", "balance": money(-Decimal(balance) if liability else balance),
                                        "source": "manual", "time": "?"}
-            self.do(place, f"adds {name}, a {kind} with {balance}", lambda k: self.click(
-                place, "add_account", k, fields=fields, currency="usd", balance=balance, day=str(self.bank.today)), lambda _: after)
+            self.do(place, f"adds {name}, a {kind} with {balance} {currency or 'in the usual currency'}", lambda k: self.click(
+                place, "add_account", k, fields=fields, currency=self.currency, balance=balance, day=str(self.bank.today)), lambda _: after)
             return
         a = place.books["accounts"][self.rng.choice(accounts)]
         if what in ("nickname", "type"):
@@ -978,6 +1005,29 @@ class Family:
                 modes[number] = {"balancesOnly": True} if mode == "balances_only" else {"disabled": True}
             self.do(place, f"sets {self.bank.accounts[number]['name']} to {mode}",
                     lambda k: self.click(place, "account_mode", k, bank=self.bank.provider, account=number, mode=mode), lambda _: after)
+
+    def change_currency(self, place):
+        accounts = self.in_order(place.books["accounts"].values())
+        if not accounts:
+            return
+        a, new = self.rng.choice(accounts), self.rng.choice(CURRENCIES)
+        fields = {"name": a["name"], "nickname": a["nickname"], "institution_name": a["institution"],
+                  "account_type": a["type"], "classification": a["classification"], "currency": new}
+        if a["lf_id"] and new != a["currency"]:
+            self.note(f"{place.name}: tries to change the currency of {a['name']} to {new}, but the bank decides")
+            try:
+                self.click(place, "edit_account", None, id=a["id"], fields=fields)
+            except Wrong as e:
+                if "The bank says which currency" not in str(e):
+                    raise
+            else:
+                raise Wrong(f"{a['name']} on the {place.name} got another currency than the bank says")
+            self.check(place, place.books, "trying to change a bank's currency")
+            return
+        after = copy.deepcopy(place.books)
+        after["accounts"][a["id"]]["currency"] = new
+        self.do(place, f"changes the currency of {a['name']} from {a['currency']} to {new}",
+                lambda k: self.click(place, "edit_account", k, id=a["id"], fields=fields), lambda _: after)
 
     def balance(self, place):
         accounts = [a["id"] for a in self.in_order(place.books["accounts"].values())]
@@ -1041,7 +1091,9 @@ class Family:
             after = copy.deepcopy(place.books)
             if account == "?a":
                 after["accounts"]["?a"] = {"id": "?a", "name": "Paper", "nickname": None, "type": None, "classification": "asset",
-                                           "institution": None, "currency": "USD", "manual": True, "lf_id": None}
+                                           "institution": None, "manual": True, "lf_id": None,
+                                           # Older versions didn't look at Settings.
+                                           "currency": "USD" if place.old else self.currency}
             there = collections.Counter(self.fingerprints.get(t["fingerprint"]) for t in after["transactions"].values()
                                         if t["fingerprint"] and t["account"] == account)
             batch = json.loads(out)["batch_id"] if out else "?"
@@ -1297,6 +1349,8 @@ class Family:
 
     def together(self, place, merged, what):
         self.check(place, merged, what)
+        if self.currencies > 1:
+            self.net_worth(place)
         self.check(self.hub, place.books, f"{what} on the {place.name}")
         place.common = place.books = self.hub.books
         place.restored = False
@@ -1321,7 +1375,7 @@ class Family:
             self.link(place)
             self.hub_sync(place)
         actions = [(self.bank_sync, 5), (self.edit, 5), (self.tag, 3), (self.delete, 2), (self.split, 2), (self.unsplit, 1),
-                   (self.add_transaction, 2), (self.account, 2), (self.balance, 2), (self.rule, 1), (self.import_file, self.imports),
+                   (self.add_transaction, 2), (self.account, 2), (self.change_currency, self.currencies), (self.balance, 2), (self.rule, 1), (self.import_file, self.imports),
                    (self.recalculate, 0.5), (self.backup, 1), (self.compact, 0.3), (self.at_once, 1),
                    (self.change_password, (self.rng.choice([0, 0, 0.2]) if self.often is None else self.often) * self.passwords), (self.hub_sync, 6)]
         for _ in range(self.days):
@@ -1375,6 +1429,25 @@ class Family:
             if wrong:
                 raise Wrong(f"the {place.name} and the hub still aren't the same:\n  " + "\n  ".join(wrong[:20]))
             place.tl("doctor", "--json")
+        for place in self.computers + [self.hub]:
+            self.net_worth(place)
+
+    def net_worth(self, place):
+        """One total per currency, as the recipe for AIs says it. Never one of all together."""
+        books, totals, latest = place.look(), collections.Counter(), collections.defaultdict(list)
+        for b in books["balances"].values():
+            latest[b["account"]].append(b)
+        for account, balances in latest.items():
+            last = max(b["time"] for b in balances)
+            ends = {b["balance"] for b in balances if b["time"] == last}
+            if len(ends) > 1:
+                return  # Two at the same moment: either can be the latest
+            totals[books["accounts"][account]["currency"]] += Decimal(ends.pop())
+        ask = (lambda sql: place.tool("query", sql=sql)) if place is self.hub else (lambda sql: json.loads(place.tl("query", sql, "--json")))
+        said = {currency: money(total) for currency, total in ask(NET_WORTH)["rows"]}
+        if said != {currency: money(total) for currency, total in totals.items()}:
+            raise Wrong(f"the net worth on the {place.name} is {said}, and not {dict(totals)}")
+        self.note(f"{place.name}: net worth is {said}")
 
     def evening(self):
         """Today, after a sync, somebody types what their account has. That counts."""
@@ -1402,7 +1475,7 @@ class Family:
 
 def one(seed, args):
     # Every other family starts with the older version, if there is one.
-    family = Family(seed, args.days, args.tl, args.app, args.folder, args.old if seed % 2 else None)
+    family = Family(seed, args.days, args.tl, args.app, args.folder, args.old if seed % 2 else None, args.currencies)
     family.skip, family.often, family.imports = args.skip, args.passwords, args.imports
     start = time.time()
     try:
@@ -1413,7 +1486,7 @@ def one(seed, args):
         ok = False
         said = str(e) if isinstance(e, Wrong) else __import__("traceback").format_exc()
         print(f"\nfamily {seed}: WRONG, {said}\n\nWhat happened before:\n  " + "\n  ".join(family.diary[-args.diary:])
-              + f"\n\nThe same again: python3 scripts/household.py --seed {seed} --days {args.days} --imports {args.imports:g}"
+              + f"\n\nThe same again: python3 scripts/household.py --seed {seed} --days {args.days} --imports {args.imports:g} --currencies {args.currencies:g}"
               + (f" --passwords {args.passwords:g}" if args.passwords is not None else "") + (" --old <released tl>" if args.old else "")
               + "\n", flush=True)
     finally:
@@ -1438,6 +1511,8 @@ def main():
     p.add_argument("--diary", type=int, default=1000, help="how many steps to print when something's wrong")
     p.add_argument("--passwords", type=float, help="how often they turn a password on or off (a sync with the hub is 6)")
     p.add_argument("--imports", type=float, default=2, help="how often they import a file (a sync with the hub is 6)")
+    p.add_argument("--currencies", type=float, default=1,
+                   help="how often they change the currency of an account. With more than 1, every family has several")
     p.add_argument("--skip", nargs="*", default=[], choices=["evening"],
                    help="leave out what's known to be wrong: a balance typed in the evening")
     p.add_argument("--keep", action="store_true", help="keep the folder of a family with a problem")

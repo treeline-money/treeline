@@ -116,6 +116,7 @@ jobs:
           # Half of these start with the released version, and update along the way.
           - {family: updating, first: 300, options: --old programs/old-tl}
           - {family: busy, first: 600, options: --passwords 1 --imports 8}
+          - {family: with several currencies, first: 900, options: --old programs/old-tl --currencies 6}
 
     steps:
       - uses: actions/checkout@v4
