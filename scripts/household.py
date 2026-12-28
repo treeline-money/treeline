@@ -24,6 +24,7 @@ import collections
 import contextlib
 import copy
 import datetime as dt
+import hashlib
 import http.server
 import json
 import os
@@ -348,9 +349,31 @@ class Place:
         with open(os.path.join(self.dir, "encryption.json")) as f:
             return f.read()
 
+    base, base_lock = None, None  # The copy of the last sync, and what that's locked with
+
+    def look_at_base(self):
+        """Which copy it has now, and whether that has a password."""
+        path = os.path.join(self.dir, ".treeline.base.duckdb")
+        if not os.path.exists(path):
+            return None, False
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest(), is_locked(path)
+
     def remember_base(self):
+        """After syncing with the hub. True if it saved a new copy."""
+        now, locked = self.look_at_base()
+        new = now != self.base
+        if new:
+            self.base, self.base_lock = now, self.lock if locked else None
         with open(os.path.join(self.dir, "hub.json")) as f:
-            self.base = json.load(f).get("baseHash")
+            self.restored = json.load(f).get("restored", False)
+        return new
+
+    def can_compare(self):
+        """After changing the password and restoring a backup from before, it can't open
+        that copy anymore. Then there's one question for everything."""
+        now, locked = self.look_at_base()
+        return now is not None and (not locked or self.base_lock == self.lock)
 
 
 class Hub(Place):
@@ -700,7 +723,7 @@ class Family:
     def do(self, place, what, act, expected, whole=True):
         """Do something and compare. Now and then the program is killed halfway: then
         everything has to be as it was, or as it should have become."""
-        killed = self.rng.random() < 0.06 and not self.home
+        killed = self.rng.random() < 0.06 and not self.home and not place.old
         after = self.rng.uniform(0.02, 0.4) * (4 if place.lock else 1) if killed else None
         self.note(f"{place.name}: {what}" + (" (interrupted)" if killed else ""))
         out = act(after)
@@ -1110,13 +1133,20 @@ class Family:
         os.replace(self.clock + ".new", self.clock)
 
     def change_password(self, place):
-        """Turn it on or off."""
+        """Turn it on or off. A hub with an older version can't handle that."""
+        if any(p.old for p in [*self.computers, self.hub]):
+            return
         what = "decrypt" if place.lock else "encrypt"
         self.note(f"{place.name}: {what}s")
+        _, was_locked = place.look_at_base()
         # Without a terminal, this is how to say that you're sure.
         place.env["TREELINE_PASSWORD"] = self.PASSWORD
         place.tl(what, "--json")
         del place.env["TREELINE_PASSWORD"]
+        # That goes along, if it could be opened. It's still the same copy.
+        place.base, locked = place.look_at_base()
+        if locked != was_locked:
+            place.base_lock = place.lock if locked else None
         self.check(place, place.books, f"{what}ing")
 
     # -- The hub --
@@ -1152,14 +1182,16 @@ class Family:
         if clean and self.rng.random() < 0.7:
             self.do(place, "gets the hub's data", lambda k: place.tl("hub", "pull", "--json", kill_after=k), lambda _: hub.books)
             if "nothing happened" not in self.diary[-1]:
-                place.common = place.books = hub.books
-                place.restored = False
-            place.remember_base()
+                place.books = hub.books
+            # Interrupted, it can have the data, but not yet the copy to compare with next time.
+            if place.remember_base() or "interrupted" not in self.diary[-1]:
+                place.common = hub.books
             return
         merged, questions = merge(self.bank, place.common, books, hub.books, place.restored)
         self.note(f"{place.name}: syncs with the hub" + (f", {len(questions)} questions" if questions else ""))
-        kill_after = self.rng.uniform(0.05, 1.2) if self.rng.random() < 0.1 and not self.home else None
-        hub_stops = self.rng.uniform(0.05, 1.5) if self.rng.random() < 0.1 and not self.home and not kill_after else None
+        old = place.old or hub.old  # Those can leave half of it
+        kill_after = self.rng.uniform(0.05, 1.2) if self.rng.random() < 0.1 and not self.home and not old else None
+        hub_stops = self.rng.uniform(0.05, 1.5) if self.rng.random() < 0.1 and not (self.home or kill_after or old) else None
         try:
             with hub.stopped_after(hub_stops):
                 said = place.tl("hub", "push", "--json", kill_after=kill_after)
@@ -1174,9 +1206,7 @@ class Family:
             self.interrupted_sync(place, merged if not questions else books)
             return
         said = json.loads(said)["status"]
-        if said == "no_base_snapshot" and not place.lock and is_locked(os.path.join(place.dir, ".treeline.base.duckdb")):
-            # A backup from before the password: what they had in common can't be read
-            # anymore. There's one choice for everything.
+        if said == "no_base_snapshot" and not place.can_compare():
             self.diary[-1] += " → can't compare, takes the hub's data"
             self.start_over(place)
             return
@@ -1213,7 +1243,6 @@ class Family:
     def interrupted_sync(self, place, merged):
         """Each side has what it had, or everything. The next sync does the rest."""
         self.diary[-1] += " (interrupted)"
-        before_base = place.base
         for side, before in ((place, place.books), (self.hub, self.hub.books)):
             actual = side.look()
             wrong = [differences(expected, actual) for expected in (before, merged)]
@@ -1222,9 +1251,8 @@ class Family:
                             + "\n  ".join(wrong[0][:10]) + "\n  compared with after:\n  " + "\n  ".join(wrong[1][:10]))
             self.always_true(side, actual)
             side.books = actual
-        place.remember_base()
-        if place.base != before_base:
-            place.common, place.restored = self.hub.books, False
+        if place.remember_base():
+            place.common = self.hub.books
 
     def decide(self, place):
         winner = self.rng.choice(["local", "hub"])
