@@ -77,7 +77,8 @@ If a change needs one of them to be different, ask first.
   sent.** On the next sync with the hub, those transactions come back.
 - If both changed the same thing, you're asked. Treeline never picks a side.
 - **You're only asked about what people did.** For sync times, the bank's balance
-  and the day's investments, the newest wins.
+  and the day's investments, the newest wins. The same tags in another order
+  aren't a change.
 - If you're asked about a split transaction or a removed account, your answer is
   for everything in it.
 - A computer looks at the hub before it asks the bank for anything.

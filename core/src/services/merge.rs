@@ -262,6 +262,7 @@ impl Files {
             let accounts = format!("SELECT account_id FROM found_again WHERE side = '{side}'");
             started_over(&conn, side, &format!("account_id IN ({accounts})"))?;
         }
+        order_tags(&conn)?;
         merge_bank_settings(&conn)
     }
 }
@@ -484,6 +485,20 @@ fn in_the_file(
     found
 }
 
+/// The same tags in another order aren't a change. Give them the hub's order, or else
+/// the one they had.
+fn order_tags(conn: &Connection) -> Result<()> {
+    for (side, other) in [("base", "hub"), ("local", "base"), ("local", "hub")] {
+        conn.execute_batch(&format!(
+            "UPDATE {side}.sys_transactions AS t SET tags = o.tags
+             FROM {other}.sys_transactions o
+             WHERE t.transaction_id = o.transaction_id AND t.tags <> o.tags
+               AND list_sort(t.tags) = list_sort(o.tags)"
+        ))?;
+    }
+    Ok(())
+}
+
 /// Give this device's transactions in `same` the hub's id, and act as if both had
 /// started with the original: what the bank sent, or what was in the file.
 fn start_together(conn: &Connection, originals: &[(&str, &str)]) -> Result<()> {
@@ -496,12 +511,9 @@ fn start_together(conn: &Connection, originals: &[(&str, &str)]) -> Result<()> {
         "DELETE FROM base.sys_transactions
          WHERE parent_transaction_id IN (SELECT theirs FROM same)",
     )?;
-    // Rules tag on both sides, maybe not in the same order. And each import has its own number.
+    // Each import has its own number.
     conn.execute_batch(
-        "UPDATE local.sys_transactions AS l SET tags = h.tags
-         FROM hub.sys_transactions h JOIN same ON h.transaction_id = theirs
-         WHERE l.transaction_id = theirs AND list_sort(l.tags) = list_sort(h.tags);
-         UPDATE local.sys_transactions AS l SET csv_batch_id = h.csv_batch_id
+        "UPDATE local.sys_transactions AS l SET csv_batch_id = h.csv_batch_id
          FROM hub.sys_transactions h JOIN same ON h.transaction_id = theirs
          WHERE l.transaction_id = theirs",
     )?;

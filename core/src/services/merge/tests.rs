@@ -538,6 +538,32 @@ fn a_split_stays_whole_if_only_one_part_was_changed() {
 }
 
 #[test]
+fn tags_in_another_order_are_the_same_tags() {
+    let (before, _, _) = start();
+    before.tag("Shop", &["trip", "home"]);
+    // One side only has them in another order. The other did something with it.
+    let turned = before.copy();
+    turned.tag("Shop", &["home", "trip"]);
+    let split = before.copy();
+    split.split("Shop", &[("a1", -10), ("a2", -40)]);
+    let tagged = before.copy();
+    tagged.tag("Shop", &["home", "trip", "work"]);
+    for other in [&split, &tagged, &turned] {
+        for (local, hub) in [(&turned, other), (other, &turned)] {
+            assert_eq!(merged(&before, local, hub).seen(), other.seen());
+        }
+    }
+    // Only the last common copy has another order.
+    for (local, hub) in [(&tagged, &before), (&before, &tagged)] {
+        assert_eq!(merged(&turned, local, hub).seen(), tagged.seen());
+    }
+    // Both added the same.
+    let too = before.copy();
+    too.tag("Shop", &["work", "home", "trip"]);
+    assert_eq!(merged(&before, &too, &tagged).seen(), tagged.seen());
+}
+
+#[test]
 fn undoing_a_split_on_both_is_no_question_after_restoring_a_backup() {
     let (before, _, _) = start();
     let split = before.copy();
