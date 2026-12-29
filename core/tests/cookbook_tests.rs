@@ -316,6 +316,7 @@ fn what_changed_since_finds_each_kind_of_change() {
 /// The page's first block after this heading
 fn recipe(heading: &str) -> String {
     let markdown = std::fs::read_to_string(cookbook_path()).unwrap();
+    let markdown = markdown.replace('\r', ""); // Windows
     let after = markdown.split(&format!("\n## {heading}\n")).nth(1).unwrap();
     extract_sql_blocks(after).remove(0)
 }
