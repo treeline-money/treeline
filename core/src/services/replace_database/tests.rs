@@ -397,3 +397,88 @@ fn a_normal_sync_doesnt_touch_encryption_json() {
     assert_eq!(looks(), before);
     assert_eq!(whose(hub.path(), &[locked]).unwrap(), "locked");
 }
+
+/// Put this in a folder as a backup, and restore it.
+fn restore(folder: &Path, database: &str, name: &str, backup: &[u8]) -> Result<()> {
+    fs::create_dir_all(folder.join("backups")).unwrap();
+    fs::write(folder.join("backups").join(name), backup).unwrap();
+    BackupService::new(folder.into(), database.into()).restore(name)
+}
+
+#[test]
+fn a_restored_backup_opens_with_the_password_it_had() {
+    let all = all();
+    for before in &all {
+        for backup in &all {
+            let case = format!("{} over {}", backup.name, before.name);
+            let folder = before.copy();
+            restore(folder.path(), DATABASE, "a.zip", &backup.bundle()).unwrap();
+            assert_eq!(whose(folder.path(), &all).unwrap(), backup.name, "{case}");
+            assert_eq!(
+                fs::read(folder.path().join(ENCRYPTION)).ok(),
+                backup.encryption()
+            );
+            assert!(!folder.path().join(NOTE).exists(), "{case}");
+
+            // Stopped right after the database was replaced
+            let database = backup.database();
+            let encryption = backup.encryption().unwrap_or_default();
+            let mut files = vec![(DATABASE, &database[..]), ("no such folder/file", b"")];
+            if backup.password.is_some() {
+                files.push((ENCRYPTION, &encryption));
+            }
+            let folder = before.copy();
+            restore(folder.path(), DATABASE, "a.zip", &bundle(&files)).unwrap_err();
+            assert_eq!(whose(folder.path(), &all).unwrap(), backup.name, "{case}");
+        }
+        // Before there were zips
+        let folder = before.copy();
+        restore(folder.path(), DATABASE, "a.duckdb", &all[0].database()).unwrap();
+        assert_eq!(whose(folder.path(), &all).unwrap(), "open");
+    }
+}
+
+#[test]
+fn a_backup_nobody_could_open_changes_nothing() {
+    let all = all();
+    let locked = &all[2];
+    let whole = locked.bundle();
+    for (name, backup) in [
+        ("a.zip", bundle(&[(DATABASE, &locked.database())])),
+        (
+            "a.zip",
+            bundle(&[(ENCRYPTION, &locked.encryption().unwrap())]),
+        ),
+        ("a.zip", whole[..whole.len() / 2].to_vec()),
+        ("a.zip", Vec::new()),
+        ("a.duckdb", locked.database()),
+    ] {
+        for before in &all {
+            let folder = before.copy();
+            let files = contents(folder.path());
+            restore(folder.path(), DATABASE, name, &backup).unwrap_err();
+            assert_eq!(contents(folder.path()), files);
+        }
+    }
+}
+
+/// It's in the same folder as the real data, and so are its backups.
+#[test]
+fn restoring_the_demo_leaves_the_real_password_alone() {
+    let all = all();
+    let demo = "demo.duckdb";
+    for real in &all {
+        for backup in &all {
+            let folder = real.copy();
+            fs::write(folder.path().join(demo), all[1].database()).unwrap();
+            let restored = restore(folder.path(), demo, "a.zip", &backup.bundle());
+            assert_eq!(restored.is_ok(), backup.password.is_none());
+            assert_eq!(whose(folder.path(), &all).unwrap(), real.name);
+            let expected = if restored.is_ok() { backup } else { &all[1] };
+            assert_eq!(
+                fs::read(folder.path().join(demo)).unwrap(),
+                expected.database()
+            );
+        }
+    }
+}

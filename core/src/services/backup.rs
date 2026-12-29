@@ -14,7 +14,9 @@ use serde::Serialize;
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
-use super::replace_database::follow_note;
+use super::replace_database::{
+    check_can_be_opened, follow_note, has_password, write_note, DATABASE, ENCRYPTION,
+};
 use crate::adapters::duckdb::{drop_unfinished_changes, lock_database, DuckDbRepository};
 use crate::config::HubConfig;
 use crate::domain::BackupMetadata;
@@ -24,7 +26,33 @@ use crate::domain::BackupMetadata;
 pub(crate) const UNFINISHED: &str = ".unfinished-";
 
 /// Config files to include in backup (relative to treeline dir)
-const CONFIG_FILES: &[&str] = &["settings.json", "encryption.json"];
+const CONFIG_FILES: &[&str] = &[SETTINGS, ENCRYPTION];
+const SETTINGS: &str = "settings.json";
+
+/// The database in a backup, and the files that came with it
+fn read_backup(path: &Path) -> Result<(Vec<u8>, Vec<(String, Vec<u8>)>)> {
+    let mut file = File::open(path)?;
+    let mut contents = Vec::new();
+    // Older ones are only the database.
+    if !path.extension().is_some_and(|kind| kind == "zip") {
+        file.read_to_end(&mut contents)?;
+        return Ok((contents, Vec::new()));
+    }
+    let (mut database, mut files) = (None, Vec::new());
+    let mut archive = ZipArchive::new(file)?;
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i)?;
+        let mut contents = Vec::new();
+        file.read_to_end(&mut contents)?;
+        if file.name().ends_with(".duckdb") {
+            database = Some(contents);
+        } else {
+            files.push((file.name().to_string(), contents));
+        }
+    }
+    let database = database.context("There's no database in this backup")?;
+    Ok((database, files))
+}
 
 /// Backup service for database backup management
 ///
@@ -266,6 +294,18 @@ impl BackupService {
         let _lock = lock_database(&db_path)?;
         follow_note(&self.treeline_dir)?;
 
+        // All of it first: if the backup is damaged, nothing has changed yet.
+        let (database, files) = read_backup(&backup_path)?;
+        let encryption = files.iter().find(|(name, _)| name == ENCRYPTION);
+        let encryption = encryption.map(|(_, text)| text.as_slice());
+        // The demo has no password. That file is always about the real database.
+        let demo = self.db_filename != DATABASE;
+        if !demo {
+            check_can_be_opened(&database, encryption)?;
+        } else if has_password(&database) == Some(true) {
+            anyhow::bail!("This backup has a password, so it isn't one of the demo's");
+        }
+
         // Create a backup of current state first
         if db_path.exists() {
             let now = Utc::now();
@@ -276,68 +316,29 @@ impl BackupService {
             self.write_zip(&self.backups_dir().join(&pre_restore_backup))?;
         }
 
-        // The next sync has to know that what's missing here wasn't deleted. Before
-        // anything is replaced: it would delete that everywhere if this gets stopped.
-        // The other way around, it only brings back what the bank sent.
-        if self.db_filename == "treeline.duckdb" {
+        if !demo {
+            // The next sync has to know that what's missing here wasn't deleted. Before
+            // anything is replaced: it would delete that everywhere if this gets stopped.
+            // The other way around, it only brings back what the bank sent.
             if let Some(mut hub) = HubConfig::load(&self.treeline_dir)? {
                 hub.restored = true;
                 hub.save(&self.treeline_dir)?;
             }
+            write_note(&self.treeline_dir, &database, encryption)?;
         }
-
         drop_unfinished_changes(&db_path)?;
-
-        // Restore based on backup format
-        if backup_name.ends_with(".zip") {
-            // New ZIP format - extract all files
-            let file = File::open(&backup_path)?;
-            let mut archive = ZipArchive::new(file)?;
-
-            // Track which config files are in the backup
-            let mut restored_configs: std::collections::HashSet<String> =
-                std::collections::HashSet::new();
-
-            for i in 0..archive.len() {
-                let mut file = archive.by_index(i)?;
-                let name = file.name().to_string();
-
-                let target_path = if name.ends_with(".duckdb") {
-                    self.treeline_dir.join(&self.db_filename)
-                } else {
-                    // Track config files that are being restored
-                    if CONFIG_FILES.contains(&name.as_str()) {
-                        restored_configs.insert(name.clone());
-                    }
-                    self.treeline_dir.join(&name)
-                };
-
-                let mut contents = Vec::new();
-                file.read_to_end(&mut contents)?;
-                crate::files::save(&target_path, contents)?;
-            }
-
-            // Remove config files that were NOT in the backup
-            // This ensures encryption.json is removed when restoring an unencrypted backup
-            for config_file in CONFIG_FILES {
-                if !restored_configs.contains(*config_file) {
-                    let config_path = self.treeline_dir.join(config_file);
-                    if config_path.exists() {
-                        fs::remove_file(&config_path)?;
-                    }
-                }
-            }
-        } else {
-            // Legacy .duckdb format - simple copy
-            // Also remove encryption.json since legacy backups are unencrypted
-            let enc_path = self.treeline_dir.join("encryption.json");
-            if enc_path.exists() {
-                fs::remove_file(&enc_path)?;
-            }
-            crate::files::save(&db_path, fs::read(&backup_path)?)
-                .context("Failed to restore backup")?;
+        crate::files::save(&db_path, &database).context("Failed to restore backup")?;
+        if !demo {
+            follow_note(&self.treeline_dir)?;
         }
-
+        for (name, contents) in files.iter().filter(|(name, _)| name != ENCRYPTION) {
+            crate::files::save(&self.treeline_dir.join(name), contents)?;
+        }
+        let settings = self.treeline_dir.join(SETTINGS);
+        let zip = backup_name.ends_with(".zip");
+        if zip && settings.exists() && !files.iter().any(|(name, _)| name == SETTINGS) {
+            fs::remove_file(settings)?;
+        }
         Ok(())
     }
 

@@ -1,4 +1,5 @@
-//! Taking over the database of another device, or giving this one another password.
+//! Taking over the database of another device or a backup, or giving this one another
+//! password.
 //!
 //! A database with a password can't be opened without its `encryption.json`. Those are
 //! two files, and something can always be stopped between replacing one and the other.
@@ -18,7 +19,7 @@ use crate::adapters::duckdb::{drop_unfinished_changes, has_encrypted_flag, lock_
 use crate::domain::EncryptionMetadata;
 
 pub(super) const DATABASE: &str = "treeline.duckdb";
-const ENCRYPTION: &str = "encryption.json";
+pub(super) const ENCRYPTION: &str = "encryption.json";
 pub(super) const NOTE: &str = "encryption.json.incoming";
 
 #[derive(Serialize, Deserialize)]
@@ -30,7 +31,7 @@ struct Note {
 }
 
 /// Whether a database has a password. None if this isn't the start of a database.
-fn has_password(database: &[u8]) -> Option<bool> {
+pub(super) fn has_password(database: &[u8]) -> Option<bool> {
     let header = database.get(..21)?;
     (&header[8..12] == b"DUCK").then(|| has_encrypted_flag(header))
 }

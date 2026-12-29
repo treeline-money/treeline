@@ -144,7 +144,7 @@ jobs:
 
   stop:
     name: Stop at every step
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.seed == '')
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 150
@@ -155,6 +155,7 @@ jobs:
           - {who: hub computer, change: "on off again", some: 20}
           - {who: hub computer, change: "other 'only data' 'never any'", some: 20}
           - {who: itself, change: "on off", some: 40}
+          - {who: backup, change: "on off again other 'only data' 'never any'", some: 20}
 
     steps:
       - uses: actions/checkout@v4
