@@ -118,9 +118,9 @@
   let installConfirmation = $state<InstallConfirmation | null>(null);
 
   // Helper functions
-  function viewOf(pluginId: string): string | undefined {
+  function sidebarItemOf(pluginId: string) {
     const items = registry.sidebarItems;
-    return items.find((item) => registry.getPluginIdForView(item.viewId) === pluginId)?.viewId;
+    return items.find((item) => registry.getPluginIdForView(item.viewId) === pluginId);
   }
 
   function isPluginInstalled(pluginId: string): boolean {
@@ -179,7 +179,9 @@
       const result = await installPlugin(plugin.repo);
       if (result.success) {
         await startExternalPlugin(plugin.id);
-        toast.success("Plugin installed", `${result.plugin_name} ${result.version} is in the sidebar`);
+        // The sidebar can have a shorter name for it.
+        const label = sidebarItemOf(plugin.id)?.label;
+        toast.success(`${result.plugin_name} installed`, label && `It's in the sidebar now: ${label}`);
         onPluginsChanged();
       } else {
         throw new Error(result.error || "Unknown error");
@@ -491,7 +493,7 @@
             <div class="plugin-actions" role="toolbar" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
               {#if installed}
                 {@const update = pluginUpdates.get(plugin.id)}
-                {@const view = viewOf(plugin.id)}
+                {@const view = sidebarItemOf(plugin.id)?.viewId}
                 {#if view}
                   <button class="btn secondary small" onclick={() => onOpenView(view)}>Open</button>
                 {/if}
