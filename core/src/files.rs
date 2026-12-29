@@ -21,10 +21,10 @@ pub fn save(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
     new.write_all(contents.as_ref()).with_context(failed)?;
     new.as_file().sync_all().with_context(failed)?;
 
-    // On Windows, a virus scanner can be holding on to the old file.
+    // On Windows, somebody can be holding on to the old file, like a virus scanner.
     let mut tries = 1;
     while let Err(e) = new.persist(path) {
-        if tries == 10 || e.error.kind() != std::io::ErrorKind::PermissionDenied {
+        if tries == 40 || e.error.kind() != std::io::ErrorKind::PermissionDenied {
             return Err(e.error).with_context(failed);
         }
         tries += 1;
