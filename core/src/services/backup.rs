@@ -276,6 +276,16 @@ impl BackupService {
             self.write_zip(&self.backups_dir().join(&pre_restore_backup))?;
         }
 
+        // The next sync has to know that what's missing here wasn't deleted. Before
+        // anything is replaced: it would delete that everywhere if this gets stopped.
+        // The other way around, it only brings back what the bank sent.
+        if self.db_filename == "treeline.duckdb" {
+            if let Some(mut hub) = HubConfig::load(&self.treeline_dir)? {
+                hub.restored = true;
+                hub.save(&self.treeline_dir)?;
+            }
+        }
+
         drop_unfinished_changes(&db_path)?;
 
         // Restore based on backup format
@@ -326,14 +336,6 @@ impl BackupService {
             }
             crate::files::save(&db_path, fs::read(&backup_path)?)
                 .context("Failed to restore backup")?;
-        }
-
-        // The next sync has to know that what's missing here wasn't deleted.
-        if self.db_filename == "treeline.duckdb" {
-            if let Some(mut hub) = HubConfig::load(&self.treeline_dir)? {
-                hub.restored = true;
-                hub.save(&self.treeline_dir)?;
-            }
         }
 
         Ok(())

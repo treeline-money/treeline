@@ -10,6 +10,7 @@ use tempfile::TempDir;
 use treeline_core::adapters::duckdb::DuckDbRepository;
 use treeline_core::config::HubConfig;
 use treeline_core::services::hub::{HubService, SyncBundle, TokenSource};
+use treeline_core::services::BackupService;
 
 // ============================================================================
 // Test Helpers
@@ -1140,4 +1141,41 @@ fn test_db_entry_bytes_none_when_bundle_has_no_database() {
     std::fs::write(source.path().join("settings.json"), "{}").unwrap();
     let bundle = SyncBundle::create(source.path()).unwrap();
     assert!(SyncBundle::db_entry_bytes(&bundle).unwrap().is_none());
+}
+
+/// Otherwise the next sync takes what isn't in the backup as deleted, and deletes it
+/// everywhere.
+#[test]
+fn a_restore_that_was_stopped_halfway_is_known_to_the_next_sync() {
+    let dir = TempDir::new().unwrap();
+    let database = dir.path().join("treeline.duckdb");
+    let accounts = || {
+        let repo = DuckDbRepository::new(&database, None).unwrap();
+        repo.ensure_schema().unwrap();
+        repo.execute_query("FROM sys_accounts").unwrap().row_count
+    };
+    assert_eq!(accounts(), 0);
+    let backups = BackupService::new(dir.path().to_path_buf(), "treeline.duckdb".to_string());
+    let backup = backups.create(None).unwrap();
+    let add = "INSERT INTO sys_accounts (account_id, name) VALUES (uuid(), 'Checking')";
+    let repo = DuckDbRepository::new(&database, None).unwrap();
+    repo.execute_sql(add).unwrap();
+    drop(repo);
+    let hub = serde_json::json!({"url": "http://x", "accessToken": "a", "refreshToken": "r"});
+    std::fs::write(dir.path().join("hub.json"), hub.to_string()).unwrap();
+
+    // It fails at the last file, after the database.
+    let path = dir.path().join("backups").join(&backup.name);
+    let file = std::fs::File::options().read(true).write(true).open(path);
+    let mut zip = zip::ZipWriter::new_append(file.unwrap()).unwrap();
+    zip.start_file(
+        "no such folder/file",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    zip.finish().unwrap();
+    backups.restore(&backup.name).unwrap_err();
+
+    assert_eq!(accounts(), 0);
+    assert!(HubConfig::load(dir.path()).unwrap().unwrap().restored);
 }

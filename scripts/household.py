@@ -1171,12 +1171,23 @@ class Family:
         self.do(place, f"recalculates {a['name']} from {typed} on {known}", lambda k: self.click(
             place, "recalculate", k, account=a["id"], balance=str(typed), day=known), lambda _: after)
 
+    def knows_about_restoring(self, place, restored):
+        """If the next sync doesn't know, it deletes what isn't in the backup on the hub too."""
+        path = os.path.join(place.dir, "hub.json")
+        if not os.path.exists(path):
+            return place.restored or restored
+        with open(path, "rb") as f:
+            knows = json.load(f).get("restored", False)
+        if restored and not knows and not place.old:
+            raise Wrong(f"The {place.name} doesn't know that a backup was restored")
+        return knows
+
     def backup(self, place):
         if place.backups and self.rng.random() < 0.35:
             name = self.rng.choice(sorted(place.backups))
             books = place.backups[name]
             self.do(place, f"restores {name}", lambda k: place.tl("backup", "restore", name, "--force", "--json", kill_after=k), lambda _: books)
-            place.restored = place.restored or "nothing happened" not in self.diary[-1]
+            place.restored = self.knows_about_restoring(place, "nothing happened" not in self.diary[-1])
         else:
             self.note(f"{place.name}: makes a backup")
             before = set(os.listdir(os.path.join(place.dir, "backups"))) if os.path.isdir(os.path.join(place.dir, "backups")) else set()
