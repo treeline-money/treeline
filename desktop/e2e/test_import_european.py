@@ -19,6 +19,7 @@ def test_a_wrong_number_format_is_pointed_out(app):
     wait_text(driver, ".modal-overlay", "Files Ready to Import", timeout=60)
     click_button(driver, "Continue", within=".modal-overlay")
     fill(driver, '.add-account-form input[placeholder*="Home Equity"]', "Checking")
+    click_button(driver, "Checking or savings", within=".add-account-form")
     click(driver, ".add-account-form .btn-primary")
     wait_text(driver, ".preview-table", "Rent")
     choose_format(driver, "us")

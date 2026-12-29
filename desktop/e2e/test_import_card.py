@@ -14,7 +14,7 @@ def test_a_card_without_any_settings(app):
     wait_text(driver, ".modal-overlay", "Files Ready to Import", timeout=60)
     click_button(driver, "Continue", within=".modal-overlay")
     fill(driver, '.add-account-form input[placeholder*="Home Equity"]', "Card")
-    click(driver, ".add-account-form label", "Liability")
+    click_button(driver, "Credit card", within=".add-account-form")
     click(driver, ".add-account-form .btn-primary")
 
     # Somebody without any tags yet gets the bank's.

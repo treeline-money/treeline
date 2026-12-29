@@ -708,6 +708,8 @@
               onsubmit={handleCreateAccount}
               oncancel={() => accounts.length > 0 ? (showCreateAccount = false) : handleChangeFile()}
               isSaving={isCreatingAccount}
+              submitLabel="Continue"
+              cancelLabel="Back"
             />
           </div>
         {:else}
@@ -1139,6 +1141,7 @@
   {#snippet actions()}
     {#if currentStep === "account"}
       <button class="btn secondary" onclick={handleClose}>Cancel</button>
+      <!-- The form for a new account has its own. -->
       {#if !showCreateAccount}
         <button class="btn primary" onclick={goOn} disabled={!selectedAccountId}>
           Continue

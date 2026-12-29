@@ -37,9 +37,16 @@ def state(app, step):
     return {name: rest for name, *rest in accounts}, [[name, balance] for name, balance, *_ in balances]
 
 
-def fill_form(driver, **fields):
+def fill_form(driver, kind=None, **fields):
+    """`kind`: which button to press, such as "Credit card". Not for one that has a type."""
+    if kind:
+        click(driver, ".add-account-form .kind", kind)
+    if driver.find_elements(By.CSS_SELECTOR, ".add-account-form .more"):
+        click(driver, ".add-account-form .more")
     inputs = driver.find_elements(By.CSS_SELECTOR, ".add-account-form input:not([type=radio])")
-    names = ["name", "nickname", "institution", "type", "balance"]
+    names = ["name", "balance", "nickname", "institution", "type"]
+    if len(inputs) < len(names):  # Editing
+        names.remove("balance")
     for name, field in zip(names, inputs):
         if name in fields:
             field.clear()
@@ -67,7 +74,7 @@ def test_adding(app):
 def test_a_balance_that_isnt_clear_is_refused(app):
     driver = app.driver
     click_button(driver, "+ Add Account")
-    fill_form(driver, name="Euro", balance="12,50")
+    fill_form(driver, "Checking or savings", name="Euro", balance="12,50")
     click(driver, ".form-actions .btn-primary")
     wait_text(driver, "body", "isn't an amount")
     click(driver, ".form-actions .btn-secondary")
@@ -78,7 +85,7 @@ def test_a_balance_that_isnt_clear_is_refused(app):
 def test_adding_without_a_balance(app):
     driver = app.driver
     click_button(driver, "+ Add Account")
-    fill_form(driver, name="Plain")
+    fill_form(driver, "Something else", name="Plain")
     click(driver, ".form-actions .btn-primary")
     wait_text(driver, ".detail-name", "Plain")
     accounts, balances = state(app, "add plain")
@@ -140,7 +147,7 @@ def test_a_new_account_has_the_currency_from_settings(app):
     wait_text(driver, "body", "Currency updated")
     close_settings(driver)
     click_button(driver, "+ Add Account")
-    fill_form(driver, name="Sparkonto", balance="1,234.56")
+    fill_form(driver, "Checking or savings", name="Sparkonto", balance="1,234.56")
     click(driver, ".form-actions .btn-primary")
     wait_text(driver, ".detail-name", "Sparkonto")
     accounts, balances = state(app, "add in euros")

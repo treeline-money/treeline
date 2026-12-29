@@ -237,7 +237,7 @@ def test_the_bank_decides_about_its_accounts(app):
 def test_a_new_account_can_have_another_one(app):
     driver = app.driver
     click_button(driver, "+ Add Account")
-    fill_form(driver, name="Dublin", balance="1,234.56")
+    fill_form(driver, "Checking or savings", name="Dublin", balance="1,234.56")
     # The one from Settings, until somebody changes it
     assert driver.execute_script(f"return document.querySelector('{CURRENCY}').value") == "USD"
     choose(driver, CURRENCY, "EUR")

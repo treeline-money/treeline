@@ -17,6 +17,7 @@ def test_import_from_the_imports_folder(app):
 
     # There are no accounts yet, so it asks for a new one, and then goes on with it.
     fill(driver, '.add-account-form input[placeholder*="Home Equity"]', "Imported Checking")
+    click_button(driver, "Checking or savings", within=".add-account-form")
     click(driver, ".add-account-form .btn-primary")
     wait_text(driver, ".context-bar", "Imported Checking")
     wait_text(driver, ".preview-table", "Whole Foods Market")

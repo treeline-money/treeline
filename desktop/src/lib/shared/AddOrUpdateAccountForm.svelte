@@ -3,7 +3,6 @@
    * Shared form component for creating new accounts
    * Used by both AccountsView and ImportModal
    */
-  import { OWED_HINT } from "./balance";
   import { SUPPORTED_CURRENCIES } from "./currency";
   import { getCurrency } from "./currencyStore.svelte";
 
@@ -26,6 +25,7 @@
     showInitialBalance?: boolean;
     showClassification?: boolean;
     submitLabel?: string;
+    cancelLabel?: string;
     initialValues?: Partial<AddAccountFormData>;
     /** The bank says which one it is, so it can't be changed here. */
     bankCurrency?: string;
@@ -38,6 +38,7 @@
     showInitialBalance = true,
     showClassification = true,
     submitLabel = "Add Account",
+    cancelLabel = "Cancel",
     initialValues,
     bankCurrency,
   }: Props = $props();
@@ -62,27 +63,33 @@
     return own && !SUPPORTED_CURRENCIES[own] ? [{ code: own, label: own }, ...listed] : listed;
   });
 
-  // Track if user has manually changed classification
-  let userChangedClassification = $state(!!initialValues?.classification);
+  const KINDS = [
+    { type: "depository", label: "Checking or savings", classification: "asset" },
+    { type: "credit", label: "Credit card", classification: "liability" },
+    { type: "investment", label: "Investment", classification: "asset" },
+    { type: "loan", label: "Loan", classification: "liability" },
+    { type: "other", label: "Something else", classification: "asset" },
+  ] as const;
 
-  // Auto-switch classification based on account type (credit/loan = liability)
-  $effect(() => {
-    if (userChangedClassification) return;
-    const type = form.account_type.toLowerCase().trim();
-    if (type === "credit" || type === "loan") {
-      form.classification = "liability";
-    } else if (type) {
-      form.classification = "asset";
-    }
-  });
+  // What's rarely needed for a new account. When editing, all of it is of interest.
+  let showMore = $state(!!initialValues);
+  // Whether it's a card decides which sign its purchases have, so it has to be said.
+  let isComplete = $derived(!!form.name.trim() && (!!initialValues || !!form.account_type));
 
-  function handleClassificationChange(value: BalanceClassification) {
-    userChangedClassification = true;
-    form.classification = value;
+  function chooseKind(kind: (typeof KINDS)[number]) {
+    form.account_type = kind.type;
+    form.classification = kind.classification;
+  }
+
+  /** Any other type is fine too. */
+  function typeKind(type: string) {
+    const kind = KINDS.find((kind) => kind.type === type.trim().toLowerCase());
+    if (kind) chooseKind(kind);
+    else form.account_type = type;
   }
 
   function handleSubmit() {
-    if (!form.name.trim()) return;
+    if (!isComplete) return;
     onsubmit(form);
   }
 
@@ -99,108 +106,90 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="add-account-form" onkeydown={handleKeydown}>
   <label class="form-field">
-    Account Name *
-    <input
-      type="text"
-      bind:value={form.name}
-      placeholder="e.g., Checking, Home Equity"
-    />
+    Account name
+    <input type="text" bind:value={form.name} placeholder="e.g., Checking, Home Equity" />
   </label>
 
-  <label class="form-field">
-    Nickname (optional)
-    <input
-      type="text"
-      bind:value={form.nickname}
-      placeholder="Display name"
-    />
-  </label>
+  <div class="form-field">
+    <span class="field-label">What kind of account is it?</span>
+    <div class="kinds">
+      {#each KINDS as kind}
+        <button
+          type="button"
+          class="kind"
+          class:selected={form.account_type === kind.type}
+          aria-pressed={form.account_type === kind.type}
+          onclick={() => chooseKind(kind)}
+        >
+          {kind.label}
+        </button>
+      {/each}
+    </div>
+  </div>
 
-  <label class="form-field">
-    Institution (optional)
-    <input
-      type="text"
-      bind:value={form.institution_name}
-      placeholder="e.g., Chase, Fidelity"
-    />
-  </label>
+  {#if showInitialBalance}
+    <label class="form-field">
+      {form.classification === "liability" ? "What you owe today" : "Balance today"} (optional)
+      <input type="text" bind:value={form.initial_balance} placeholder="0.00" />
+    </label>
+  {/if}
 
-  <label class="form-field">
-    Type (optional)
-    <input
-      type="text"
-      bind:value={form.account_type}
-      placeholder="depository, credit, investment, loan, other"
-    />
-    <span class="field-hint">depository, credit, investment, loan, other</span>
-  </label>
+  {#if !showMore}
+    <button type="button" class="more" onclick={() => (showMore = true)}>
+      More options: nickname, bank, currency, own type
+    </button>
+  {:else}
+    <label class="form-field">
+      Nickname (optional)
+      <input type="text" bind:value={form.nickname} placeholder="Display name" />
+    </label>
 
-  {#if showClassification}
+    <label class="form-field">
+      Institution (optional)
+      <input type="text" bind:value={form.institution_name} placeholder="e.g., Chase, Fidelity" />
+    </label>
+
+    <label class="form-field">
+      Type
+      <input type="text" value={form.account_type} oninput={(e) => typeKind(e.currentTarget.value)} />
+      <span class="field-hint">The buttons above fill this in, or type one of your own, like "property"</span>
+    </label>
+
+    <label class="form-field">
+      Currency
+      {#if bankCurrency}
+        <span class="bank-currency">{bankCurrency}</span>
+        <span class="field-hint">Set by your bank</span>
+      {:else}
+        <select bind:value={form.currency} aria-label="Currency">
+          {#each currencies as { code, label }}
+            <option value={code}>{label}</option>
+          {/each}
+        </select>
+      {/if}
+    </label>
+  {/if}
+
+  {#if showClassification && (showMore || form.account_type === "other")}
     <div class="form-field">
-      <span class="field-label">Balance Classification</span>
+      <span class="field-label">In your net worth, it's</span>
       <div class="radio-group">
-        <label class="radio-option">
-          <input
-            type="radio"
-            name="add-account-classification"
-            value="asset"
-            checked={form.classification === "asset"}
-            onchange={() => handleClassificationChange("asset")}
-          />
-          Asset
-        </label>
-        <label class="radio-option">
-          <input
-            type="radio"
-            name="add-account-classification"
-            value="liability"
-            checked={form.classification === "liability"}
-            onchange={() => handleClassificationChange("liability")}
-          />
-          Liability
-        </label>
+        {#each [["asset", "Asset: something you have"], ["liability", "Liability: something you owe"]] as const as [value, label]}
+          <label class="radio-option">
+            <input type="radio" name="add-account-classification" {value} bind:group={form.classification} />
+            {label}
+          </label>
+        {/each}
       </div>
     </div>
   {/if}
 
-  <label class="form-field">
-    Currency
-    {#if bankCurrency}
-      <span class="bank-currency">{bankCurrency}</span>
-      <span class="field-hint">Set by your bank</span>
-    {:else}
-      <select bind:value={form.currency} aria-label="Currency">
-        {#each currencies as { code, label }}
-          <option value={code}>{label}</option>
-        {/each}
-      </select>
-    {/if}
-  </label>
-
-  {#if showInitialBalance}
-    <label class="form-field">
-      Initial Balance (optional)
-      <input
-        type="text"
-        bind:value={form.initial_balance}
-        placeholder="0.00"
-      />
-      <span class="field-hint">
-        {#if form.classification === "liability"}
-          {OWED_HINT}
-        {:else}
-          Current balance as of today
-        {/if}
-      </span>
-    </label>
-  {/if}
-
   <div class="form-actions">
-    <button class="btn-secondary" onclick={oncancel} type="button">Cancel</button>
+    <button class="btn-secondary" onclick={oncancel} type="button">{cancelLabel}</button>
     <button
       class="btn-primary"
       onclick={handleSubmit}
-      disabled={isSaving || !form.name.trim()}
+      disabled={isSaving || !isComplete}
       type="button"
     >
       {isSaving ? "Creating..." : submitLabel}
@@ -274,6 +263,45 @@
     font-weight: 400;
     color: var(--text-muted);
     opacity: 0.8;
+  }
+
+  .kinds {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--spacing-sm);
+  }
+
+  .kind {
+    padding: 7px 12px;
+    background: var(--bg-primary);
+    border: 1px solid var(--border-primary);
+    border-radius: 6px;
+    color: var(--text-primary);
+    font-size: 13px;
+    cursor: pointer;
+  }
+
+  .kind:hover {
+    border-color: var(--text-muted);
+  }
+
+  .kind.selected {
+    background: color-mix(in srgb, var(--accent-primary) 20%, transparent);
+    border-color: var(--accent-primary);
+  }
+
+  .more {
+    align-self: flex-start;
+    padding: 0;
+    background: none;
+    border: none;
+    color: var(--accent-primary);
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .more:hover {
+    text-decoration: underline;
   }
 
   .radio-group {

@@ -24,8 +24,8 @@ def in_box(driver, css):
 
 def new_card(driver, name, balance):
     fill(driver, ".add-account-form input", name)
-    fill(driver, "input[placeholder^='depository']", "credit")
-    wait_text(driver, ".field-hint", OWED)
+    click_button(driver, "Credit card", within=".add-account-form")
+    wait_text(driver, ".add-account-form", "What you owe today")
     fill(driver, ".add-account-form input[placeholder='0.00']", balance)
 
 
