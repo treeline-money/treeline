@@ -82,6 +82,7 @@ If a change needs one of them to be different, ask first.
   stay the way they were, or the same row would be there twice.
 - **The bank's categories become tags if you want them to.** The app suggests it only as
   long as you have no tags at all.
+- A new account has to say what kind it is, because that decides about its signs.
 - **An AI gets a preview first.** Nothing is saved until it asks a second time, and an
   import can be taken back. On a hub, it can't open files.
 
