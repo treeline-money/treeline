@@ -72,6 +72,8 @@ const WRITE_TOOLS: &[&str] = &[
     "query_preview",
     "sync",
     "tag",
+    "import_csv",
+    "undo_import",
     "holdings_settings",
     "holdings_classify",
     "demo",
@@ -88,6 +90,8 @@ const TOOLS_REQUIRING_DB: &[&str] = &[
     "query_preview",
     "sync",
     "tag",
+    "import_csv",
+    "undo_import",
     "holdings_settings",
     "holdings_classify",
     "doctor",
@@ -527,7 +531,7 @@ async fn handle_mcp(
         let _lock = state.db_lock.write().await;
         let state = state.clone();
         tokio::task::spawn_blocking(move || {
-            let resp = mcp::handle_request(&req);
+            let resp = mcp::handle_request(&req, mcp::Caller::Hub);
             // Recompute hash after writes so conflict detection stays current.
             let _ = state.hub_service.compute_and_store_hash();
             resp
@@ -535,7 +539,7 @@ async fn handle_mcp(
         .await
     } else {
         let _lock = state.db_lock.read().await;
-        tokio::task::spawn_blocking(move || mcp::handle_request(&req)).await
+        tokio::task::spawn_blocking(move || mcp::handle_request(&req, mcp::Caller::Hub)).await
     };
     if let Some(tool) = &tool {
         eprintln!(

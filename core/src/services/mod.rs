@@ -16,6 +16,7 @@ pub mod holdings;
 pub mod hub;
 pub mod hub_client;
 pub mod import;
+mod import_file;
 pub mod keychain;
 mod merge;
 pub mod migration;
@@ -43,6 +44,7 @@ pub use holdings::{
 pub use hub::{compute_file_hash, HubService, PushOutcome, SyncBundle};
 pub use hub_client::HubClient;
 pub use import::{ImportOptions, ImportResult, ImportService, NumberFormat, Signs};
+pub use import_file::{HowToRead, Imported, IntoAccount};
 pub use keychain::KeychainService;
 pub use migration::{MigrationResult, MigrationService};
 pub use plugin::{PluginInfo, PluginManifest, PluginResult, PluginService, UpdateInfo};

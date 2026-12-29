@@ -31,6 +31,8 @@
     { "name": "query_write", "description": "Execute a SQL query with write access (INSERT, UPDATE, DELETE, CREATE TABLE)." },
     { "name": "sync", "description": "Sync accounts and transactions from connected bank integrations." },
     { "name": "tag", "description": "Apply tags to transactions." },
+    { "name": "import_csv", "description": "Import transactions from a CSV file you got from your bank, after a preview." },
+    { "name": "undo_import", "description": "Take back an import." },
     { "name": "doctor", "description": "Run database health checks." },
     { "name": "demo", "description": "Manage demo mode with sample financial data." },
     { "name": "schema", "description": "Get database schema (tables, views, columns) for SQL query planning." },

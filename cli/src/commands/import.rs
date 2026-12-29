@@ -8,11 +8,9 @@ use colored::Colorize;
 use comfy_table::{ContentArrangement, Table};
 use rust_decimal::Decimal;
 use tempfile::NamedTempFile;
-use treeline_core::config::{ColumnMappings, Config};
-use treeline_core::services::import::{ImportOptions, ImportResult, NumberFormat, Signs};
-use treeline_core::services::{AccountFields, AccountService, CsvLayout};
+use treeline_core::services::{HowToRead, ImportResult, Imported, IntoAccount};
 
-use super::{get_context, get_treeline_dir};
+use super::get_context;
 
 pub fn run(
     file: &str,
@@ -56,131 +54,47 @@ pub fn run(
         None
     };
 
-    // Build column mappings with resolution order:
-    // 1. Explicit flags (highest priority)
-    // 2. Profile settings
-    // 3. Auto-detection (fallback)
-    let known_skip_rows = skip_rows.filter(|rows| *rows > 0 || loaded_profile.is_none());
-    let layout = CsvLayout::read(
-        file_path,
-        known_skip_rows.or(loaded_profile
-            .as_ref()
-            .map(|p| p.skip_rows.max(p.options.skip_rows) as u32)),
-    )?;
-    let mut detected = layout.columns;
-
-    let profile_mappings = loaded_profile.as_ref().map(|p| &p.column_mappings);
-    // Debit and credit columns win over an amount column, so they mustn't be
-    // guessed when someone has already said where the amounts are.
-    if amount_column.is_some() || profile_mappings.is_some() {
-        detected.debit = None;
-        detected.credit = None;
-    }
-    let names_amount_only =
-        amount_column.is_some() && debit_column.is_none() && credit_column.is_none();
-    let profile_split = profile_mappings.filter(|_| !names_amount_only);
-
-    let mappings = ColumnMappings {
-        date: date_column
-            .map(String::from)
-            .or_else(|| profile_mappings.map(|m| m.date.clone()))
-            .or(detected.date)
-            .unwrap_or_else(|| "Date".to_string()),
-        amount: amount_column
-            .map(String::from)
-            .or_else(|| profile_mappings.map(|m| m.amount.clone()))
-            .or(detected.amount)
-            .unwrap_or_else(|| "Amount".to_string()),
-        description: resolve_optional_column(
-            description_column,
-            profile_mappings.and_then(|m| m.description.as_deref()),
-            detected.description.as_deref(),
-        ),
-        debit: resolve_optional_column(
-            debit_column,
-            profile_split.and_then(|m| m.debit.as_deref()),
-            detected.debit.as_deref(),
-        ),
-        credit: resolve_optional_column(
-            credit_column,
-            profile_split.and_then(|m| m.credit.as_deref()),
-            detected.credit.as_deref(),
-        ),
-        balance: balance_column
-            .map(String::from)
-            .or_else(|| profile_mappings.and_then(|m| m.balance.clone())),
-        category: category_column
-            .map(String::from)
-            .or_else(|| profile_mappings.and_then(|m| m.category.clone())),
-    };
-
-    // Build import options with same resolution order
-    let profile_opts = loaded_profile.as_ref().map(|p| &p.options);
-    // Parse anchor balance/date
-    let parsed_anchor_balance = anchor_balance.and_then(|b| b.to_string().parse::<Decimal>().ok());
-    let parsed_anchor_date = anchor_date
-        .map(|d| {
-            chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d")
-                .with_context(|| format!("Invalid anchor date '{}', expected YYYY-MM-DD", d))
-        })
-        .transpose()?;
-
-    let mut options = ImportOptions {
-        flip_signs: flip_signs.unwrap_or(profile_opts.is_some_and(|o| o.flip_signs)),
-        debit_negative: debit_negative.unwrap_or(profile_opts.is_some_and(|o| o.debit_negative)),
-        skip_rows: layout.skip_rows,
-        number_format: match (number_format, profile_opts) {
-            (Some(format), _) => NumberFormat::from_str(format),
-            (None, Some(o)) => NumberFormat::from_str(o.number_format.as_deref().unwrap_or("us")),
-            (None, None) => layout.number_format,
-        },
-        anchor_balance: parsed_anchor_balance,
-        anchor_date: parsed_anchor_date,
+    let how = HowToRead {
+        date_column: date_column.map(String::from),
+        amount_column: amount_column.map(String::from),
+        description_column: description_column.map(String::from),
+        debit_column: debit_column.map(String::from),
+        credit_column: credit_column.map(String::from),
+        balance_column: balance_column.map(String::from),
+        category_column: category_column.map(String::from),
+        flip_signs,
+        debit_negative,
+        skip_rows,
+        number_format: number_format.map(String::from),
+        anchor_balance: anchor_balance.and_then(|b| b.to_string().parse::<Decimal>().ok()),
+        anchor_date: anchor_date
+            .map(|d| {
+                chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d")
+                    .with_context(|| format!("Invalid anchor date '{}', expected YYYY-MM-DD", d))
+            })
+            .transpose()?,
         keep_balances,
     };
-
-    // Resolve account by UUID or name, creating if --create-if-not-exists
-    let found = match create_if_not_exists {
-        true => ctx.import_service.find_account(account)?,
-        false => Some(ctx.import_service.resolve_account(account)?),
+    let into = IntoAccount {
+        account,
+        create: create_if_not_exists,
+        kind: account_type,
+        currency,
     };
-    let created = found.is_none();
-    let account_id = match found {
-        Some(id) => id,
-        None => AccountService::new(ctx.repository.clone()).create(
-            AccountFields::new(account, account_type),
-            currency.unwrap_or(&Config::load(&get_treeline_dir())?.currency),
-            None,
-        )?,
-    };
-
-    // Run import (preview or execute)
-    let detect_signs = flip_signs.is_none() && debit_negative.is_none() && profile_opts.is_none();
-    let mut signs = Signs::default();
-    let mut import = || {
-        if detect_signs {
-            signs = ctx.import_service.detect_signs(
-                file_path,
-                &account_id,
-                &mappings,
-                options.skip_rows,
-                options.number_format,
-            )?;
-            options.flip_signs = signs.flip_signs;
-            options.debit_negative = signs.debit_negative;
-        }
-        ctx.import_service
-            .import(file_path, &account_id, &mappings, &options, dry_run)
-    };
-    let result = import();
-    // Resolve account name for display (via service layer)
-    let account_display = ctx.import_service.get_account_display_name(&account_id);
-    if created && (dry_run || result.is_err()) {
-        ctx.repository.delete_account(&account_id)?;
-    } else if created && !json {
+    let Imported {
+        result,
+        account_name: account_display,
+        account_created,
+        mappings,
+        options,
+        signs,
+        ..
+    } = ctx
+        .import_service
+        .import_file(file_path, &into, &how, loaded_profile.as_ref(), dry_run)?;
+    if account_created && !dry_run && !json {
         println!("{} account '{}'", "Created".green(), account);
     }
-    let result = result?;
     if signs.flip_signs {
         eprintln!("Turned the signs around: the file shows purchases as positive. (--flip-signs=false leaves them)");
     }
@@ -367,15 +281,4 @@ fn resolve_file(file: &str) -> Result<Source> {
         }
         Ok(Source::File(path.to_path_buf()))
     }
-}
-
-/// Resolve optional column with flag > profile > detected priority.
-fn resolve_optional_column(
-    flag: Option<&str>,
-    profile: Option<&str>,
-    detected: Option<&str>,
-) -> Option<String> {
-    flag.map(String::from)
-        .or_else(|| profile.map(String::from))
-        .or_else(|| detected.map(String::from))
 }

@@ -24,6 +24,8 @@ The tools are the same either way. On a hub, tools that read your data return an
 | `query_write` | Runs SQL that changes data | Write |
 | `query_preview` | Says how many rows a `query_write` would change, without changing anything | Write |
 | `tag` | Adds or replaces tags on transactions | Write |
+| `import_csv` | Imports a CSV file from your bank, after showing a preview | Write |
+| `undo_import` | Takes back an import | Write |
 | `sync` | Pulls the latest from your bank connections | Write |
 | `holdings_settings` | Shows or changes which investment accounts collect holdings | Write |
 | `holdings_classify` | Records what a fund holds, by asset class | Write |
@@ -31,6 +33,14 @@ The tools are the same either way. On a hub, tools that read your data return an
 | `demo` | Turns sample data on or off | Write |
 | `encryption_status` | Shows whether the database is encrypted and locked | Read |
 | `version` | Shows the current version and whether there's an update | Read |
+
+### Importing a file
+
+Give your AI a CSV file from your bank and say which account it's from. `import_csv` [works out how to read it](/integrations/csv-import/), like the app does, and first returns a preview: how many transactions are new, what they add up to, and the first few. Only a second call with `dry_run: false` saves anything. Transactions that are already there are skipped.
+
+An app on the same computer as your data can also pass the file's location (`path`), so it doesn't have to write out the whole file. A hub only accepts the text (`csv`).
+
+The result of an import has an `undo` object. `undo_import` takes it to remove the transactions again, and brings back balances that were replaced.
 
 ### Syncing
 

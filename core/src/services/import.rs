@@ -96,6 +96,14 @@ impl ImportService {
         }
     }
 
+    pub(super) fn repository(&self) -> &Arc<DuckDbRepository> {
+        &self.repository
+    }
+
+    pub(super) fn treeline_dir(&self) -> &Path {
+        &self.treeline_dir
+    }
+
     /// Import transactions from CSV
     pub fn import(
         &self,
@@ -159,6 +167,7 @@ impl ImportService {
             .map(|typed| account.stored_balance(typed))
             .zip(options.anchor_date);
         let is_new = self.find_new(&transactions)?;
+        let new = is_new.iter().filter(|new| **new).count() as i64;
         let mut plan = self.plan_balances(
             account_id,
             &transactions,
@@ -243,6 +252,7 @@ impl ImportService {
             return Ok(ImportResult {
                 batch_id,
                 discovered,
+                new,
                 imported: 0, // Not importing in preview
                 skipped: unreadable,
                 unreadable,
@@ -275,7 +285,7 @@ impl ImportService {
             anyhow::bail!("None of the rows could be read. {}", first);
         }
 
-        let duplicate_count = discovered - is_new.iter().filter(|new| **new).count() as i64;
+        let duplicate_count = discovered - new;
         let mut new_transactions: Vec<Transaction> = transactions
             .into_iter()
             .zip(&is_new)
@@ -318,6 +328,7 @@ impl ImportService {
         Ok(ImportResult {
             batch_id: batch_id.clone(),
             discovered,
+            new,
             imported,
             skipped: unreadable + duplicate_count,
             unreadable,
@@ -962,12 +973,14 @@ fn normalize_description(desc: &str) -> String {
     desc
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 pub struct ImportResult {
     /// Unique batch ID for this import
     pub batch_id: String,
     /// Total transactions discovered in CSV
     pub discovered: i64,
+    /// How many of those weren't there yet
+    pub new: i64,
     /// Successfully imported transactions
     pub imported: i64,
     /// Skipped transactions (invalid or duplicate)

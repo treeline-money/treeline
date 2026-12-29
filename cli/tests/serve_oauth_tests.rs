@@ -11,6 +11,7 @@ use reqwest::StatusCode;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 
+use treeline_cli::commands::mcp::{tool_definitions, Caller};
 use treeline_cli::commands::serve::{build_app, AppState};
 use treeline_core::adapters::duckdb::DuckDbRepository;
 use treeline_core::services::hub::HubService;
@@ -325,12 +326,42 @@ async fn mcp_with_read_scope_rejects_write_tool() {
     );
 }
 
+/// A path would be a file on the hub's server.
+#[tokio::test]
+async fn a_hub_imports_text_and_never_opens_a_file() {
+    let hub = spawn_hub().await;
+    let (access, _, _) = full_oauth_flow(&hub, "read write").await;
+    let server = TempDir::new().unwrap();
+    let secret = server.path().join("secret.csv");
+    let csv = "Date,Description,Amount\n2026-04-01,SHOP,-9.00\n";
+    std::fs::write(&secret, csv).unwrap();
+    let import = async |args: serde_json::Value| -> serde_json::Value {
+        let said = mcp_tools_call(&hub, &access, "import_csv", args).await;
+        let body: serde_json::Value = said.json().await.unwrap();
+        body["result"].clone()
+    };
+    let refused =
+        import(serde_json::json!({"account": "Checking", "create_account": true, "path": secret}))
+            .await;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(!refused.to_string().contains("SHOP"), "{refused}");
+    assert!(!tool_definitions(Caller::Hub)
+        .to_string()
+        .contains("\"path\""));
+
+    let args = serde_json::json!({"account": "Checking", "create_account": true, "csv": csv, "dry_run": false});
+    let imported = import(args).await;
+    let text = imported["content"][0]["text"].as_str().unwrap();
+    let result: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(result["imported"], 1, "{result}");
+}
+
 /// What a tool says about itself has to be what the hub does.
 #[tokio::test]
 async fn every_tool_that_changes_something_needs_write_scope() {
     let hub = spawn_hub().await;
     let (access, _, _) = full_oauth_flow(&hub, "read").await;
-    let tools = treeline_cli::commands::mcp::tool_definitions();
+    let tools = tool_definitions(Caller::Hub);
     let tools = tools["tools"].as_array().unwrap();
     assert!(tools.len() > 10);
     for tool in tools {

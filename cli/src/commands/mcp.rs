@@ -8,13 +8,19 @@
 //! Spec: https://modelcontextprotocol.io/specification
 
 use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
 
 use anyhow::Result;
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tempfile::NamedTempFile;
 
 use super::{get_context, get_treeline_dir};
-use treeline_core::services::{DemoService, EncryptionService, KeychainService};
+use treeline_core::services::import::{TransactionPreview, UndoImport};
+use treeline_core::services::{
+    DemoService, EncryptionService, HowToRead, Imported, IntoAccount, KeychainService,
+};
 
 // =============================================================================
 // JSON-RPC 2.0 types
@@ -108,8 +114,8 @@ fn build_instructions() -> String {
 // MCP tool definitions
 // =============================================================================
 
-pub fn tool_definitions() -> Value {
-    json!({
+pub fn tool_definitions(caller: Caller) -> Value {
+    let mut definitions = json!({
         "tools": [
             {
                 "name": "status",
@@ -248,6 +254,92 @@ pub fn tool_definitions() -> Value {
                     "readOnlyHint": false,
                     "destructiveHint": false,
                     "idempotentHint": true,
+                    "openWorldHint": false
+                }
+            },
+            {
+                "name": "import_csv",
+                "description": "Import transactions from a CSV file the user got from their bank, into one account. Treeline works out the headers, columns, number format and signs by itself; pass the optional parameters only to correct it. Always preview first: without \"dry_run\": false nothing is saved, and the result says how the file was read, how many transactions are new, and shows the first ones. Check that purchases are negative and money coming in is positive, tell the user what you're about to import and into which account, and import once they agree. Rows that are already there are skipped, so importing overlapping files is fine. Use the accounts from status; for a new one pass create_account, and account_type \"credit\" for a credit card (that also decides its signs). Pass the file's text unchanged and complete: never retype, summarize or shorten it, and if you don't have all of it, say so instead. Keep the undo object of an import for undo_import.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "csv": {
+                            "type": "string",
+                            "description": "The file's text, exactly as it is, including the header row and anything above it"
+                        },
+                        "account": {
+                            "type": "string",
+                            "description": "Name or id of the account the file is from"
+                        },
+                        "dry_run": {
+                            "type": "boolean",
+                            "description": "Only show what would be imported. Pass false to import.",
+                            "default": true
+                        },
+                        "create_account": {
+                            "type": "boolean",
+                            "description": "Make the account if there's none with this name",
+                            "default": false
+                        },
+                        "account_type": {
+                            "type": "string",
+                            "description": "For a new account: depository (checking, savings), credit (cards), investment, loan or other"
+                        },
+                        "currency": {
+                            "type": "string",
+                            "description": "For a new account: its currency code. Otherwise the one from Settings."
+                        },
+                        "category_column": {
+                            "type": "string",
+                            "description": "Column whose text becomes a tag, such as the bank's category. Offer this if the user has no tags of their own yet."
+                        },
+                        "balance_column": {
+                            "type": "string",
+                            "description": "Column with the balance after each transaction. For the days in the file, it replaces balances that don't agree with it; the result lists them in balance_changes. Ask first."
+                        },
+                        "date_column": { "type": "string", "description": "If it wasn't found, or a wrong one" },
+                        "description_column": { "type": "string", "description": "If it wasn't found, or a wrong one" },
+                        "amount_column": { "type": "string", "description": "If it wasn't found, or a wrong one" },
+                        "debit_column": { "type": "string", "description": "Money out, in files without a single amount column" },
+                        "credit_column": { "type": "string", "description": "Money in, in files without a single amount column" },
+                        "flip_signs": { "type": "boolean", "description": "Turn all signs around, or not, if Treeline got it wrong" },
+                        "debit_negative": { "type": "boolean", "description": "Make the debit column negative, or not, if Treeline got it wrong" },
+                        "number_format": {
+                            "type": "string",
+                            "enum": ["us", "eu", "eu_space"],
+                            "description": "us: 1,234.56, eu: 1.234,56, eu_space: 1 234,56"
+                        },
+                        "skip_rows": { "type": "integer", "description": "Lines above the header row, if Treeline got it wrong" }
+                    },
+                    "required": ["account"],
+                    "additionalProperties": false
+                },
+                "annotations": {
+                    "title": "Import a CSV File",
+                    "readOnlyHint": false,
+                    "destructiveHint": false,
+                    "idempotentHint": true,
+                    "openWorldHint": false
+                }
+            },
+            {
+                "name": "undo_import",
+                "description": "Take back an import made with import_csv: its transactions are removed, and balances it replaced come back. Changes made to those transactions since, such as tags, are lost with them. An account made for the import stays.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "undo": {
+                            "type": "object",
+                            "description": "The undo object from the result of that import, unchanged"
+                        }
+                    },
+                    "required": ["undo"],
+                    "additionalProperties": false
+                },
+                "annotations": {
+                    "title": "Undo an Import",
+                    "readOnlyHint": false,
+                    "destructiveHint": true,
                     "openWorldHint": false
                 }
             },
@@ -419,7 +511,25 @@ pub fn tool_definitions() -> Value {
                 }
             }
         ]
-    })
+    });
+    if caller == Caller::ThisComputer {
+        // Better than the text, which an AI has to write out again. Not on a hub: there,
+        // it would be a file on the server.
+        let tools = definitions["tools"].as_array_mut().unwrap();
+        let import = tools.iter_mut().find(|t| t["name"] == "import_csv");
+        import.unwrap()["inputSchema"]["properties"]["path"] = json!({
+            "type": "string",
+            "description": "Where the file is on this computer. Use this instead of csv whenever you know it."
+        });
+    }
+    definitions
+}
+
+/// Who asks: an app on the computer the data is on, or somebody who's connected to a hub
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Caller {
+    ThisComputer,
+    Hub,
 }
 
 // =============================================================================
@@ -427,7 +537,7 @@ pub fn tool_definitions() -> Value {
 // =============================================================================
 
 /// Execute a tool call and return the result as MCP content
-pub fn execute_tool(name: &str, args: &Value) -> Result<Value, String> {
+pub fn execute_tool(name: &str, args: &Value, caller: Caller) -> Result<Value, String> {
     match name {
         "status" => tool_status(),
         "query" => {
@@ -484,6 +594,8 @@ pub fn execute_tool(name: &str, args: &Value) -> Result<Value, String> {
                 .unwrap_or(false);
             tool_tag(tags, ids, replace)
         }
+        "import_csv" => tool_import_csv(args, caller),
+        "undo_import" => tool_undo_import(args),
         "holdings_settings" => {
             let list = |k: &str| -> Vec<String> {
                 args.get(k)
@@ -525,6 +637,9 @@ fn tool_status() -> Result<Value, String> {
     let ctx = get_context().map_err(|e| e.to_string())?;
     let status = ctx.status_service.get_status().map_err(|e| e.to_string())?;
     let mut value = serde_json::to_value(&status).map_err(|e| e.to_string())?;
+    if status.getting_started.is_some() {
+        value["getting_started"] = json!("There's no data in Treeline yet. Tell the user, and offer the ways to get started: import a CSV file from their bank (they give it to you, and you use import_csv), sync their banks through SimpleFIN or Lunch Flow (they set that up in the Treeline app or with tl setup), or look around with sample data (the demo tool).");
+    }
     // Self-hosters rarely look at their hub, but their agent calls status
     // all the time: say so here, so the agent can tell them.
     if let Some(latest) = super::update::cached_update_available() {
@@ -653,6 +768,153 @@ fn tool_tag(tags: &str, ids: Vec<String>, replace: bool) -> Result<Value, String
         .apply_tags(&ids, &tag_list, replace)
         .map_err(|e| e.to_string())?;
     serde_json::to_value(&result).map_err(|e| e.to_string())
+}
+
+fn tool_import_csv(args: &Value, caller: Caller) -> Result<Value, String> {
+    let text = |key: &str| args.get(key).and_then(|v| v.as_str());
+    let yes = |key: &str| args.get(key).and_then(|v| v.as_bool());
+    let how: HowToRead = serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
+    let into = IntoAccount {
+        account: text("account").ok_or("Missing required parameter: account")?,
+        create: yes("create_account").unwrap_or(false),
+        kind: text("account_type"),
+        currency: text("currency"),
+    };
+    let dry_run = yes("dry_run").unwrap_or(true);
+
+    // Only this user can read it: it's a bank statement.
+    let mut copy = NamedTempFile::new().map_err(|e| e.to_string())?;
+    let file = match (text("csv"), text("path"), caller) {
+        (Some(csv), ..) => {
+            copy.write_all(csv.as_bytes()).map_err(|e| e.to_string())?;
+            copy.path().to_path_buf()
+        }
+        (None, Some(path), Caller::ThisComputer) => bank_file(path)?,
+        (None, Some(_), Caller::Hub) => {
+            return Err(
+                "A hub can't read files on your computer. Pass the file's text as csv.".into(),
+            )
+        }
+        (None, None, _) => return Err("Missing required parameter: csv".into()),
+    };
+
+    let ctx = get_context().map_err(|e| e.to_string())?;
+    let imported = ctx
+        .import_service
+        .import_file(&file, &into, &how, None, dry_run)
+        .map_err(|e| format!("{e:#}"))?;
+    Ok(describe_import(imported))
+}
+
+/// An AI can be talked into opening any file, so it has to be one that a bank could write.
+fn bank_file(path: &str) -> Result<PathBuf, String> {
+    let path = match path.strip_prefix("~/") {
+        Some(rest) => dirs::home_dir().unwrap_or_default().join(rest),
+        None => PathBuf::from(path),
+    };
+    let kind = path.extension().and_then(|e| e.to_str());
+    if !kind.is_some_and(|e| ["csv", "tsv", "txt"].contains(&e.to_lowercase().as_str())) {
+        return Err("Only .csv, .tsv and .txt files can be imported".into());
+    }
+    match path.is_file() {
+        true => Ok(path),
+        false => Err(format!("There's no file at {}", path.display())),
+    }
+}
+
+/// What an AI needs to check an import, and to tell its user about it
+fn describe_import(imported: Imported) -> Value {
+    const SHOWN: usize = 15;
+    let Imported {
+        result,
+        mappings,
+        options,
+        ..
+    } = imported;
+
+    let mut notes = Vec::new();
+    if result.preview {
+        notes.push(
+            "Nothing was saved. To import it, call this again with \"dry_run\": false.".to_string(),
+        );
+    }
+    if imported.signs.flip_signs {
+        notes.push("The file shows purchases as positive, so all signs were turned around.".into());
+    }
+    if imported.signs.debit_negative {
+        notes.push("Debits are money out, so they're negative here.".into());
+    }
+    if imported.signs.nearly_all_income {
+        notes.push("Nearly all of these count as income. If they're purchases with a card, the account has to be a card (account_type \"credit\"), or pass \"flip_signs\": true.".into());
+    }
+    if let Some(column) = &imported.unused_category {
+        notes.push(format!(
+            "The file has categories: category_column \"{column}\" makes them tags."
+        ));
+    }
+    if let Some(column) = &imported.unused_balance {
+        notes.push(format!(
+            "The file has balances: balance_column \"{column}\" saves what each day ended on."
+        ));
+    }
+
+    let amounts = |positive: bool| -> Option<String> {
+        let all = result.transactions.as_ref()?.iter();
+        let amounts = all.filter_map(|t| t.amount.parse::<Decimal>().ok());
+        let sum: Decimal = amounts.filter(|a| a.is_sign_positive() == positive).sum();
+        Some(sum.to_string())
+    };
+    let mut description = json!({
+        "dry_run": result.preview,
+        "account": {"name": imported.account_name, "new": imported.account_created},
+        "in_file": result.discovered,
+        "new": result.new,
+        "imported": result.imported,
+        "already_there": result.discovered - result.new,
+        "couldnt_be_read": result.unreadable,
+        "read_as": {
+            "columns": mappings,
+            "skip_rows": options.skip_rows,
+            "number_format": options.number_format,
+            "flip_signs": options.flip_signs,
+            "debit_negative": options.debit_negative,
+        },
+        "notes": notes,
+    });
+    let mut add = |key: &str, value: Value| {
+        if !value.is_null() {
+            description[key] = value;
+        }
+    };
+    add("first_that_couldnt_be_read", json!(result.first_unreadable));
+    add("money_in", json!(amounts(true)));
+    add("money_out", json!(amounts(false)));
+    if let Some(transactions) = &result.transactions {
+        // One line each: an AI pays for every bracket.
+        let line = |t: &TransactionPreview| {
+            let description = t.description.as_deref().unwrap_or_default();
+            let tags: String = t.tags.iter().map(|tag| format!(" #{tag}")).collect();
+            format!("{} {} {description}{tags}", t.date, t.amount)
+        };
+        let lines: Vec<String> = transactions.iter().take(SHOWN).map(line).collect();
+        add("first_transactions", json!(lines));
+    }
+    if !result.balance_changes.is_empty() {
+        add("balance_changes", json!(result.balance_changes));
+    }
+    add("undo", json!(result.undo));
+    description
+}
+
+fn tool_undo_import(args: &Value) -> Result<Value, String> {
+    let undo = args.get("undo").ok_or("Missing required parameter: undo")?;
+    let undo: UndoImport = serde_json::from_value(undo.clone())
+        .map_err(|_| "undo has to be the object from the result of import_csv, unchanged")?;
+    let ctx = get_context().map_err(|e| e.to_string())?;
+    ctx.import_service
+        .undo(&undo)
+        .map_err(|e| format!("{e:#}"))?;
+    Ok(json!({ "undone": undo.batch_id }))
 }
 
 fn tool_schema(table: Option<&str>, plugins: bool) -> Result<Value, String> {
@@ -852,7 +1114,7 @@ fn tool_demo(action: &str) -> Result<Value, String> {
 // MCP protocol handler
 // =============================================================================
 
-pub fn handle_request(req: &JsonRpcRequest) -> Option<JsonRpcResponse> {
+pub fn handle_request(req: &JsonRpcRequest, caller: Caller) -> Option<JsonRpcResponse> {
     let id = match &req.id {
         Some(id) => id.clone(),
         None => return None, // Notification — no response needed
@@ -879,13 +1141,13 @@ pub fn handle_request(req: &JsonRpcRequest) -> Option<JsonRpcResponse> {
             ))
         }
 
-        "tools/list" => Some(JsonRpcResponse::success(id, tool_definitions())),
+        "tools/list" => Some(JsonRpcResponse::success(id, tool_definitions(caller))),
 
         "tools/call" => {
             let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
 
-            match execute_tool(tool_name, &arguments) {
+            match execute_tool(tool_name, &arguments, caller) {
                 Ok(result) => Some(JsonRpcResponse::success(
                     id,
                     json!({
@@ -952,7 +1214,7 @@ pub fn run() -> Result<()> {
         };
 
         // Handle request
-        if let Some(resp) = handle_request(&req) {
+        if let Some(resp) = handle_request(&req, Caller::ThisComputer) {
             let output = serde_json::to_string(&resp)?;
             writeln!(stdout, "{}", output)?;
             stdout.flush()?;
