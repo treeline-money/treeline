@@ -629,6 +629,13 @@ impl HubClient {
 
     /// Pull the hub's DB to local. Backs up current local state first.
     pub fn pull(&self) -> Result<PullOutcome> {
+        let pulled = self.pull_if_still(None)?;
+        pulled.context("The database here changed in the meantime")
+    }
+
+    /// The same, but only if the database here still has this hash when the hub's data
+    /// has arrived. None, and nothing is replaced, if something was saved in between.
+    fn pull_if_still(&self, hash: Option<&str>) -> Result<Option<PullOutcome>> {
         let mut hub = HubConfig::load(&self.treeline_dir)?
             .ok_or_else(|| anyhow::anyhow!("Not linked to a hub. Run 'tl hub link' first."))?;
 
@@ -664,7 +671,9 @@ impl HubClient {
             backup.create(Some(20))?;
         }
 
-        SyncBundle::extract(&bytes, &self.treeline_dir)?;
+        if !SyncBundle::extract_if_still(hash, &bytes, &self.treeline_dir)? {
+            return Ok(None);
+        }
 
         // Hash + base snapshot come from the bundle's own DB bytes — the
         // same bytes the hub hashed — not from the live file, which a local
@@ -679,10 +688,10 @@ impl HubClient {
         hub.synced(new_hash.clone());
         hub.save(&self.treeline_dir)?;
 
-        Ok(PullOutcome {
+        Ok(Some(PullOutcome {
             bytes: size,
             hash: new_hash,
-        })
+        }))
     }
 
     /// Best-effort RFC 7009 revoke of this device's refresh token. The hub
@@ -798,16 +807,7 @@ impl HubClient {
                         None => false,
                     };
                     if hub_moved && local_clean {
-                        observer.on_event(WatchEvent::Pulling);
-                        match self.pull() {
-                            Ok(out) => {
-                                last_polled_hub_hash = out.hash.clone();
-                                observer.on_event(WatchEvent::Pulled { bytes: out.bytes });
-                            }
-                            Err(e) => observer.on_event(WatchEvent::Error {
-                                message: e.to_string(),
-                            }),
-                        }
+                        self.watch_pull(ctx, hub_cfg.base_hash.as_deref(), observer);
                         last_mtime = db_path.metadata().and_then(|m| m.modified()).ok();
                     } else if hub_moved && hub_cfg.base_hash.is_some() {
                         self.watch_sync(ctx, observer);
@@ -917,19 +917,7 @@ impl HubClient {
                     // Both sides moved — push triggers the three-way merge.
                     self.watch_sync(ctx, observer)
                 } else {
-                    observer.on_event(WatchEvent::Pulling);
-                    match self.pull() {
-                        Ok(out) => {
-                            observer.on_event(WatchEvent::Pulled { bytes: out.bytes });
-                            true
-                        }
-                        Err(e) => {
-                            observer.on_event(WatchEvent::Error {
-                                message: e.to_string(),
-                            });
-                            false
-                        }
-                    }
+                    self.watch_pull(ctx, hub_cfg.base_hash.as_deref(), observer)
                 };
 
                 last_mtime = if synced {
@@ -942,6 +930,30 @@ impl HubClient {
 
         observer.on_event(WatchEvent::Stopped);
         Ok(())
+    }
+
+    /// Take over the hub's data in the watch loop, because nothing changed here since the
+    /// last sync, when the database had this hash. If something has by the time the data
+    /// arrives, both are merged. Returns whether this device and the hub are now the same.
+    fn watch_pull(
+        &self,
+        ctx: &TreelineContext,
+        hash: Option<&str>,
+        observer: &mut dyn WatchObserver,
+    ) -> bool {
+        observer.on_event(WatchEvent::Pulling);
+        match self.pull_if_still(hash) {
+            Ok(Some(PullOutcome { bytes, .. })) => {
+                observer.on_event(WatchEvent::Pulled { bytes });
+                true
+            }
+            Ok(None) => self.watch_sync(ctx, observer),
+            Err(e) => {
+                let message = e.to_string();
+                observer.on_event(WatchEvent::Error { message });
+                false
+            }
+        }
     }
 
     /// Sync for the watch loop, and report how it went. Returns whether this

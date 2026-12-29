@@ -5,9 +5,14 @@ mod common;
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::Treeline;
+use treeline_core::services::hub_client::{WatchEvent, WatchObserver, WatchOptions};
+use treeline_core::services::HubClient;
+use treeline_core::TreelineContext;
 
 const MASTER_TOKEN: &str = "test-master-token-for-the-hub-sync-tests";
 const CSV: &str = "Date,Amount,Description\n\
@@ -527,4 +532,69 @@ fn restoring_a_backup_doesnt_lose_what_the_bank_sent_since() {
     desktop.tl(&["hub", "push"]);
     laptop.tl(&["hub", "push"]);
     assert_eq!(transactions(&laptop), 3);
+}
+
+/// Tags a transaction in the moment between "nothing changed here" and replacing the
+/// data with the hub's.
+struct TagsWhilePulling<'a> {
+    device: &'a Treeline,
+    ready: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+}
+
+impl WatchObserver for TagsWhilePulling<'_> {
+    fn on_event(&mut self, event: WatchEvent) {
+        match event {
+            WatchEvent::Pulling => tag(self.device, "Whole Foods Market", "groceries"),
+            WatchEvent::Ready => self.ready.store(true, Ordering::Relaxed),
+            WatchEvent::Pulled { .. } | WatchEvent::AutoMerged { .. } => {
+                self.stop.store(true, Ordering::Relaxed)
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_change_made_while_the_hubs_data_arrives_isnt_lost() {
+    for hub_changes_first in [true, false] {
+        let (_hub, laptop, desktop) = hub_with_two_devices();
+        let change_the_hub = || {
+            tag(&laptop, "Netflix Subscription", "streaming");
+            laptop.tl(&["hub", "push"]);
+        };
+        if hub_changes_first {
+            change_the_hub();
+        }
+
+        let (ready, stop) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut observer = TagsWhilePulling {
+                    device: &desktop,
+                    ready: ready.clone(),
+                    stop: stop.clone(),
+                };
+                let ctx = TreelineContext::new(desktop.path(), None).unwrap();
+                let options = WatchOptions {
+                    poll: Duration::from_secs(1),
+                    ..Default::default()
+                };
+                HubClient::new(desktop.path().to_path_buf())
+                    .watch(&ctx, options, &mut observer, stop.clone())
+                    .unwrap();
+            });
+            if !hub_changes_first {
+                wait_until("the watcher is ready", || ready.load(Ordering::Relaxed));
+                change_the_hub();
+            }
+            wait_until("the hub's data arrives", || stop.load(Ordering::Relaxed));
+        });
+
+        assert_eq!(tags(&desktop, "Netflix Subscription"), "streaming");
+        assert_eq!(tags(&desktop, "Whole Foods Market"), "groceries");
+    }
 }

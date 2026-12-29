@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 
 use super::replace_database::{self, finish_replacing, follow_note, replace_database, DATABASE};
-use crate::adapters::duckdb::{lock_database, lock_database_shared};
+use crate::adapters::duckdb::{has_unfinished_changes, lock_database, lock_database_shared};
 use crate::services::BackupService;
 
 /// Files the producer includes in sync bundles.
@@ -215,8 +215,20 @@ impl SyncBundle {
     /// against it (e.g. the desktop app mid-query, or `tl hub watch` running
     /// alongside an open app).
     pub fn extract(data: &[u8], treeline_dir: &Path) -> Result<()> {
+        Self::extract_if_still(None, data, treeline_dir).map(|_| ())
+    }
+
+    /// The same, but only if the database there still has this hash. Returns false, and
+    /// changes nothing, if something was saved in the meantime.
+    pub fn extract_if_still(hash: Option<&str>, data: &[u8], treeline_dir: &Path) -> Result<bool> {
         fs::create_dir_all(treeline_dir)?;
-        let _lock = lock_database(&treeline_dir.join(DATABASE))?;
+        let database = treeline_dir.join(DATABASE);
+        let _lock = lock_database(&database)?;
+        if let Some(hash) = hash {
+            if has_unfinished_changes(&database) || compute_file_hash(&database)? != hash {
+                return Ok(false);
+            }
+        }
 
         // Sweep any orphan `.incoming` files left by a prior crashed extract.
         // Any *.incoming in treeline_dir is ours — produced by `atomic_write`
@@ -328,7 +340,7 @@ impl SyncBundle {
             merge_settings_into_local(&bytes, treeline_dir)?;
         }
 
-        Ok(())
+        Ok(true)
         // _lock drops here — releases the file lock.
     }
 }
