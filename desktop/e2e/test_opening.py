@@ -64,6 +64,7 @@ def test_switching_a_plugin_off_and_on_needs_no_restart(app):
     navigate_to(driver, "query")
     open_settings(driver, "Plugins")
     toggle = "//span[text()='Query Runner']/ancestor::*[contains(@class, 'plugin-item')]//label"
+    wait_text(driver, ".plugin-item", "Query Runner")
     driver.find_element(By.XPATH, toggle).click()
     wait_gone(driver, query)
     assert "query" not in tabs(driver)

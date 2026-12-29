@@ -876,7 +876,7 @@ impl HubClient {
                     Ok(h) => h,
                     Err(e) => {
                         observer.on_event(WatchEvent::Error {
-                            message: e.to_string(),
+                            message: format!("{e:#}"),
                         });
                         continue;
                     }
@@ -949,7 +949,7 @@ impl HubClient {
             }
             Ok(None) => self.watch_sync(ctx, observer),
             Err(e) => {
-                let message = e.to_string();
+                let message = format!("{e:#}");
                 observer.on_event(WatchEvent::Error { message });
                 false
             }
@@ -982,7 +982,7 @@ impl HubClient {
                 (WatchEvent::NoBaseSnapshot { hub_hash }, false)
             }
             Err(e) => {
-                let message = e.to_string();
+                let message = format!("{e:#}");
                 (WatchEvent::Error { message }, false)
             }
         };

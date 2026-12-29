@@ -724,7 +724,12 @@ class Family:
         # Whether they have one. Not on a Mac: turning it on saves the key in the keychain,
         # and macOS may ask whoever is at this computer whether that's all right.
         self.passwords = sys.platform != "darwin"
-        first = dt.date.today() - dt.timedelta(days=days - 1)
+        # The seeds of a day start with it, so the same family can be repeated later.
+        try:
+            self.last_day = min(dt.datetime.strptime(str(seed)[:-3], "%y%m%d").date(), dt.date.today())
+        except ValueError:
+            self.last_day = dt.date.today()
+        first = self.last_day - dt.timedelta(days=days - 1)
         self.bank = Bank(self.rng, first, days, self.rng.choice(["lunchflow", "simplefin"]), currencies)
         self.paper = Paper(self.rng, first, days)
         self.fingerprints = self.bank.files = {}  # What was in the files
@@ -1405,7 +1410,7 @@ class Family:
                 else:
                     action = r.choices([a for a, _ in actions], [w for _, w in actions])[0]
                 action(place)
-            if self.bank.today < dt.date.today():
+            if self.bank.today < self.last_day:
                 self.new_day(self.bank.today + dt.timedelta(days=1))
         self.reunion()
         if "evening" not in self.skip:

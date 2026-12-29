@@ -297,7 +297,8 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("{}", e);
+            // With what caused it. "Failed to match the databases" alone doesn't help.
+            eprintln!("{e:#}");
             ExitCode::FAILURE
         }
     }
