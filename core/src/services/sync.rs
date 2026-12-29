@@ -469,7 +469,20 @@ impl SyncService {
         // Save balance snapshots (skip disabled accounts)
         if !dry_run {
             let mut snapshots_to_insert = Vec::new();
+            // The demo makes up every day again. Only the days after the last one are new.
+            let mut demo_balances_until = None;
+            if name == "demo" {
+                for account_id in external_to_internal.values() {
+                    let known = self.repository.get_balance_snapshots(Some(account_id))?;
+                    let synced = known.iter().filter(|s| s.source.as_deref() == Some("sync"));
+                    demo_balances_until =
+                        demo_balances_until.max(synced.map(|s| s.snapshot_time.date()).max());
+                }
+            }
             for snapshot in accounts_result.balance_snapshots {
+                if demo_balances_until.is_some_and(|until| snapshot.snapshot_time.date() <= until) {
+                    continue;
+                }
                 if let Some(ext_id) = orig_to_ext.get(&snapshot.account_id) {
                     // Skip disabled accounts
                     if let Some(settings_map) = account_settings {
@@ -759,13 +772,22 @@ impl SyncService {
         let existing: std::collections::HashSet<String> = match provider_name {
             "simplefin" => self.repository.get_existing_sf_ids(&sf_ids)?,
             "lunchflow" => self.repository.get_existing_lf_ids(&lf_ids)?,
-            // Demo mode: no deduplication (demo has its own DB)
             _ => std::collections::HashSet::new(),
         };
+        // The demo has no ids, see `demo_balances_until`.
+        let mut demo_until = None;
+        if provider_name == "demo" {
+            for account_id in external_to_internal.values() {
+                let known = self.repository.get_transactions_by_account(account_id)?;
+                let synced = known.iter().filter(|tx| !tx.is_manual);
+                demo_until = demo_until.max(synced.map(|tx| tx.transaction_date).max());
+            }
+        }
 
         // 3. Filter to new transactions only
         let new_txs: Vec<crate::domain::Transaction> = mapped_txs
             .into_iter()
+            .filter(|tx| demo_until.is_none_or(|until| tx.transaction_date > until))
             .filter(|tx| {
                 let id = match provider_name {
                     "simplefin" => tx.sf_id.as_ref(),

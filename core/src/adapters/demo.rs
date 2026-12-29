@@ -5,8 +5,6 @@
 //! - 180 days of transactions with realistic patterns
 //! - 180 days of balance history for all accounts
 
-use std::f64::consts::PI;
-
 use chrono::{Datelike, Duration, NaiveDate, Utc};
 use rust_decimal::Decimal;
 
@@ -225,10 +223,12 @@ pub fn generate_demo_transactions() -> Vec<Transaction> {
 
     let mut transactions = Vec::new();
 
-    // Generate 180 days of transactions
+    // Generate 180 days of transactions. What happens on a day depends only on its date:
+    // a later sync adds the days since, and those have to continue the pattern.
     for days_ago in 0..180 {
         let date = today - Duration::days(days_ago);
         let day_of_month = date.day();
+        let day = date.num_days_from_ce() as usize;
 
         // Paycheck on 1st and 15th (to checking)
         if day_of_month == 1 || day_of_month == 15 {
@@ -321,9 +321,9 @@ pub fn generate_demo_transactions() -> Vec<Transaction> {
         }
 
         // Groceries every 3-4 days (on Chase card)
-        if days_ago % 3 == 0 {
+        if day % 3 == 0 {
             let amounts = [-8523i64, -6745, -9234, -7100, -5899, -10523];
-            let amount = amounts[days_ago as usize % amounts.len()];
+            let amount = amounts[day / 3 % amounts.len()];
             transactions.push(create_transaction(
                 credit_chase_id,
                 date,
@@ -335,7 +335,7 @@ pub fn generate_demo_transactions() -> Vec<Transaction> {
         }
 
         // Coffee every 2 days (on Citi card)
-        if days_ago % 2 == 0 {
+        if day % 2 == 0 {
             transactions.push(create_transaction(
                 credit_citi_id,
                 date,
@@ -347,7 +347,7 @@ pub fn generate_demo_transactions() -> Vec<Transaction> {
         }
 
         // Dining out twice a week (on Chase card)
-        if days_ago % 3 == 1 || days_ago % 7 == 0 {
+        if day % 3 == 1 || day % 7 == 0 {
             let restaurants = [
                 ("CHIPOTLE MEXICAN GRILL", -1250i64),
                 ("SWEETGREEN", -1450),
@@ -355,7 +355,7 @@ pub fn generate_demo_transactions() -> Vec<Transaction> {
                 ("PHO RESTAURANTS", -2200),
                 ("SHAKE SHACK", -1875),
             ];
-            let (name, amount) = restaurants[days_ago as usize % restaurants.len()];
+            let (name, amount) = restaurants[day % restaurants.len()];
             transactions.push(create_transaction(
                 credit_chase_id,
                 date,
@@ -367,7 +367,7 @@ pub fn generate_demo_transactions() -> Vec<Transaction> {
         }
 
         // Gas every 7 days (on Citi card)
-        if days_ago % 7 == 0 {
+        if day % 7 == 0 {
             transactions.push(create_transaction(
                 credit_citi_id,
                 date,
@@ -420,8 +420,8 @@ pub fn generate_demo_transactions() -> Vec<Transaction> {
             ));
         }
 
-        // Shopping every 5 days (on Chase card)
-        if days_ago % 5 == 0 {
+        // Shopping every 10 days (on Chase card)
+        if day % 10 == 0 {
             let shops = [
                 ("AMAZON.COM", -3299i64),
                 ("TARGET", -7850),
@@ -429,7 +429,7 @@ pub fn generate_demo_transactions() -> Vec<Transaction> {
                 ("NORDSTROM", -18500),
                 ("HOME DEPOT", -8725),
             ];
-            let (name, amount) = shops[days_ago as usize % shops.len()];
+            let (name, amount) = shops[day / 10 % shops.len()];
             transactions.push(create_transaction(
                 credit_chase_id,
                 date,
@@ -541,17 +541,13 @@ pub fn generate_demo_balance_snapshots() -> Vec<BalanceSnapshot> {
 
             match *balance_type {
                 "market" => {
-                    // Investment: Market fluctuations with upward trend
-                    // Working backward: so we divide by growth factor to get past values
-                    let daily_growth = 1.0 + (0.10 / 365.0); // ~10% annual
-                    let cycle = (day as f64 * 2.0 * PI / 60.0).sin() * 0.02; // 60-day cycles
-                    let noise = (rng.next() - 0.5) * volatility * 0.3;
-                    let daily_factor = daily_growth + cycle + noise;
-                    balance /= daily_factor;
-
-                    // Occasional larger moves (3% chance)
-                    if rng.next() < 0.03 {
-                        balance *= 1.0 + (rng.next() - 0.5) * 0.05;
+                    // Investment: about 10% a year, with ups and downs. Going backward,
+                    // so each day's change is taken off again.
+                    let noise = (rng.next() - 0.5) * volatility * 0.2;
+                    balance /= 1.0 + 0.10 / 365.0 + noise;
+                    // What's put aside from each paycheck
+                    if day_of_month == 1 || day_of_month == 15 {
+                        balance -= current_balance * 0.005;
                     }
                 }
                 "savings" => {
