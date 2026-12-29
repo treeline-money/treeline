@@ -12,6 +12,7 @@
     toast,
     themeManager,
   } from "../../../sdk";
+  import { startExternalPlugin, stopPlugin } from "../../../plugins/running";
   import "../settings-shared.css";
   import { errorText } from "../../../shared/errors";
 
@@ -51,10 +52,9 @@
     installedCommunityPlugins: InstalledPluginInfo[];
     isLoadingCommunityPlugins: boolean;
     pluginUpdates: Map<string, PluginUpdateInfo>;
-    pluginsNeedReload: boolean;
     onTogglePlugin: (pluginId: string, enabled: boolean) => void;
     onPluginsChanged: () => void;
-    onRestartApp: () => void;
+    onOpenView: (viewId: string) => void;
   }
 
   let {
@@ -63,10 +63,9 @@
     installedCommunityPlugins,
     isLoadingCommunityPlugins,
     pluginUpdates,
-    pluginsNeedReload,
     onTogglePlugin,
     onPluginsChanged,
-    onRestartApp,
+    onOpenView,
   }: Props = $props();
 
   // Local state for plugin actions
@@ -119,6 +118,11 @@
   let installConfirmation = $state<InstallConfirmation | null>(null);
 
   // Helper functions
+  function viewOf(pluginId: string): string | undefined {
+    const items = registry.sidebarItems;
+    return items.find((item) => registry.getPluginIdForView(item.viewId) === pluginId)?.viewId;
+  }
+
   function isPluginInstalled(pluginId: string): boolean {
     return installedCommunityPlugins.some(p => p.id === pluginId);
   }
@@ -174,7 +178,8 @@
       }
       const result = await installPlugin(plugin.repo);
       if (result.success) {
-        toast.success("Plugin installed", `${result.plugin_name} ${result.version} installed`);
+        await startExternalPlugin(plugin.id);
+        toast.success("Plugin installed", `${result.plugin_name} ${result.version} is in the sidebar`);
         onPluginsChanged();
       } else {
         throw new Error(result.error || "Unknown error");
@@ -232,6 +237,7 @@
     uninstallConfirmation = null;
 
     try {
+      await stopPlugin(plugin.id);
       if (schemaName) {
         const validSchemaPattern = /^plugin_[a-z0-9_]+$/;
         if (validSchemaPattern.test(schemaName)) {
@@ -248,6 +254,7 @@
       onPluginsChanged();
     } catch (e) {
       toast.error("Failed to uninstall plugin", errorText(e));
+      await startExternalPlugin(plugin.id);
     } finally {
       uninstallingPluginId = null;
     }
@@ -270,6 +277,7 @@
       const resultStr = await invoke<string>("upgrade_plugin", { pluginId: update.pluginId });
       const result = JSON.parse(resultStr);
       if (result.success) {
+        await startExternalPlugin(update.pluginId);
         toast.success("Plugin updated", `${result.plugin_name} updated to ${result.version}. A backup was created automatically.`);
         onPluginsChanged();
       } else {
@@ -304,6 +312,7 @@
           const resultStr = await invoke<string>("upgrade_plugin", { pluginId: update.pluginId });
           const result = JSON.parse(resultStr);
           if (result.success) {
+            await startExternalPlugin(update.pluginId);
             successCount++;
           } else {
             failCount++;
@@ -416,14 +425,6 @@
 <section class="section">
   <h3 class="section-title">Plugins</h3>
 
-  {#if pluginsNeedReload}
-    <div class="reload-notice">
-      <Icon name="info" size={14} />
-      <span>Restart the app to apply plugin changes</span>
-      <button class="btn primary small" onclick={onRestartApp}>Restart Now</button>
-    </div>
-  {/if}
-
   <div class="setting-group">
     <h4 class="group-title">Built-in Plugins</h4>
     <p class="group-desc">Enable or disable built-in functionality. Disabled plugins won't appear in the sidebar.</p>
@@ -490,6 +491,10 @@
             <div class="plugin-actions" role="toolbar" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
               {#if installed}
                 {@const update = pluginUpdates.get(plugin.id)}
+                {@const view = viewOf(plugin.id)}
+                {#if view}
+                  <button class="btn secondary small" onclick={() => onOpenView(view)}>Open</button>
+                {/if}
                 {#if update}
                   <button
                     class="btn primary small"
@@ -731,20 +736,6 @@
 {/if}
 
 <style>
-  /* Reload notice */
-  .reload-notice {
-    display: flex;
-    align-items: center;
-    gap: var(--spacing-sm);
-    padding: var(--spacing-sm) var(--spacing-md);
-    background: rgba(239, 180, 68, 0.15);
-    border: 1px solid rgba(239, 180, 68, 0.3);
-    border-radius: 6px;
-    margin-bottom: var(--spacing-md);
-    font-size: 12px;
-    color: #efb444;
-  }
-
   /* Update all banner */
   .update-all-banner {
     display: flex;

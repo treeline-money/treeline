@@ -103,7 +103,7 @@
     <input
       type="text"
       bind:value={form.name}
-      placeholder="e.g., Home Equity, Cash"
+      placeholder="e.g., Checking, Home Equity"
     />
   </label>
 
@@ -121,7 +121,7 @@
     <input
       type="text"
       bind:value={form.institution_name}
-      placeholder="e.g., Zillow, Manual"
+      placeholder="e.g., Chase, Fidelity"
     />
   </label>
 

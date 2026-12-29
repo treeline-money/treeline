@@ -18,8 +18,6 @@
     removeIntegration,
     type AccountSyncMode,
     getDisabledPlugins,
-    enablePlugin,
-    disablePlugin,
     getDemoMode,
     leaveDemo,
     getImportProfiles,
@@ -36,9 +34,8 @@
     type ImportProfile,
   } from "../sdk";
   import { invoke } from "@tauri-apps/api/core";
-  import { getCorePluginManifests } from "../plugins";
+  import { getCorePluginManifests, switchCorePlugin } from "../plugins";
   import { startHotReload, stopHotReload } from "../plugins/hotReload";
-  import { restartApp } from "../sdk/updater";
   import { dayToDate } from "../shared/dates";
 
   // Import section components
@@ -196,7 +193,6 @@
     enabled: boolean;
   }
   let plugins = $state<PluginInfo[]>([]);
-  let pluginsNeedReload = $state(false);
 
   // Community plugins state
   interface CommunityPluginInfo {
@@ -390,7 +386,18 @@
       if (!response.ok) throw new Error("Failed to fetch plugins");
       const data = await response.json();
       communityPlugins = data.plugins || [];
+      await loadInstalledPlugins();
+    } catch (e) {
+      console.error("Failed to load community plugins:", e);
+      communityPlugins = [];
+      installedCommunityPlugins = [];
+    } finally {
+      isLoadingCommunityPlugins = false;
+    }
+  }
 
+  async function loadInstalledPlugins() {
+    try {
       const installed = await invoke<Array<{ manifest: InstalledPluginInfo; path: string }>>("discover_plugins");
       installedCommunityPlugins = installed.map(p => ({
         id: p.manifest.id,
@@ -402,11 +409,7 @@
 
       checkPluginUpdates();
     } catch (e) {
-      console.error("Failed to load community plugins:", e);
-      communityPlugins = [];
-      installedCommunityPlugins = [];
-    } finally {
-      isLoadingCommunityPlugins = false;
+      console.error("Failed to load installed plugins:", e);
     }
   }
 
@@ -651,13 +654,8 @@
 
   async function togglePlugin(pluginId: string, enabled: boolean) {
     try {
-      if (enabled) {
-        await enablePlugin(pluginId);
-      } else {
-        await disablePlugin(pluginId);
-      }
+      await switchCorePlugin(pluginId, enabled);
       plugins = plugins.map(p => p.id === pluginId ? { ...p, enabled } : p);
-      pluginsNeedReload = true;
     } catch (e) {
       console.error("Failed to toggle plugin:", e);
       toast.error("Failed to update plugin", errorText(e));
@@ -867,7 +865,6 @@
   // Load data when modal opens
   $effect(() => {
     if (isOpen) {
-      pluginsNeedReload = false;
       loadSettings();
       loadPlugins();
       loadCommunityPlugins();
@@ -981,13 +978,12 @@
                 {installedCommunityPlugins}
                 {isLoadingCommunityPlugins}
                 {pluginUpdates}
-                {pluginsNeedReload}
                 onTogglePlugin={togglePlugin}
-                onPluginsChanged={() => {
-                  pluginsNeedReload = true;
-                  loadCommunityPlugins();
+                onPluginsChanged={loadInstalledPlugins}
+                onOpenView={(viewId) => {
+                  onClose();
+                  registry.openView(viewId);
                 }}
-                onRestartApp={restartApp}
               />
             {:else if activeSection === "storage"}
               <StorageSection {isDemoMode} />

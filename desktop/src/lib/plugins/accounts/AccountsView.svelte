@@ -29,7 +29,7 @@
   import type { AccountWithStats, BalanceClassification, AccountSource } from "./types";
   import { getDefaultClassification, getSourceLabel, isFromBank } from "./types";
   import SetBalanceModal from "./SetBalanceModal.svelte";
-  import ImportModal from "../../core/ImportModal.svelte";
+  import { importWindow } from "../../core/importWindow.svelte";
   import RecalculateBalancesModal from "./RecalculateBalancesModal.svelte";
   import { errorText } from "../../shared/errors";
 
@@ -56,7 +56,6 @@
   let showAddModal = $state(false);
   let showEditModal = $state(false);
   let showSetBalanceModal = $state(false);
-  let showCsvImportModal = $state(false);
   let showRecalculateModal = $state(false);
   let showDeleteConfirm = $state(false);
   let isSaving = $state(false);
@@ -269,6 +268,7 @@
     // Subscribe to data refresh events
     const unsubscribe = registry.on("data:refresh", () => {
       loadAccounts();
+      if (selectedAccountId) loadDetailData(selectedAccountId);
     });
 
     return unsubscribe;
@@ -361,15 +361,6 @@
     registry.emit("data:refresh");
   }
 
-  function handleCsvImportSuccess(_batchId: string) {
-    showCsvImportModal = false;
-    loadAccounts();
-    if (selectedAccountId) {
-      loadDetailData(selectedAccountId);
-    }
-    registry.emit("data:refresh");
-  }
-
   async function handleDeleteSnapshot(snapshotId: string) {
     try {
       await deleteBalance(snapshotId);
@@ -402,7 +393,7 @@
     if (
       e.target instanceof HTMLInputElement ||
       e.target instanceof HTMLTextAreaElement ||
-      showAddModal || showEditModal || showSetBalanceModal || showCsvImportModal || showRecalculateModal || showDeleteConfirm
+      showAddModal || showEditModal || showSetBalanceModal || importWindow.request || showRecalculateModal || showDeleteConfirm
     ) {
       return;
     }
@@ -442,7 +433,7 @@
         break;
       case "i":
         e.preventDefault();
-        if (selectedAccount) showCsvImportModal = true;
+        if (selectedAccount) importWindow.open({ account: selectedAccount.account_id });
         break;
       case "d":
         e.preventDefault();
@@ -461,7 +452,7 @@
       { label: "Edit", action: () => { selectedAccountId = account.account_id; handleEdit(); } },
       { label: "Add Balance", action: () => { selectedAccountId = account.account_id; showSetBalanceModal = true; } },
       { label: "Recalculate Balances", action: () => { selectedAccountId = account.account_id; showRecalculateModal = true; } },
-      { label: "Import CSV", action: () => { selectedAccountId = account.account_id; showCsvImportModal = true; } },
+      { label: "Import CSV", action: () => { selectedAccountId = account.account_id; importWindow.open({ account: account.account_id }); } },
       {
         label: "Delete",
         action: () => { selectedAccountId = account.account_id; showDeleteConfirm = true; },
@@ -598,7 +589,7 @@
 
           <!-- Action Buttons -->
           <div class="detail-actions">
-            <button class="action-btn" onclick={() => { showCsvImportModal = true; }}>Import CSV</button>
+            <button class="action-btn" onclick={() => importWindow.open({ account: selectedAccount?.account_id })}>Import CSV</button>
             <button class="action-btn" onclick={handleViewTransactions}>View Transactions</button>
             <button class="action-btn" onclick={handleEdit}>Edit</button>
           </div>
@@ -697,14 +688,6 @@
       onsave={handleSetBalanceSave}
     />
   {/if}
-
-  <!-- CSV Import Modal -->
-  <ImportModal
-    open={showCsvImportModal}
-    initialAccountId={selectedAccount?.account_id}
-    onclose={() => { showCsvImportModal = false; }}
-    onsuccess={handleCsvImportSuccess}
-  />
 
   <!-- Recalculate Balances Modal -->
   {#if selectedAccount}

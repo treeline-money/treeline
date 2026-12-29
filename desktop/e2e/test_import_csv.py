@@ -15,13 +15,10 @@ def test_import_from_the_imports_folder(app):
     wait_text(driver, ".modal-overlay", "Files Ready to Import", timeout=60)
     click_button(driver, "Continue", within=".modal-overlay")
 
-    click_button(driver, "Create New Account", within=".modal-overlay")
+    # There are no accounts yet, so it asks for a new one, and then goes on with it.
     fill(driver, '.add-account-form input[placeholder*="Home Equity"]', "Imported Checking")
     click(driver, ".add-account-form .btn-primary")
-
-    # A new account is selected straight away; its columns are detected.
-    wait_text(driver, ".import-body", "Imported Checking")
-    click_button(driver, "Continue", within=".modal-overlay")
+    wait_text(driver, ".context-bar", "Imported Checking")
     wait_text(driver, ".preview-table", "Whole Foods Market")
     screenshot(driver, "import-01-preview", delay_seconds=0.3)
     click_button(driver, "Import", within=".modal-actions")

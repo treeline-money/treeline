@@ -5,6 +5,7 @@
   import WelcomeModal from "./lib/core/WelcomeModal.svelte";
   import UnlockModal from "./lib/core/UnlockModal.svelte";
   import { initializePlugins } from "./lib/plugins";
+  import { openFirstPage, rememberTabs, reopenTabs } from "./lib/core/openTabs";
   import { themeManager, isSyncNeeded, runSync, toast, getAppSetting, registry, activityStore, tryAutoUnlock, getEncryptionStatus, hubWatch, getDemoMode, justEnteredDemo, executeQuery } from "./lib/sdk";
   import { loadCurrency } from "./lib/shared";
   import { errorText } from "./lib/shared/errors";
@@ -63,11 +64,15 @@
       loadingStatus = "Loading plugins...";
       await initializePlugins();
 
-      isLoading = false;
-
+      // For somebody new, it's up to what they choose.
       if (justEnteredDemo()) {
-        registry.openView(registry.hasView("net-worth") ? "net-worth" : "accounts");
+        openFirstPage();
+      } else if (!isNew) {
+        await reopenTabs();
       }
+      rememberTabs();
+
+      isLoading = false;
 
       // Start in-process hub watcher (no-op if not linked or watch lock held
       // by an external `tl hub watch`).

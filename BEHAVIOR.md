@@ -82,6 +82,8 @@ If a change needs one of them to be different, ask first.
   stay the way they were, or the same row would be there twice.
 - **The bank's categories become tags if you want them to.** The app suggests it only as
   long as you have no tags at all.
+- **An AI gets a preview first.** Nothing is saved until it asks a second time, and an
+  import can be taken back. On a hub, it can't open files.
 
 ## Tags and rules
 
@@ -125,6 +127,9 @@ If a change needs one of them to be different, ask first.
 - **The demo shows what Treeline can do**: it opens on net worth, with a budget. For that
   it installs those two plugins, which stay when you leave it.
 - Opening the demo again only adds the days since the last time.
+- **The app opens with the tabs you had last time on that computer.** Without any, on net
+  worth, or on the accounts if that plugin isn't there. Never on an empty page.
+- Installing, updating or removing a plugin works right away, without a restart.
 
 ## In general
 

@@ -12,6 +12,7 @@
   import ToastContainer from "./ToastContainer.svelte";
   import UpdateBanner from "./UpdateBanner.svelte";
   import ImportModal from "./ImportModal.svelte";
+  import { importWindow } from "./importWindow.svelte";
   import PendingImportsModal from "./PendingImportsModal.svelte";
   import { Icon } from "../shared";
   import { registry, getDemoMode, enterDemo, leaveDemo, runSync, toast, getAppSetting, activityStore, listPendingImports, pluginUpdatesStore, type PendingImportFile } from "../sdk";
@@ -21,8 +22,6 @@
   let commandPaletteOpen = $state(false);
   let settingsModalOpen = $state(false);
   let settingsInitialSection = $state<"general" | "appearance" | "integrations" | "plugins" | "storage" | "advanced" | "about" | undefined>(undefined);
-  let importModalOpen = $state(false);
-  let droppedFilePath = $state<string | null>(null);
   let isDraggingFile = $state(false);
   let isDemoMode = $state(false);
   let hideDemoBanner = $state(false);
@@ -59,8 +58,7 @@
         if (paths && paths.length > 0) {
           const filePath = paths[0];
           if (filePath.toLowerCase().endsWith(".csv")) {
-            droppedFilePath = filePath;
-            importModalOpen = true;
+            importWindow.open({ file: filePath });
             toast.info("CSV detected", filePath.split(/[\\/]/).pop() || "file");
           } else {
             toast.warning("Unsupported file", "Only CSV files can be imported");
@@ -73,7 +71,7 @@
 
     // Check for pending imports when window regains focus
     appWindow.onFocusChanged(({ payload: focused }) => {
-      if (focused && !importModalOpen && !showPendingImportsModal && !pendingImportsDismissed) {
+      if (focused && !importWindow.request && !showPendingImportsModal && !pendingImportsDismissed) {
         checkPendingImports();
       }
     }).then((unlisten) => {
@@ -106,8 +104,7 @@
 
   function handlePendingImportContinue(filePath: string) {
     showPendingImportsModal = false;
-    droppedFilePath = filePath;
-    importModalOpen = true;
+    importWindow.open({ file: filePath });
   }
 
   async function handleExitDemo() {
@@ -238,7 +235,7 @@
       category: "Data",
       shortcut: "cmd+I",
       execute: () => {
-        importModalOpen = true;
+        importWindow.open();
       },
     });
 
@@ -286,7 +283,7 @@
     // Import: Cmd+I or Ctrl+I (without Shift)
     if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key === "i") {
       e.preventDefault();
-      importModalOpen = true;
+      importWindow.open();
     }
 
     // DevTools: Cmd+Shift+I or Ctrl+Shift+I (toggle)
@@ -348,21 +345,18 @@
   <CommandPalette bind:isOpen={commandPaletteOpen} />
   <SettingsModal isOpen={settingsModalOpen} onClose={() => settingsModalOpen = false} initialSection={settingsInitialSection} />
   <ImportModal
-    open={importModalOpen}
-    onclose={() => {
-      importModalOpen = false;
-      droppedFilePath = null;
-    }}
-    onsuccess={async (batchId) => {
-      importModalOpen = false;
-      droppedFilePath = null;
+    open={importWindow.request !== null}
+    initialFilePath={importWindow.request?.file}
+    initialAccountId={importWindow.request?.account}
+    onclose={() => importWindow.close()}
+    onsuccess={async () => {
+      importWindow.close();
       pendingImportsDismissed = false; // Re-enable checks after successful import
-      toast.success("Import complete", `Batch ${batchId.slice(-8)}`);
+      toast.success("Import complete");
       registry.emit("data:refresh");
       // Check if there are more files to import
       await checkPendingImports();
     }}
-    initialFilePath={droppedFilePath}
   />
   <PendingImportsModal
     open={showPendingImportsModal}

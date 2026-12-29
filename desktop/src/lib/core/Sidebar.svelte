@@ -23,12 +23,14 @@
   // Reactive state
   let sections = $state(registry.sidebarSections);
   let items = $state(registry.sidebarItems);
+  let activeViewId = $state(registry.activeTab?.viewId ?? null); // Highlighted
 
   // Subscribe to registry changes
   $effect(() => {
     return registry.subscribe(() => {
       sections = registry.sidebarSections;
       items = registry.sidebarItems;
+      activeViewId = registry.activeTab?.viewId ?? null;
     });
   });
 
@@ -40,9 +42,6 @@
   function handleItemClick(viewId: string) {
     registry.openView(viewId);
   }
-
-  // Track active view for highlighting
-  let activeViewId = $derived(registry.activeTab?.viewId ?? null);
 </script>
 
 <aside class="sidebar" class:collapsed={isCollapsed}>
@@ -69,7 +68,7 @@
   </div>
 
   <nav class="sidebar-nav">
-    {#each sections as section}
+    {#each sections.filter((s) => getItemsForSection(s.id).length > 0) as section (section.id)}
       <div class="sidebar-section">
         {#if !isCollapsed}
           <div class="section-title">{section.title}</div>

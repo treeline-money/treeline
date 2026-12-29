@@ -24,6 +24,8 @@ export interface AppSettings {
   autoUpdate: boolean;
   lastUpdateCheck?: string | null;
   hasCompletedOnboarding?: boolean;
+  /** The tabs to open the app with. Kept on this computer only. */
+  openTabs?: { views: string[]; active?: string };
   sidebarCollapsed?: boolean;
   hideDemoBanner?: boolean;
   currency?: string;

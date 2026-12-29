@@ -15,6 +15,8 @@ async function updateUntaggedBadge() {
   }
 }
 
+let stopUpdatingBadge = () => {};
+
 export const plugin: Plugin = {
   manifest: {
     id: "transactions",
@@ -49,6 +51,10 @@ export const plugin: Plugin = {
 
     // Update badge on activation and data refresh
     updateUntaggedBadge();
-    registry.on("data:refresh", updateUntaggedBadge);
+    stopUpdatingBadge = registry.on("data:refresh", updateUntaggedBadge);
+  },
+
+  deactivate() {
+    stopUpdatingBadge();
   },
 };

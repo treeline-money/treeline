@@ -46,7 +46,7 @@
   interface Props {
     open: boolean;
     onclose: () => void;
-    onsuccess: (batchId: string) => void;
+    onsuccess: () => void;
     initialAccountId?: string;
     initialFilePath?: string | null;
   }
@@ -54,8 +54,8 @@
   let { open, onclose, onsuccess, initialAccountId, initialFilePath }: Props = $props();
 
   // Step tracking
-  type Step = "account" | "file" | "mapping" | "done";
-  let currentStep = $state<Step>("account");
+  type Step = "file" | "account" | "mapping" | "done";
+  let currentStep = $state<Step>("file");
 
   // Account state
   let accounts = $state<AccountBasicInfo[]>([]);
@@ -204,7 +204,10 @@
   $effect(() => {
     if (open) {
       resetState();
-      loadAccounts();
+      loadAccounts().then(() => {
+        if (!selectedAccount) selectedAccountId = "";
+        return goOn();
+      });
       loadProfiles();
       checkDemoMode();
     }
@@ -352,7 +355,7 @@
   }
 
   function resetState() {
-    currentStep = "account";
+    currentStep = initialFilePath ? "account" : "file";
     selectedAccountId = initialAccountId || "";
     showCreateAccount = false;
     isCreatingAccount = false;
@@ -400,12 +403,6 @@
     isLoadingAccounts = true;
     try {
       accounts = await loadAccountsWithClassification();
-
-      // If initialAccountId is set and valid, skip to file step
-      if (initialAccountId && accounts.some(a => a.id === initialAccountId)) {
-        selectedAccountId = initialAccountId;
-        await proceedToFile();
-      }
     } catch (e) {
       error = errorText(e);
     } finally {
@@ -424,10 +421,11 @@
         today()
       );
 
-      // Refresh accounts and select the new one
+      // It was made for this file, so go on with it.
       await loadAccounts();
       selectedAccountId = accountId;
       showCreateAccount = false;
+      await goOn();
     } catch (e) {
       error = errorText(e);
     } finally {
@@ -435,22 +433,20 @@
     }
   }
 
-  async function proceedToFile() {
-    if (!selectedAccountId) {
-      error = "Please select an account";
-      return;
-    }
+  /** To the next thing that's missing: the file, its account, or how to read it */
+  async function goOn() {
     error = null;
-
-    // A file that was dropped on the app is already chosen.
     if (!filePath) {
       currentStep = "file";
-      return;
-    }
-    try {
-      await openMapping();
-    } catch (e) {
-      error = errorText(e);
+    } else if (!selectedAccountId) {
+      currentStep = "account";
+      showCreateAccount = accounts.length === 0;
+    } else {
+      try {
+        await openMapping();
+      } catch (e) {
+        error = errorText(e);
+      }
     }
   }
 
@@ -558,13 +554,7 @@
 
     filePath = path;
     fileName = path.split(/[\\/]/).pop() || path;
-
-    try {
-      error = null;
-      await openMapping();
-    } catch (e) {
-      error = errorText(e);
-    }
+    await goOn();
   }
 
   function handleSplitAmountsToggle() {
@@ -630,25 +620,21 @@
 
   function handleClose() {
     if (result) {
-      onsuccess(result.batch_id);
+      onsuccess();
     }
     onclose();
   }
 
   function handleChangeFile() {
     filePath = "";
-    headers = [];
-    columnMapping = {};
     preview = null;
-    currentStep = "file";
+    goOn();
   }
 
   function handleChangeAccount() {
-    currentStep = "account";
-    filePath = "";
-    headers = [];
-    columnMapping = {};
+    selectedAccountId = "";
     preview = null;
+    goOn();
   }
 </script>
 
@@ -685,16 +671,32 @@
       </div>
     {/if}
 
-    {#if currentStep === "account"}
-      <!-- Step 1: Select Account -->
+    {#if currentStep === "file"}
+      <!-- Step 1: the file -->
+      <div class="import-step">
+        <p class="step-title">Select File</p>
+        <p class="step-hint">Download your transactions as CSV from your bank's website, then choose the file or drop it here.</p>
+
+        {#if selectedAccount}
+          <p class="preselected-file">Account: <strong>{selectedAccount.name}</strong></p>
+        {/if}
+
+        <button class="file-select-btn" onclick={handleFileSelect}>
+          Select CSV File...
+        </button>
+      </div>
+
+    {:else if currentStep === "account"}
+      <!-- Step 2: its account -->
       <div class="import-step">
         <p class="step-title">Select Account</p>
-        <p class="step-hint">Choose where to import the transactions.</p>
+        <p class="step-hint">Which account is this file from?</p>
 
         {#if filePath}
           <p class="preselected-file">
             <Icon name="file-text" size={12} />
-            Importing: <strong>{fileName}</strong>
+            <strong>{fileName}</strong>
+            <button class="btn-link" onclick={handleChangeFile}>Change</button>
           </p>
         {/if}
 
@@ -704,7 +706,7 @@
           <div class="create-account-form">
             <AddOrUpdateAccountForm
               onsubmit={handleCreateAccount}
-              oncancel={() => showCreateAccount = false}
+              oncancel={() => accounts.length > 0 ? (showCreateAccount = false) : handleChangeFile()}
               isSaving={isCreatingAccount}
             />
           </div>
@@ -735,23 +737,6 @@
         {/if}
       </div>
 
-    {:else if currentStep === "file"}
-      <!-- Step 2: Select File -->
-      <div class="import-step">
-        <div class="selected-account-bar">
-          <span class="label">Account:</span>
-          <span class="value">{selectedAccount?.name}</span>
-          <button class="btn-link" onclick={handleChangeAccount}>Change</button>
-        </div>
-
-        <p class="step-title">Select CSV File</p>
-        <p class="step-hint">Choose a CSV file exported from your bank.</p>
-
-        <button class="file-select-btn" onclick={handleFileSelect}>
-          Select CSV File...
-        </button>
-      </div>
-
     {:else if currentStep === "mapping"}
       <!-- Step 3: Column Mapping -->
       <div class="import-step">
@@ -763,6 +748,7 @@
             <span class="context-classification" class:liability={selectedAccount?.classification === 'liability'}>
               {selectedAccount?.classification === 'liability' ? 'Liability' : 'Asset'}
             </span>
+            <button class="btn-link" onclick={handleChangeAccount}>Change</button>
           </div>
           <div class="context-item">
             <span class="context-label">File:</span>
@@ -1154,7 +1140,7 @@
     {#if currentStep === "account"}
       <button class="btn secondary" onclick={handleClose}>Cancel</button>
       {#if !showCreateAccount}
-        <button class="btn primary" onclick={proceedToFile} disabled={!selectedAccountId}>
+        <button class="btn primary" onclick={goOn} disabled={!selectedAccountId}>
           Continue
         </button>
       {/if}
@@ -1309,8 +1295,7 @@
   }
 
   .account-option.create-new {
-    flex-direction: row;
-    align-items: center;
+    justify-content: flex-start;
     gap: var(--spacing-sm);
     color: var(--accent-primary);
     border-style: dashed;
@@ -1352,25 +1337,6 @@
   }
 
   /* Selected account bar */
-  .selected-account-bar {
-    display: flex;
-    align-items: center;
-    gap: var(--spacing-sm);
-    padding: var(--spacing-sm) var(--spacing-md);
-    background: var(--bg-tertiary);
-    border-radius: 4px;
-    font-size: 13px;
-  }
-
-  .selected-account-bar .label {
-    color: var(--text-muted);
-  }
-
-  .selected-account-bar .value {
-    font-weight: 500;
-    color: var(--text-primary);
-  }
-
   /* File selection */
   .file-select-btn {
     padding: var(--spacing-md) var(--spacing-lg);

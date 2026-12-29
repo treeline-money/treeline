@@ -8,6 +8,13 @@
   let activeTabId = $state<string | null>(registry.activeTab?.id ?? null);
   let views = $state(registry.views);
 
+  // Tabs that have been looked at. The others are loaded when they are, or opening the app
+  // with many tabs would take long.
+  let seen = $state<string[]>([]);
+  $effect(() => {
+    if (activeTabId && !seen.includes(activeTabId)) seen.push(activeTabId);
+  });
+
   // Track mount containers and cleanup functions for external plugins
   let mountContainers = $state<Record<string, HTMLDivElement | null>>({});
   let cleanupFunctions: Record<string, (() => void) | null> = {};
@@ -144,7 +151,7 @@
       {@const view = getView(tab)}
       {@const isActive = tab.id === activeTabId}
 
-      {#if view}
+      {#if view && (isActive || seen.includes(tab.id))}
         <div class="tab-content" class:active={isActive} class:hidden={!isActive}>
           {#if view.component}
             <!-- Core plugin with Svelte component -->

@@ -12,8 +12,8 @@ Most banks let you download transaction history as CSV files.
 ### Desktop App
 
 1. Download a CSV from your bank's website
-2. Drag the file onto Treeline, or click **Import** in the toolbar
-3. Select the target account (or create a new one)
+2. Drag the file onto Treeline, or press `Cmd+I` (or `Ctrl+I`) and select it
+3. Select the account it's from, or create a new one
 4. Check the preview and click **Import**
 
 ### CLI
@@ -25,6 +25,10 @@ tl import bank_export.csv --account "Checking"
 Preview first with `--dry-run`, use `--json` for scripted workflows. See the full [CLI reference](/cli/) for all flags.
 
 Treeline works out by itself where a file starts, which column is which, how it writes numbers, and whether purchases need their signs turned around. If it gets something wrong, or leaves it open, choose it in the desktop app or with CLI flags like `--date-column` and `--amount-column`.
+
+### With your AI
+
+If you've [connected your AI](/ai-agents/), give it the file and say which account it's from. It shows you a preview before it imports anything.
 
 ### Categories
 

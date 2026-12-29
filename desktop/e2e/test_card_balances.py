@@ -41,9 +41,11 @@ def test_importing(app):
     click(driver, ".modal-overlay button", "Create")
     new_card(driver, "Amex", "$1,234.56")
     click(driver, ".form-actions .btn-primary")
-    wait_text(driver, ".account-option", "Amex")
+    wait_text(driver, ".context-bar", "Amex")
     assert saved(app, "Amex") == [-1234.56]
 
+    # The wrong one after all
+    click_button(driver, "Change", within=".context-item")
     click(driver, ".account-option", "Visa")
     click_button(driver, "Continue", within=MODAL)
     wait_text(driver, ".anchor-balance-section", OWED)
