@@ -739,6 +739,8 @@ class Family:
             place.old = bool(old)
             # That came in the same version as this option.
             place.knows_files = not old or "--preview" in place.tl("query", "--help")
+            # Versions before that made everything dollars.
+            place.knows_currencies = not old or "--currency " in place.tl("import", "--help")
         self.last_import = None
         self.home = False  # At the end, when nothing gets interrupted anymore
 
@@ -819,7 +821,7 @@ class Family:
                 "date": str(day), "posted": str(day), "tags": [], "deleted": None, "parent": None, "lf_id": None,
                 "batch": None, "fingerprint": None, "auto": False, **more}
 
-    def after_bank_sync(self, state, old=False):
+    def after_bank_sync(self, state, knows_currencies=True):
         state = copy.deepcopy(state)
         modes = state["banks"][self.bank.provider]["accounts"]
         numbers = {a["lf_id"]: i for i, a in state["accounts"].items() if a["lf_id"]}
@@ -837,7 +839,7 @@ class Family:
                 before = state["accounts"][numbers[number]]
                 # Older versions made it dollars when the bank didn't say.
                 before.update(name=account["name"], institution="First Bank",
-                              currency=self.bank.known_currency(number, "USD" if old else before["currency"]))
+                              currency=self.bank.known_currency(number, before["currency"] if knows_currencies else "USD"))
             if self.bank.is_down(number) and self.bank.provider == "lunchflow":
                 continue
             state["balances"][f"?{number}"] = {"id": f"?{number}", "account": numbers[number], "source": "sync",
@@ -853,7 +855,7 @@ class Family:
     def bank_sync(self, place):
         if self.bank.provider not in place.books["banks"]:
             return
-        expected = self.after_bank_sync(place.books, place.old)
+        expected = self.after_bank_sync(place.books, place.knows_currencies)
         sync = (lambda k: place.tool("sync", k)) if place is self.hub else (lambda k: place.tl("sync", "--json", kill_after=k))
         # Interrupted, it may have part of it. The next sync gets the rest.
         said = self.do(place, "syncs with the bank", sync, lambda _: expected, whole=False)
@@ -1093,7 +1095,7 @@ class Family:
                 after["accounts"]["?a"] = {"id": "?a", "name": "Paper", "nickname": None, "type": None, "classification": "asset",
                                            "institution": None, "manual": True, "lf_id": None,
                                            # Older versions didn't look at Settings.
-                                           "currency": "USD" if place.old else self.currency}
+                                           "currency": self.currency if place.knows_currencies else "USD"}
             there = collections.Counter(self.fingerprints.get(t["fingerprint"]) for t in after["transactions"].values()
                                         if t["fingerprint"] and t["account"] == account)
             batch = json.loads(out)["batch_id"] if out else "?"
@@ -1411,7 +1413,7 @@ class Family:
 
     def update(self, place):
         self.note(f"{place.name}: updates to the new version")
-        place.old, place.knows_files, place.tl_path = False, True, self.tl
+        place.old, place.knows_files, place.knows_currencies, place.tl_path = False, True, True, self.tl
         if place is self.hub:
             place.server.terminate()
             place.server.wait(30)
