@@ -1,8 +1,17 @@
-"""Importing a European CSV: the app asks for the right number format."""
+"""Importing a European CSV: the number format is found, and a wrong one pointed out."""
 
 from helpers import click, click_button, fill, wait_gone, wait_text
 
 SEED = {"imports": ["european.csv"]}
+
+
+def choose_format(driver, value):
+    # The WebDriver plugin can't pick from a dropdown.
+    driver.execute_script(
+        "const e = document.getElementById('number-format'); e.value = arguments[0];"
+        "e.dispatchEvent(new Event('change', {bubbles: true}))",
+        value,
+    )
 
 
 def test_a_wrong_number_format_is_pointed_out(app):
@@ -15,14 +24,12 @@ def test_a_wrong_number_format_is_pointed_out(app):
     wait_text(driver, ".import-body", "Checking")
     click_button(driver, "Continue", within=".modal-overlay")
 
+    wait_text(driver, ".preview-table", "Rent")
+    choose_format(driver, "us")
     error = wait_text(driver, ".import-error", "None of the rows can be read").text
     assert "Line 2" in error and "Try another one under Format" in error
 
-    # The WebDriver plugin can't pick from a dropdown.
-    driver.execute_script(
-        "const e = document.getElementById('number-format'); e.value = 'eu';"
-        "e.dispatchEvent(new Event('change', {bubbles: true}))"
-    )
+    choose_format(driver, "eu")
     wait_text(driver, ".preview-table", "Rent")
     wait_gone(driver, ".import-error")
     click_button(driver, "Import", within=".modal-actions")

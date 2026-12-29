@@ -21,7 +21,7 @@
     enablePlugin,
     disablePlugin,
     getDemoMode,
-    disableDemo,
+    leaveDemo,
     getImportProfiles,
     deleteImportProfile,
     getAccountProfileMappings,
@@ -554,15 +554,9 @@
   async function handleExitDemoMode() {
     isExitingDemo = true;
     try {
-      await disableDemo();
-      isDemoMode = false;
-      toast.success("Demo mode disabled", "Restart to load your real data");
-      // Close modal and notify Shell to show restart banner
-      onClose();
-      registry.emit("demo:exitPending");
+      await leaveDemo();
     } catch (e) {
       toast.error("Failed to exit demo mode", errorText(e));
-    } finally {
       isExitingDemo = false;
     }
   }

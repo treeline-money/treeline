@@ -1,68 +1,54 @@
 <script lang="ts">
+  import { invoke } from "@tauri-apps/api/core";
   import { Icon } from "../shared";
-  import { enableDemo, setAppSetting, toast } from "../sdk";
+  import { enterDemo, installPlugin, setAppSetting, toast } from "../sdk";
   import { errorText } from "../shared/errors";
 
+  type Start = "settings" | "import" | "manual";
+
   interface Props {
-    onComplete: (action?: "settings" | "import" | "manual") => void;
+    onComplete: (action: Start) => void;
   }
 
   let { onComplete }: Props = $props();
 
-  let isLoading = $state(false);
-  let loadingAction = $state<"demo" | "bank" | "import" | "manual" | null>(null);
+  let loadingAction = $state<Start | "demo" | null>(null);
+  let isLoading = $derived(loadingAction !== null);
+
+  /** What the demo opens with. They stay installed afterwards. */
+  const DEMO_PLUGINS = ["net-worth", "budget"];
+
+  async function installDemoPlugins() {
+    const installed = await invoke<{ manifest: { id: string } }[]>("discover_plugins");
+    const missing = DEMO_PLUGINS.filter((id) => !installed.some((p) => p.manifest.id === id));
+    const install = Promise.allSettled(
+      missing.map((id) => installPlugin(`https://github.com/treeline-money/plugin-${id}`))
+    );
+    // Without internet the demo works too, just without them.
+    await Promise.race([install, new Promise((done) => setTimeout(done, 15_000))]);
+  }
 
   async function handleTryDemo() {
-    isLoading = true;
     loadingAction = "demo";
     try {
-      toast.info("Setting up demo...", "Loading sample data");
-      await enableDemo();
-      await setAppSetting("hasCompletedOnboarding", true);
-      toast.success("Demo mode enabled", "Explore with sample data");
-      onComplete();
+      await installDemoPlugins().catch((e) => console.error("Failed to install the demo's plugins:", e));
+      // This window comes back after the demo: there's still no data then.
+      await enterDemo();
     } catch (e) {
       toast.error("Failed to enable demo", errorText(e));
-      isLoading = false;
       loadingAction = null;
     }
   }
 
-  async function handleConnectBank() {
-    isLoading = true;
-    loadingAction = "bank";
+  async function start(action: Start) {
+    loadingAction = action;
     try {
-      await setAppSetting("hasCompletedOnboarding", true);
-      onComplete("settings");
+      // Until there's an account, this window comes back the next time. Not for
+      // somebody who wants to look around first.
+      if (action === "manual") await setAppSetting("hasCompletedOnboarding", true);
+      onComplete(action);
     } catch (e) {
       toast.error("Failed to save settings", errorText(e));
-      isLoading = false;
-      loadingAction = null;
-    }
-  }
-
-  async function handleImportData() {
-    isLoading = true;
-    loadingAction = "import";
-    try {
-      await setAppSetting("hasCompletedOnboarding", true);
-      onComplete("import");
-    } catch (e) {
-      toast.error("Failed to save settings", errorText(e));
-      isLoading = false;
-      loadingAction = null;
-    }
-  }
-
-  async function handleStartManual() {
-    isLoading = true;
-    loadingAction = "manual";
-    try {
-      await setAppSetting("hasCompletedOnboarding", true);
-      onComplete("manual");
-    } catch (e) {
-      toast.error("Failed to save settings", errorText(e));
-      isLoading = false;
       loadingAction = null;
     }
   }
@@ -84,7 +70,7 @@
       <div class="options">
         <button
           class="option-card"
-          onclick={handleConnectBank}
+          onclick={() => start("settings")}
           disabled={isLoading}
         >
           <div class="option-icon">
@@ -94,7 +80,7 @@
             <h3>Connect Bank</h3>
             <p>Automatically sync transactions via SimpleFIN</p>
           </div>
-          {#if loadingAction === "bank"}
+          {#if loadingAction === "settings"}
             <div class="option-loading">
               <div class="spinner"></div>
             </div>
@@ -105,7 +91,7 @@
 
         <button
           class="option-card"
-          onclick={handleImportData}
+          onclick={() => start("import")}
           disabled={isLoading}
         >
           <div class="option-icon">
@@ -126,7 +112,7 @@
 
         <button
           class="option-card"
-          onclick={handleStartManual}
+          onclick={() => start("manual")}
           disabled={isLoading}
         >
           <div class="option-icon">

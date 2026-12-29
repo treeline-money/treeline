@@ -360,31 +360,32 @@ export async function getDemoMode(): Promise<boolean> {
   return invoke<boolean>("get_demo_mode");
 }
 
-/**
- * Set demo mode (requires window reload to take effect)
- */
-export async function setDemoMode(enabled: boolean): Promise<void> {
-  await invoke("set_demo_mode", { enabled });
-}
+/** Remembers across the reload that the demo was just entered */
+const DEMO_ENTERED = "demoEntered";
 
 /**
- * Enable demo mode (sets up demo integration and syncs demo data)
+ * Switch to the sample data. The app starts over: the demo has a database of its own,
+ * and plugins set up their tables when they load.
  */
-export async function enableDemo(): Promise<void> {
+export async function enterDemo(): Promise<void> {
   await withActivity("Enabling demo mode", async () => {
     await invoke("enable_demo");
   });
-  // rust-core modifies config directly, so invalidate our cache
-  invalidateSettingsCache();
+  sessionStorage.setItem(DEMO_ENTERED, "true");
+  window.location.reload();
 }
 
-/**
- * Disable demo mode
- */
-export async function disableDemo(): Promise<void> {
+/** Back to your own data */
+export async function leaveDemo(): Promise<void> {
   await invoke("disable_demo");
-  // rust-core modifies config directly, so invalidate our cache
-  invalidateSettingsCache();
+  window.location.reload();
+}
+
+/** True once after `enterDemo` */
+export function justEnteredDemo(): boolean {
+  const entered = sessionStorage.getItem(DEMO_ENTERED) !== null;
+  sessionStorage.removeItem(DEMO_ENTERED);
+  return entered;
 }
 
 // ============================================================================
@@ -491,6 +492,8 @@ export interface ImportColumnMapping {
   creditColumn?: string;
   /** Optional running balance column - creates balance snapshots when imported */
   balanceColumn?: string;
+  /** Optional column whose text becomes a tag */
+  categoryColumn?: string;
 }
 
 export type NumberFormat = "us" | "eu" | "eu_space";
@@ -532,6 +535,7 @@ export interface ImportPreviewResult {
     description: string | null;
     amount: number;
     balance: number | null;
+    tags: string[];
   }>;
 }
 
@@ -560,16 +564,48 @@ export async function pickCsvFile(): Promise<string | null> {
   return result;
 }
 
+/** How to read a file, as far as it tells by itself */
+export interface ImportSuggestion {
+  headers: string[];
+  skipRows: number;
+  columns: ImportColumnMapping;
+  numberFormat: NumberFormat;
+  flipSigns: boolean;
+  debitNegative: boolean;
+}
+
 /**
- * Get CSV column headers for mapping UI
- * @param filePath Path to the CSV file
- * @param skipRows Number of rows to skip before the header row (default: 0)
+ * Work out how to read a file for an account
+ * @param skipRows Lines above the headers. Worked out too if it's not given.
  */
-export async function getCsvHeaders(
+export async function suggestImport(
   filePath: string,
-  skipRows: number = 0
-): Promise<string[]> {
-  return invoke<string[]>("get_csv_headers", { filePath, skipRows });
+  accountId: string,
+  skipRows?: number
+): Promise<ImportSuggestion> {
+  const found = await invoke<{
+    headers: string[];
+    skip_rows: number;
+    columns: Partial<Record<"date" | "amount" | "description" | "debit" | "credit" | "balance" | "category", string>>;
+    number_format: NumberFormat;
+    signs: { flip_signs: boolean; debit_negative: boolean };
+  }>("suggest_import", { filePath, accountId, skipRows });
+  return {
+    headers: found.headers,
+    skipRows: found.skip_rows,
+    columns: {
+      dateColumn: found.columns.date,
+      amountColumn: found.columns.amount,
+      descriptionColumn: found.columns.description,
+      debitColumn: found.columns.debit,
+      creditColumn: found.columns.credit,
+      balanceColumn: found.columns.balance,
+      categoryColumn: found.columns.category,
+    },
+    numberFormat: found.number_format,
+    flipSigns: found.signs.flip_signs,
+    debitNegative: found.signs.debit_negative,
+  };
 }
 
 function importCsv<T>(csv: CsvImport, preview: boolean): Promise<T> {
@@ -585,7 +621,7 @@ export async function importCsvPreview(csv: CsvImport): Promise<ImportPreviewRes
     unreadable: number;
     first_unreadable?: UnreadableRow;
     balance_changes?: { date: string; existing: string; existing_source: string | null; balance: string | null }[];
-    transactions: { date: string; description: string | null; amount: string; balance?: string }[];
+    transactions: { date: string; description: string | null; amount: string; balance?: string; tags?: string[] }[];
   }>(csv, true);
   const balance = (text?: string | null) => (text == null ? null : Number(text));
   return {
@@ -600,6 +636,7 @@ export async function importCsvPreview(csv: CsvImport): Promise<ImportPreviewRes
       ...row,
       amount: Number(row.amount),
       balance: balance(row.balance),
+      tags: row.tags ?? [],
     })),
   };
 }
@@ -627,6 +664,8 @@ export interface ImportProfileColumnMappings {
   credit?: string;
   /** Optional running balance column - creates balance snapshots when imported */
   balance?: string;
+  /** Optional column whose text becomes a tag */
+  category?: string;
 }
 
 export interface ImportProfileOptions {

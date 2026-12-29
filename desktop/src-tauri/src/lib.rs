@@ -20,8 +20,8 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use treeline_core::config::ColumnMappings;
 use treeline_core::services::{
     AccountFields, AccountMode, AccountService, BackfillExecuteResult, BackupService,
-    BalanceService, BalanceSnapshotPreview, DemoService, EncryptionService, ImportOptions,
-    ImportResult, ImportService, KeychainService, NumberFormat, PluginService, RuleFields,
+    BalanceService, BalanceSnapshotPreview, CsvLayout, DemoService, EncryptionService, ImportOptions,
+    ImportResult, ImportService, KeychainService, NumberFormat, PluginService, RuleFields, Signs,
     SplitPart, SyncService, TagChange, TagService, TransactionFields, TransactionService,
 };
 use treeline_core::{DuckDbRepository, Transaction, TreelineContext};
@@ -899,24 +899,6 @@ fn get_demo_mode() -> bool {
     }
 }
 
-/// Set demo mode in settings.json (shared with CLI)
-#[tauri::command]
-fn set_demo_mode(enabled: bool) -> Result<(), String> {
-    let treeline_dir = get_treeline_dir()?;
-
-    // Ensure directory exists
-    if !treeline_dir.exists() {
-        fs::create_dir_all(&treeline_dir)
-            .map_err(|e| format!("Failed to create treeline directory: {}", e))?;
-    }
-
-    treeline_core::files::change_settings(&treeline_dir, |settings| {
-        treeline_core::files::object(settings, "app")
-            .insert("demoMode".to_string(), JsonValue::Bool(enabled));
-    })
-    .map_err(|e| format!("{:#}", e))
-}
-
 /// Run sync using treeline-core SyncService directly
 /// Uses spawn_blocking to avoid blocking the UI thread
 /// Creates a backup before syncing to protect against sync issues
@@ -1119,6 +1101,7 @@ struct CsvImport {
     debit_column: Option<String>,
     credit_column: Option<String>,
     balance_column: Option<String>,
+    category_column: Option<String>,
     flip_signs: bool,
     debit_negative: bool,
     skip_rows: u32,
@@ -1145,6 +1128,7 @@ async fn import_csv(
             debit: import.debit_column,
             credit: import.credit_column,
             balance: import.balance_column,
+            category: import.category_column,
         };
         let options = ImportOptions {
             flip_signs: import.flip_signs,
@@ -1371,15 +1355,49 @@ async fn pick_csv_file(app: AppHandle) -> Result<Option<String>, String> {
 // CSV Utilities (extracted for testability)
 // ============================================================================
 
-/// Get CSV headers for column mapping
-/// Supports skip_rows to skip leading non-header rows (e.g., bank letterhead)
+/// What the import window fills in by itself
+#[derive(Serialize)]
+struct ImportSuggestion {
+    #[serde(flatten)]
+    layout: CsvLayout,
+    signs: Signs,
+}
+
+/// Work out how to read a file for an account. `skip_rows` too, unless it's given.
 #[tauri::command]
-async fn get_csv_headers(file_path: String, skip_rows: Option<u32>) -> Result<Vec<String>, String> {
-    treeline_core::services::import::read_headers(
-        std::path::Path::new(&file_path),
-        skip_rows.unwrap_or(0),
-    )
-    .map_err(|e| e.to_string())
+async fn suggest_import(
+    file_path: String,
+    account_id: String,
+    skip_rows: Option<u32>,
+    encryption_state: State<'_, EncryptionState>,
+    context_state: State<'_, TreelineContextState>,
+) -> Result<ImportSuggestion, String> {
+    let treeline_dir = get_treeline_dir()?;
+    in_core(&encryption_state, &context_state, move |repository| {
+        let path = std::path::Path::new(&file_path);
+        let layout = CsvLayout::read(path, skip_rows).map_err(|e| format!("{:#}", e))?;
+        let columns = &layout.columns;
+        let mappings = ColumnMappings {
+            date: columns.date.clone().unwrap_or_default(),
+            amount: columns.amount.clone().unwrap_or_default(),
+            description: columns.description.clone(),
+            debit: columns.debit.clone(),
+            credit: columns.credit.clone(),
+            ..Default::default()
+        };
+        // Without a date or an amount there's nothing to go by yet.
+        let signs = ImportService::new(repository, treeline_dir)
+            .detect_signs(
+                path,
+                &account_id,
+                &mappings,
+                layout.skip_rows,
+                layout.number_format,
+            )
+            .unwrap_or_default();
+        Ok::<_, String>(ImportSuggestion { layout, signs })
+    })
+    .await
 }
 
 // ============================================================================
@@ -3481,7 +3499,6 @@ pub fn run() {
             write_plugin_state,
             run_sync,
             get_demo_mode,
-            set_demo_mode,
             enable_demo,
             disable_demo,
             install_plugin,
@@ -3508,7 +3525,7 @@ pub fn run() {
             split_transaction,
             unsplit_transaction,
             pick_csv_file,
-            get_csv_headers,
+            suggest_import,
             list_pending_imports,
             move_imported_file,
             setup_simplefin,

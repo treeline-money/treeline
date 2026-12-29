@@ -47,7 +47,6 @@ def test_importing(app):
     click(driver, ".account-option", "Visa")
     click_button(driver, "Continue", within=MODAL)
     wait_text(driver, ".anchor-balance-section", OWED)
-    click(driver, ".format-checkboxes label", "Flip signs")  # charges in this file are negative already
     fill(driver, "#anchor-balance", "425")
     wait_text(driver, ".preview-body .preview-balance", "-$425.00")
     click_button(driver, "Import", within=".modal-actions")

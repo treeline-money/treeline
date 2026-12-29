@@ -201,9 +201,9 @@
         };
       });
 
-      // Auto-select first account if none selected
-      if (!selectedAccountId && accounts.length > 0) {
-        selectedAccountId = accounts[0].account_id;
+      // The first one in the list, if none is selected yet
+      if (accounts.length > 0) {
+        handleSelectAccount(selectedAccountId ?? allAccountsList[0].account_id);
       }
     } catch (e) {
       showToast({ type: "error", title: "Failed to load accounts", message: errorText(e) });
@@ -293,7 +293,7 @@
       showAddModal = false;
       showToast({ type: "success", title: "Account created" });
       await loadAccounts();
-      selectedAccountId = accountId;
+      handleSelectAccount(accountId);
       registry.emit("data:refresh");
     } catch (e) {
       showToast({ type: "error", title: "Failed to create account", message: errorText(e) });

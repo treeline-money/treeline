@@ -252,6 +252,9 @@ pub struct ColumnMappings {
     /// Optional running balance column for balance snapshots
     #[serde(default)]
     pub balance: Option<String>,
+    /// Optional column whose text becomes a tag
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
 }
 
 impl Default for ColumnMappings {
@@ -263,6 +266,7 @@ impl Default for ColumnMappings {
             credit: None,
             debit: None,
             balance: None,
+            category: None,
         }
     }
 }

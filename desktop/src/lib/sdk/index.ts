@@ -75,9 +75,9 @@ export {
   isSyncNeeded,
   lastSyncDay,
   getDemoMode,
-  setDemoMode,
-  enableDemo,
-  disableDemo,
+  enterDemo,
+  leaveDemo,
+  justEnteredDemo,
   // Plugin enable/disable
   isPluginDisabled,
   getDisabledPlugins,
@@ -88,7 +88,7 @@ export {
   backfillExecute,
   // CSV Import
   pickCsvFile,
-  getCsvHeaders,
+  suggestImport,
   importCsvPreview,
   importCsvExecute,
   undoImport,

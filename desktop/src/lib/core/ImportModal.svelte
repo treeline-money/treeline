@@ -16,7 +16,7 @@
   } from "../shared";
   import {
     pickCsvFile,
-    getCsvHeaders,
+    suggestImport,
     importCsvPreview,
     importCsvExecute,
     undoImport,
@@ -74,6 +74,9 @@
   let skipRows = $state(0);
   let numberFormat = $state<NumberFormat>("us");
   let useSplitAmounts = $state(false); // Toggle for debit/credit mode
+  // The column with the bank's categories, and whether they become tags
+  let categoryColumn = $state("");
+  let categoriesAsTags = $state(false);
   let preview = $state<ImportPreviewResult | null>(null);
   let result = $state<ImportExecuteResult | null>(null);
   let error = $state<string | null>(null);
@@ -164,6 +167,12 @@
     (preview?.preview?.some(txn => txn.balance != null) ?? false)
   );
 
+  // A card's file in an account that isn't a liability, for example. A few rows don't tell.
+  let nearlyAllIncome = $derived.by(() => {
+    const amounts = preview?.preview.map((txn) => txn.amount) ?? [];
+    return amounts.length >= 5 && amounts.filter((amount) => amount > 0).length >= amounts.length * 0.8;
+  });
+
   function formatDate(dateStr: string): string {
     return dayToDate(dateStr).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
   }
@@ -195,12 +204,7 @@
   $effect(() => {
     if (open) {
       resetState();
-      loadAccounts().then(() => {
-        // If we have an initial file path (from drag-drop), load it automatically
-        if (initialFilePath) {
-          loadInitialFile();
-        }
-      });
+      loadAccounts();
       loadProfiles();
       checkDemoMode();
     }
@@ -215,15 +219,28 @@
     }
   }
 
+  /** Fill in what the file says by itself. `rows` are the lines above its headers. */
+  async function readFile(rows?: number) {
+    const found = await suggestImport(filePath, selectedAccountId, rows);
+    const { categoryColumn: category, ...columns } = found.columns;
+    headers = found.headers;
+    skipRows = found.skipRows;
+    columnMapping = columns;
+    useSplitAmounts = !!(columns.debitColumn || columns.creditColumn);
+    flipSigns = found.flipSigns;
+    debitNegative = found.debitNegative;
+    numberFormat = found.numberFormat;
+    categoryColumn = category ?? "";
+  }
+
   async function applyProfile(profileName: string) {
     if (!profileName) {
-      // Re-run auto-detection when switching back to "Auto-detect"
+      // Back to "Auto-detect"
       selectedProfile = "";
-      if (headers.length > 0) {
-        columnMapping = autoDetectColumns(headers);
-        flipSigns = false;
-        debitNegative = false;
-        useSplitAmounts = !!(columnMapping.debitColumn || columnMapping.creditColumn);
+      try {
+        await readFile();
+      } catch (e) {
+        error = errorText(e);
       }
       return;
     }
@@ -247,15 +264,15 @@
         debitNegative = profile.options.debitNegative || false;
         skipRows = profile.options.skipRows || 0;
         numberFormat = profile.options.numberFormat || "us";
+        categoriesAsTags = !!profile.columnMappings.category;
         selectedProfile = profileName;
 
-        // Re-fetch headers if skipRows changed
-        if (filePath && profile.options.skipRows) {
-          try {
-            headers = await getCsvHeaders(filePath, profile.options.skipRows);
-          } catch (e) {
-            console.error("Failed to re-fetch headers with skip rows:", e);
-          }
+        try {
+          const found = await suggestImport(filePath, selectedAccountId, skipRows);
+          headers = found.headers;
+          categoryColumn = profile.columnMappings.category || (found.columns.categoryColumn ?? "");
+        } catch (e) {
+          console.error("Failed to read the file with this profile:", e);
         }
       }
     } catch (e) {
@@ -263,27 +280,26 @@
     }
   }
 
-  /**
-   * Load and apply the account's mapped profile, or apply liability default.
-   * This is the single source of truth for profile application when entering the mapping step.
-   */
-  async function loadAndApplyAccountProfile() {
-    if (!selectedAccountId) return;
+  /** Show the chosen file, read with the account's own profile if it has one. */
+  async function openMapping() {
+    await readFile();
+    currentStep = "mapping";
+    // For somebody without any tags the bank's categories are a start. Others have
+    // their own, and shouldn't get more without asking.
+    categoriesAsTags = !!categoryColumn && !(await hasTags());
 
-    // Load the account's mapped profile
     try {
       accountMappedProfile = await getAccountProfileMapping(selectedAccountId);
     } catch (e) {
       console.error("Failed to load account profile mapping:", e);
       accountMappedProfile = null;
     }
+    if (accountMappedProfile) await applyProfile(accountMappedProfile);
+  }
 
-    // Apply the profile, or fall back to liability default
-    if (accountMappedProfile) {
-      await applyProfile(accountMappedProfile);
-    } else if (selectedAccount?.classification === 'liability') {
-      flipSigns = true;
-    }
+  async function hasTags(): Promise<boolean> {
+    const { rows } = await executeQuery("SELECT 1 FROM sys_transactions WHERE len(tags) > 0 LIMIT 1");
+    return rows.length > 0;
   }
 
   async function handleSaveProfile() {
@@ -302,6 +318,7 @@
           debit: columnMapping.debitColumn,
           credit: columnMapping.creditColumn,
           balance: columnMapping.balanceColumn,
+          category: categoriesAsTags ? categoryColumn : undefined,
         },
         {
           flipSigns,
@@ -334,24 +351,6 @@
     }
   }
 
-  async function loadInitialFile() {
-    if (!initialFilePath) return;
-
-    try {
-      headers = await getCsvHeaders(initialFilePath);
-      columnMapping = autoDetectColumns(headers);
-      useSplitAmounts = !!(columnMapping.debitColumn || columnMapping.creditColumn);
-      // If we have both account and file ready, skip to mapping
-      // Otherwise stay on account selection
-      if (selectedAccountId) {
-        currentStep = "mapping";
-        await loadAndApplyAccountProfile();
-      }
-    } catch (e) {
-      error = errorText(e);
-    }
-  }
-
   function resetState() {
     currentStep = "account";
     selectedAccountId = initialAccountId || "";
@@ -372,6 +371,8 @@
     skipRows = 0;
     numberFormat = "us";
     useSplitAmounts = false;
+    categoryColumn = "";
+    categoriesAsTags = false;
     preview = null;
     result = null;
     error = null;
@@ -401,7 +402,6 @@
       accounts = await loadAccountsWithClassification();
 
       // If initialAccountId is set and valid, skip to file step
-      // Use proceedToFile() to ensure account's mapped profile is loaded
       if (initialAccountId && accounts.some(a => a.id === initialAccountId)) {
         selectedAccountId = initialAccountId;
         await proceedToFile();
@@ -442,12 +442,15 @@
     }
     error = null;
 
-    // If file is already loaded (from drag-drop), skip to mapping
-    if (filePath && headers.length > 0) {
-      currentStep = "mapping";
-      await loadAndApplyAccountProfile();
-    } else {
+    // A file that was dropped on the app is already chosen.
+    if (!filePath) {
       currentStep = "file";
+      return;
+    }
+    try {
+      await openMapping();
+    } catch (e) {
+      error = errorText(e);
     }
   }
 
@@ -460,6 +463,7 @@
       const _flip = flipSigns;
       const _debit = debitNegative;
       const _format = numberFormat;
+      const _tags = categoriesAsTags;
       const _anchorBalance = statementBalance;
       const _anchorDate = statementBalanceDate;
       debouncedPreview();
@@ -494,6 +498,7 @@
       filePath,
       accountId,
       ...columnMapping,
+      categoryColumn: categoriesAsTags ? categoryColumn : undefined,
       flipSigns,
       debitNegative,
       skipRows,
@@ -540,9 +545,8 @@
     if (!filePath) return;
 
     try {
-      headers = await getCsvHeaders(filePath, skipRows);
-      columnMapping = autoDetectColumns(headers);
-      useSplitAmounts = !!(columnMapping.debitColumn || columnMapping.creditColumn);
+      error = null;
+      await readFile(skipRows || 0);
     } catch (e) {
       error = errorText(e);
     }
@@ -556,71 +560,11 @@
     fileName = path.split(/[\\/]/).pop() || path;
 
     try {
-      headers = await getCsvHeaders(path, skipRows);
-      columnMapping = autoDetectColumns(headers);
-      useSplitAmounts = !!(columnMapping.debitColumn || columnMapping.creditColumn);
-      currentStep = "mapping";
-      await loadAndApplyAccountProfile();
+      error = null;
+      await openMapping();
     } catch (e) {
       error = errorText(e);
     }
-  }
-
-  function autoDetectColumns(headers: string[]): ImportColumnMapping {
-    const mapping: ImportColumnMapping = {};
-    const lowerHeaders = headers.map((h) => h.toLowerCase());
-
-    // Date detection
-    const datePatterns = ["date", "transaction date", "posted", "trans date"];
-    for (const pattern of datePatterns) {
-      const idx = lowerHeaders.findIndex((h) => h.includes(pattern));
-      if (idx >= 0) {
-        mapping.dateColumn = headers[idx];
-        break;
-      }
-    }
-
-    // Description detection
-    const descPatterns = ["description", "desc", "memo", "narrative", "details"];
-    for (const pattern of descPatterns) {
-      const idx = lowerHeaders.findIndex((h) => h.includes(pattern));
-      if (idx >= 0) {
-        mapping.descriptionColumn = headers[idx];
-        break;
-      }
-    }
-
-    // Amount detection
-    const amountPatterns = ["amount", "total"];
-    for (const pattern of amountPatterns) {
-      const idx = lowerHeaders.findIndex(
-        (h) => h.includes(pattern) && !h.includes("debit") && !h.includes("credit")
-      );
-      if (idx >= 0) {
-        mapping.amountColumn = headers[idx];
-        break;
-      }
-    }
-
-    // Debit/Credit detection
-    if (!mapping.amountColumn) {
-      const debitIdx = lowerHeaders.findIndex((h) => h.includes("debit"));
-      const creditIdx = lowerHeaders.findIndex((h) => h.includes("credit"));
-      if (debitIdx >= 0) mapping.debitColumn = headers[debitIdx];
-      if (creditIdx >= 0) mapping.creditColumn = headers[creditIdx];
-    }
-
-    // Balance detection (running balance / balance after transaction)
-    const balancePatterns = ["balance", "saldo", "running"];
-    for (const pattern of balancePatterns) {
-      const idx = lowerHeaders.findIndex((h) => h.includes(pattern));
-      if (idx >= 0) {
-        mapping.balanceColumn = headers[idx];
-        break;
-      }
-    }
-
-    return mapping;
   }
 
   function handleSplitAmountsToggle() {
@@ -953,6 +897,13 @@
                 <input type="checkbox" bind:checked={debitNegative} />
                 Negate debits <span class="checkbox-hint">(if debits show as positive)</span>
               </label>
+              {#if categoryColumn}
+                <label class="checkbox-label">
+                  <input type="checkbox" bind:checked={categoriesAsTags} />
+                  Use the bank's categories as tags
+                  <span class="checkbox-hint">(from "{categoryColumn}")</span>
+                </label>
+              {/if}
             </div>
           </div>
         </div>
@@ -1071,6 +1022,12 @@
                   </div>
                 </div>
               {/if}
+              {#if nearlyAllIncome}
+                <p class="unreadable">
+                  Nearly all of these count as income. If they're purchases, change
+                  "{useSplitAmounts ? "Negate debits" : "Flip signs"}" above.
+                </p>
+              {/if}
               <div class="preview-table" class:with-balance={showBalanceInPreview}>
                 <div class="preview-row header">
                   <span class="preview-date">Date</span>
@@ -1084,7 +1041,10 @@
                   {#each preview.preview.slice(0, 100) as txn}
                     <div class="preview-row">
                       <span class="preview-date">{txn.date}</span>
-                      <span class="preview-desc">{txn.description || ""}</span>
+                      <span class="preview-desc">
+                        {txn.description || ""}
+                        {#each txn.tags as tag}<span class="preview-tag">{tag}</span>{/each}
+                      </span>
                       <span class="preview-amount" class:negative={txn.amount < 0}>
                         {formatInCurrency(txn.amount, currency)}
                       </span>
@@ -1822,6 +1782,15 @@
 
   .checkbox-label input {
     margin: 0;
+  }
+
+  .preview-tag {
+    margin-left: var(--spacing-xs);
+    padding: 1px 6px;
+    font-size: 11px;
+    background: var(--accent-primary);
+    color: var(--bg-primary);
+    border-radius: 3px;
   }
 
   .checkbox-hint {

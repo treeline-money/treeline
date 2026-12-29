@@ -9,8 +9,8 @@ use comfy_table::{ContentArrangement, Table};
 use rust_decimal::Decimal;
 use tempfile::NamedTempFile;
 use treeline_core::config::{ColumnMappings, Config};
-use treeline_core::services::import::{ImportOptions, ImportResult, NumberFormat};
-use treeline_core::services::{AccountFields, AccountService};
+use treeline_core::services::import::{ImportOptions, ImportResult, NumberFormat, Signs};
+use treeline_core::services::{AccountFields, AccountService, CsvLayout};
 
 use super::{get_context, get_treeline_dir};
 
@@ -23,9 +23,10 @@ pub fn run(
     debit_column: Option<&str>,
     credit_column: Option<&str>,
     balance_column: Option<&str>,
-    flip_signs: bool,
-    debit_negative: bool,
-    skip_rows: u32,
+    category_column: Option<&str>,
+    flip_signs: Option<bool>,
+    debit_negative: Option<bool>,
+    skip_rows: Option<u32>,
     number_format: Option<&str>,
     anchor_balance: Option<f64>,
     anchor_date: Option<&str>,
@@ -59,13 +60,14 @@ pub fn run(
     // 1. Explicit flags (highest priority)
     // 2. Profile settings
     // 3. Auto-detection (fallback)
-    let effective_skip_rows = match &loaded_profile {
-        Some(p) if skip_rows == 0 => p.skip_rows.max(p.options.skip_rows) as u32,
-        _ => skip_rows,
-    };
-    let mut detected = ctx
-        .import_service
-        .detect_columns(file_path, effective_skip_rows)?;
+    let known_skip_rows = skip_rows.filter(|rows| *rows > 0 || loaded_profile.is_none());
+    let layout = CsvLayout::read(
+        file_path,
+        known_skip_rows.or(loaded_profile
+            .as_ref()
+            .map(|p| p.skip_rows.max(p.options.skip_rows) as u32)),
+    )?;
+    let mut detected = layout.columns;
 
     let profile_mappings = loaded_profile.as_ref().map(|p| &p.column_mappings);
     // Debit and credit columns win over an amount column, so they mustn't be
@@ -107,14 +109,13 @@ pub fn run(
         balance: balance_column
             .map(String::from)
             .or_else(|| profile_mappings.and_then(|m| m.balance.clone())),
+        category: category_column
+            .map(String::from)
+            .or_else(|| profile_mappings.and_then(|m| m.category.clone())),
     };
 
     // Build import options with same resolution order
     let profile_opts = loaded_profile.as_ref().map(|p| &p.options);
-    let effective_flip_signs = flip_signs || profile_opts.map(|o| o.flip_signs).unwrap_or(false);
-    let effective_debit_negative =
-        debit_negative || profile_opts.map(|o| o.debit_negative).unwrap_or(false);
-
     // Parse anchor balance/date
     let parsed_anchor_balance = anchor_balance.and_then(|b| b.to_string().parse::<Decimal>().ok());
     let parsed_anchor_date = anchor_date
@@ -124,15 +125,15 @@ pub fn run(
         })
         .transpose()?;
 
-    let options = ImportOptions {
-        flip_signs: effective_flip_signs,
-        debit_negative: effective_debit_negative,
-        skip_rows: effective_skip_rows,
-        number_format: NumberFormat::from_str(
-            number_format
-                .or(profile_opts.and_then(|o| o.number_format.as_deref()))
-                .unwrap_or("us"),
-        ),
+    let mut options = ImportOptions {
+        flip_signs: flip_signs.unwrap_or(profile_opts.is_some_and(|o| o.flip_signs)),
+        debit_negative: debit_negative.unwrap_or(profile_opts.is_some_and(|o| o.debit_negative)),
+        skip_rows: layout.skip_rows,
+        number_format: match (number_format, profile_opts) {
+            (Some(format), _) => NumberFormat::from_str(format),
+            (None, Some(o)) => NumberFormat::from_str(o.number_format.as_deref().unwrap_or("us")),
+            (None, None) => layout.number_format,
+        },
         anchor_balance: parsed_anchor_balance,
         anchor_date: parsed_anchor_date,
         keep_balances,
@@ -154,9 +155,24 @@ pub fn run(
     };
 
     // Run import (preview or execute)
-    let result = ctx
-        .import_service
-        .import(file_path, &account_id, &mappings, &options, dry_run);
+    let detect_signs = flip_signs.is_none() && debit_negative.is_none() && profile_opts.is_none();
+    let mut signs = Signs::default();
+    let mut import = || {
+        if detect_signs {
+            signs = ctx.import_service.detect_signs(
+                file_path,
+                &account_id,
+                &mappings,
+                options.skip_rows,
+                options.number_format,
+            )?;
+            options.flip_signs = signs.flip_signs;
+            options.debit_negative = signs.debit_negative;
+        }
+        ctx.import_service
+            .import(file_path, &account_id, &mappings, &options, dry_run)
+    };
+    let result = import();
     // Resolve account name for display (via service layer)
     let account_display = ctx.import_service.get_account_display_name(&account_id);
     if created && (dry_run || result.is_err()) {
@@ -165,6 +181,18 @@ pub fn run(
         println!("{} account '{}'", "Created".green(), account);
     }
     let result = result?;
+    if signs.flip_signs {
+        eprintln!("Turned the signs around: the file shows purchases as positive. (--flip-signs=false leaves them)");
+    }
+    if signs.debit_negative {
+        eprintln!(
+            "Debits are money out, so they're negative here. (--debit-negative=false leaves them)"
+        );
+    }
+
+    if signs.nearly_all_income {
+        eprintln!("Nearly all of these count as income. If they're purchases with a card, import them with --flip-signs, or into an account with --account-type credit.");
+    }
 
     // Save profile if requested (only on successful non-preview import)
     if let Some(profile_name) = save_profile {

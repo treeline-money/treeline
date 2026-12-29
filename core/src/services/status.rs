@@ -90,6 +90,9 @@ impl StatusService {
         // Never-entered first, then oldest first.
         stale_manual_balances.sort_by_key(|b| std::cmp::Reverse(b.days_old.unwrap_or(i64::MAX)));
 
+        let empty = accounts.is_empty() && sync_times.is_empty();
+        let getting_started = empty.then_some(GETTING_STARTED);
+
         Ok(StatusSummary {
             total_accounts: accounts.len() as i64,
             total_transactions: transaction_count,
@@ -106,6 +109,7 @@ impl StatusService {
             accounts,
             stale_manual_balances,
             date_range,
+            getting_started,
         })
     }
 }
@@ -124,7 +128,17 @@ pub struct StatusSummary {
     /// `STALE_MANUAL_BALANCE_DAYS` old. Never-entered first, then oldest first.
     pub stale_manual_balances: Vec<StaleBalance>,
     pub date_range: DateRange,
+    /// How to get some data in, as long as there's none
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub getting_started: Option<&'static str>,
 }
+
+const GETTING_STARTED: &str = "\
+There's no data in Treeline yet. On the computer it runs on, there are three ways to get started:
+- Import a CSV file from a bank: tl import <file> --account \"Checking\" --create-if-not-exists
+  (for a credit card, add --account-type credit)
+- Sync banks through SimpleFIN or Lunch Flow: tl setup
+- Look around with sample data: tl demo on";
 
 #[derive(Debug, Serialize)]
 pub struct IntegrationStatus {

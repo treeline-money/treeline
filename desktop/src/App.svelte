@@ -5,7 +5,7 @@
   import WelcomeModal from "./lib/core/WelcomeModal.svelte";
   import UnlockModal from "./lib/core/UnlockModal.svelte";
   import { initializePlugins } from "./lib/plugins";
-  import { themeManager, isSyncNeeded, runSync, toast, getAppSetting, registry, activityStore, tryAutoUnlock, getEncryptionStatus, hubWatch } from "./lib/sdk";
+  import { themeManager, isSyncNeeded, runSync, toast, getAppSetting, registry, activityStore, tryAutoUnlock, getEncryptionStatus, hubWatch, getDemoMode, justEnteredDemo, executeQuery } from "./lib/sdk";
   import { loadCurrency } from "./lib/shared";
   import { errorText } from "./lib/shared/errors";
 
@@ -52,9 +52,8 @@
         // Don't fail startup on migration issues - the database might not exist yet
       }
 
-      // Check if first-time user
       loadingStatus = "Checking setup...";
-      const hasCompletedOnboarding = await getAppSetting("hasCompletedOnboarding");
+      const isNew = await isFirstTime();
 
       // Load currency preference
       loadingStatus = "Loading preferences...";
@@ -66,12 +65,15 @@
 
       isLoading = false;
 
+      if (justEnteredDemo()) {
+        registry.openView(registry.hasView("net-worth") ? "net-worth" : "accounts");
+      }
+
       // Start in-process hub watcher (no-op if not linked or watch lock held
       // by an external `tl hub watch`).
       await hubWatch.start();
 
-      // Show welcome modal for first-time users
-      if (!hasCompletedOnboarding) {
+      if (isNew) {
         showWelcome = true;
       } else {
         // Check if sync is needed (after UI is loaded so user sees the app).
@@ -96,20 +98,23 @@
     await continueInitialization();
   }
 
-  function handleWelcomeComplete(action?: "settings" | "import" | "manual") {
+  /** Whether to ask how to get started */
+  async function isFirstTime(): Promise<boolean> {
+    if ((await getAppSetting("hasCompletedOnboarding")) || (await getDemoMode())) return false;
+    const { rows } = await executeQuery("SELECT count(*) FROM sys_accounts");
+    return Number(rows[0][0]) === 0;
+  }
+
+  function handleWelcomeComplete(action: "settings" | "import" | "manual") {
     showWelcome = false;
     // Use a small delay to ensure Shell is rendered before triggering commands
     setTimeout(() => {
+      // Also what's there if they change their mind: it offers the same ways to start.
+      registry.openView("accounts");
       if (action === "settings") {
         registry.executeCommand("core:settings:integrations");
       } else if (action === "import") {
         registry.executeCommand("data:import");
-      } else if (action === "manual") {
-        // Open Accounts view for manual entry starting point
-        registry.openView("accounts");
-      } else {
-        // Demo mode was enabled, data was synced by enableDemo()
-        registry.emit("data:refresh");
       }
     }, 100);
   }

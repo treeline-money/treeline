@@ -39,16 +39,24 @@ impl CsvFile {
         };
         let delimiter = detect_delimiter(header_line);
 
+        // Some banks leave the headers out.
+        let first = split_line(header_line, delimiter);
+        let has_headers = !is_data(&first);
         let mut reader = csv::ReaderBuilder::new()
             .delimiter(delimiter)
             .flexible(true)
+            .has_headers(has_headers)
             .from_reader(rest.as_bytes());
-        let headers: Vec<String> = reader
-            .headers()
-            .context("Failed to read the header row")?
-            .iter()
-            .map(|h| h.trim().trim_start_matches('#').to_string())
-            .collect();
+        let headers: Vec<String> = if has_headers {
+            reader
+                .headers()
+                .context("Failed to read the header row")?
+                .iter()
+                .map(|h| h.trim().trim_start_matches('#').to_string())
+                .collect()
+        } else {
+            (1..=first.len()).map(|i| format!("Column {i}")).collect()
+        };
 
         // A quote that's never closed swallows the rows after it.
         let open_quote = rest.matches('"').count() % 2 == 1;
@@ -85,6 +93,72 @@ impl CsvFile {
             delimiter,
         })
     }
+}
+
+impl CsvFile {
+    /// How many lines there are above the headers, or above the first row if there are
+    /// no headers. Some banks put a summary there.
+    pub fn find_start(path: &Path) -> Result<u32> {
+        const LINES: usize = 40;
+        let bytes = std::fs::read(path).context("Failed to read CSV file")?;
+        let text = decode(&bytes);
+        let lines: Vec<(u32, Vec<String>)> = (0..)
+            .zip(text.split('\n').take(LINES))
+            .filter(|(_, line)| !line.trim().is_empty())
+            .map(|(i, line)| (i, split_line(line, detect_delimiter(line))))
+            .collect();
+
+        let names_columns = |cells: &[String]| {
+            let has = |patterns: &[&str]| find_header(cells, patterns, |_| true).cloned();
+            let amount = has(&["amount", "amt", "total", "debit", "credit", "withdrawal"]);
+            let date = has(&["date", "posted", "dt"]);
+            date.is_some() && amount.is_some() && date != amount
+        };
+        let width = |cells: &[String]| {
+            cells
+                .iter()
+                .rposition(|c| !c.is_empty())
+                .map_or(0, |i| i + 1)
+        };
+        // Headers hold no values, and are above rows that fit under them. Not always right
+        // above: the first ones can be pending, without a date.
+        let is_above_rows = |at: usize| {
+            let (headers, below) = (&lines[at].1, &lines[at + 1..]);
+            let fits = |row: &[String]| is_data(row) && width(row) <= width(headers);
+            let has_values = headers.iter().any(|h| is_date(h) || is_amount(h));
+            width(headers) > 1 && !has_values && below.iter().any(|(_, row)| fits(row))
+        };
+        let candidates = || (0..lines.len()).filter(|&at| is_above_rows(at));
+        // The widest table wins: a summary can be one too.
+        let named = candidates()
+            .filter(|&at| names_columns(&lines[at].1))
+            .min_by_key(|&at| (std::cmp::Reverse(width(&lines[at].1)), at));
+        let first_row = lines.iter().position(|(_, row)| is_data(row));
+        let closest = || candidates().filter(|&at| Some(at) < first_row).next_back();
+        let start = named.or_else(closest).or(first_row);
+        Ok(start.map_or(0, |at| lines[at].0))
+    }
+}
+
+fn split_line(line: &str, delimiter: u8) -> Vec<String> {
+    let mut reader = csv::ReaderBuilder::new()
+        .delimiter(delimiter)
+        .has_headers(false)
+        .from_reader(line.as_bytes());
+    let record = reader.records().next().and_then(|r| r.ok());
+    let cells = record.iter().flatten().map(|c| c.trim().to_string());
+    cells.collect()
+}
+
+/// Whether this is a row of a bank's file, and not its headers: a date and an amount
+fn is_data(cells: &[String]) -> bool {
+    cells.iter().any(|c| is_date(c)) && cells.iter().any(|c| !is_date(c) && is_amount(c))
+}
+
+fn is_amount(cell: &str) -> bool {
+    [NumberFormat::Us, NumberFormat::Eu, NumberFormat::EuSpace]
+        .iter()
+        .any(|&f| parse_amount(cell, f).is_some())
 }
 
 /// UTF-8, or what older bank software writes instead.
@@ -164,6 +238,13 @@ impl DateFormat {
         let time_or_nothing = rest.is_empty() || rest.contains(':');
         (time_or_nothing && (1900..2200).contains(&date.year())).then_some(date)
     }
+}
+
+/// Whether this is a date and nothing else
+pub fn is_date(s: &str) -> bool {
+    DATE_FORMATS
+        .iter()
+        .any(|f| DateFormat(f).parse(s).is_some())
 }
 
 /// Read an amount. None if there isn't one, or if it isn't in this format.
@@ -453,6 +534,39 @@ mod tests {
             let file = tempfile::NamedTempFile::new().unwrap();
             std::fs::write(file.path(), &bytes).unwrap();
             let _ = CsvFile::read(file.path(), 1);
+            let _ = crate::services::CsvLayout::read(file.path(), None);
+        }
+
+        /// Whatever is above the headers, and whatever the first rows leave out
+        #[test]
+        fn the_headers_are_found(
+            above in proptest::collection::vec(0usize..5, 0..6),
+            rows in proptest::collection::vec((0u32..28, -90_000i64..90_000, 0usize..4), 1..12),
+            header in 0usize..4,
+        ) {
+            let header = ["Date,Description,Amount,Balance", "Posting Date,Details,Total,Saldo",
+                "Transaction Date,Payee,Debit,Credit", "Datum,Text,Betrag,Saldo"][header];
+            let mut lines: Vec<String> = above.iter().map(|&i| ["", "My Bank", "Account,Checking",
+                "Period,12/01/2026,12/27/2026", "Ending balance as of 12/27/2026,,\"2,994.51\""][i].into()).collect();
+            let start = lines.len();
+            lines.push(header.into());
+            for &(day, cents, without) in &rows {
+                let amount = Decimal::new(cents, 2);
+                let date = format!("12/{:02}/2026", day + 1);
+                // Pending, or without an amount. The last row always has both.
+                lines.push(match without {
+                    1 => format!(",SHOP,{amount:.2},"),
+                    2 => format!("{date},SHOP,,"),
+                    3 => format!("Pending,SHOP,{amount:.2},"),
+                    _ => format!("{date},SHOP,{amount:.2},{amount:.2}"),
+                });
+            }
+            lines.push("12/01/2026,SHOP,-5.00,95.00".into());
+            let file = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(file.path(), lines.join("\r\n")).unwrap();
+            let found = CsvFile::find_start(file.path()).unwrap() as usize;
+            // Empty lines above the headers are skipped either way.
+            prop_assert_eq!(lines[found..=start].iter().filter(|l| !l.is_empty()).count(), 1, "{:?}", lines);
         }
 
         /// A file with any day after the 12th is read right, whatever was expected.

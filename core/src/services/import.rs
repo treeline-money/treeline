@@ -15,7 +15,7 @@ use crate::adapters::duckdb::DuckDbRepository;
 use crate::config::{ColumnMappings, Config, ImportOptions as ConfigImportOptions, ImportProfile};
 use crate::domain::{Account, BalanceSnapshot, Transaction};
 use crate::services::balance::end_of_day;
-use crate::services::csv_file::{find_header, parse_amount, Amount, CsvFile, DateFormat};
+use crate::services::csv_file::{parse_amount, Amount, CsvFile, DateFormat};
 use crate::services::{CompactService, TagService};
 
 /// Number format for parsing amounts
@@ -37,6 +37,15 @@ impl NumberFormat {
             "eu_space" => NumberFormat::EuSpace,
             _ => NumberFormat::Us,
         }
+    }
+}
+
+impl Serialize for NumberFormat {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
     }
 }
 
@@ -68,11 +77,6 @@ pub struct ImportOptions {
     pub anchor_date: Option<NaiveDate>,
     /// Import only the transactions, and leave the balances of the account alone
     pub keep_balances: bool,
-}
-
-/// The column names in a CSV file
-pub fn read_headers(file_path: &Path, skip_rows: u32) -> Result<Vec<String>> {
-    Ok(CsvFile::read(file_path, skip_rows)?.headers)
 }
 
 /// Import service for CSV imports
@@ -108,109 +112,11 @@ impl ImportService {
 
         let file = CsvFile::read(file_path, options.skip_rows)?;
 
-        // A column that was asked for but isn't there is an error. Going on
-        // without it would lose half of the amounts, or every description.
-        let column = |kind: &str, name: &str| {
-            file.headers
-                .iter()
-                .position(|h| h == name)
-                .with_context(|| format!("{} column '{}' not found", kind, name))
-        };
-        let optional = |kind: &str, name: &Option<String>| {
-            name.as_deref()
-                .filter(|n| !n.is_empty())
-                .map(|n| column(kind, n))
-                .transpose()
-        };
-        let date_idx = column("Date", &mappings.date)?;
-        let debit_idx = optional("Debit", &mappings.debit)?;
-        let credit_idx = optional("Credit", &mappings.credit)?;
-        // Debit/credit columns take the place of an amount column.
-        let amount_idx = match (debit_idx, credit_idx) {
-            (None, None) => Some(column("Amount", &mappings.amount)?),
-            _ => None,
-        };
-        let desc_idx = optional("Description", &mappings.description)?;
-        // Optional balance column for running balance snapshots
-        let balance_idx = optional("Balance", &mappings.balance)?;
-
-        let date_format = DateFormat::detect(
-            file.rows
-                .iter()
-                .filter_map(|r| r.fields.as_ref()?.get(date_idx)),
-            writes_day_first(&account, options.number_format, file.delimiter),
-        );
-
-        // What's in the file, oldest first
-        let mut parsed: Vec<(Transaction, Option<Decimal>)> = Vec::new();
-        let mut unreadable = 0i64;
-        let mut first_unreadable = None;
-
-        for row in &file.rows {
-            let amount_at = |i: usize| {
-                let text = row.fields.as_ref()?.get(i)?;
-                parse_amount(text, options.number_format)
-            };
-            // Unlike an empty cell, or the "-" that some banks put there
-            let garbled = |i: usize| {
-                let text = row.fields.as_ref().and_then(|f| f.get(i));
-                text.is_some_and(|t| t.contains(|c: char| c.is_ascii_digit()))
-            };
-            let date = row
-                .fields
-                .as_ref()
-                .and_then(|f| date_format.parse(f.get(date_idx)?));
-            // Preserve sign from CSV, only negate if debit_negative option is set
-            let debit = debit_idx.and_then(amount_at).map(|d| match d {
-                Amount::Plain(v) if options.debit_negative => Amount::Plain(-v.abs()),
-                d => d,
-            });
-            let credit = credit_idx.and_then(amount_at);
-            let amount = match (amount_idx, debit, credit) {
-                (Some(i), _, _) => amount_at(i),
-                // An amount next to a 0 mustn't be lost because it can't be read
-                (None, None, _) if debit_idx.is_some_and(garbled) => None,
-                (None, _, None) if credit_idx.is_some_and(garbled) => None,
-                // Both present: one of them is normally 0
-                (None, Some(d), Some(c)) if d.value().abs() < c.value().abs() => Some(c),
-                (None, d, c) => d.or(c),
-            };
-
-            let (Some(date), Some(amount)) = (date, amount) else {
-                unreadable += 1;
-                first_unreadable.get_or_insert(Unreadable {
-                    line: row.line,
-                    problem: match (&row.fields, date) {
-                        (None, _) => "the columns don't line up with the headers",
-                        (_, None) => "the date isn't in a format Treeline knows",
-                        _ => "the amount can't be read in this number format",
-                    },
-                });
-                continue;
-            };
-
-            // Apply flip_signs if requested (for credit card statements)
-            let amount = match amount {
-                Amount::Plain(v) if options.flip_signs => -v,
-                a => a.value(),
-            };
-
-            // Get description
-            let description = desc_idx
-                .and_then(|i| row.fields.as_ref()?.get(i))
-                .map(|s| s.to_string());
-
-            // Generate fingerprint for deduplication
-            let fingerprint =
-                generate_fingerprint(account_id, &date, &amount, description.as_deref());
-
-            let mut tx = Transaction::new(account_id, amount, date);
-            tx.description = description;
-            // Use dedicated csv_fingerprint column for deduplication
-            tx.csv_fingerprint = Some(fingerprint.clone());
-
-            parsed.push((tx, balance_idx.and_then(amount_at).map(Amount::value)));
-        }
+        let FileRows {
+            rows: mut parsed,
+            unreadable,
+            first_unreadable,
+        } = read_transactions(&file, &account, mappings, options)?;
 
         if newest_first(&parsed, account.is_liability()) {
             parsed.reverse();
@@ -357,6 +263,7 @@ impl ImportService {
                                 amount: t.amount.to_string(),
                                 description: t.description.clone(),
                                 balance: final_preview_balances.get(i).cloned().flatten(),
+                                tags: t.tags.clone(),
                             }
                         })
                         .collect(),
@@ -670,80 +577,235 @@ impl ImportService {
             .unwrap_or_else(|| account_id.to_string())
     }
 
-    /// Auto-detect column mapping from CSV headers
+    /// Which signs to turn around so that purchases are negative here, as money that's
+    /// spent is everywhere else.
     ///
-    /// Returns best-guess mapping for date, amount, description, and optionally debit/credit columns.
-    pub fn detect_columns(&self, file_path: &Path, skip_rows: u32) -> Result<DetectedColumns> {
-        let headers = CsvFile::read(file_path, skip_rows)?.headers;
-        let mut detected = DetectedColumns::default();
+    /// Banks write card purchases either way, so for a card or loan the file has to tell.
+    /// In a debit column, whatever the account, an amount without a sign is money out.
+    pub fn detect_signs(
+        &self,
+        file_path: &Path,
+        account_id: &str,
+        mappings: &ColumnMappings,
+        skip_rows: u32,
+        number_format: NumberFormat,
+    ) -> Result<Signs> {
+        let account = self
+            .repository
+            .get_account_by_id(account_id)?
+            .context("Account not found")?;
+        let file = CsvFile::read(file_path, skip_rows)?;
+        let read = |debit_negative| {
+            let options = ImportOptions {
+                debit_negative,
+                number_format,
+                ..Default::default()
+            };
+            let rows = read_transactions(&file, &account, mappings, &options)?.rows;
+            Ok::<Vec<Transaction>, anyhow::Error>(rows.into_iter().map(|(tx, _)| tx).collect())
+        };
+        // The same row would be there twice if it came in with another sign than before.
+        let mut earlier = self.repository.get_transactions_by_account(account_id)?;
+        earlier.retain(|tx| tx.csv_fingerprint.is_some());
 
-        detected.date = find_header(
-            &headers,
-            &[
-                "date",
-                "transaction date",
-                "trans date",
-                "txn date",
-                "posted",
-                "post date",
-                "dt",
-            ],
-            |_| true,
-        )
-        .cloned();
-        let free = |h: &str| detected.date.as_deref() != Some(h);
-
-        const DEBIT: &[&str] = &["debit", "dr", "withdrawal", "withdrawals"];
-        const CREDIT: &[&str] = &["credit", "cr", "deposit", "deposits"];
-        let is = |h: &str, kind: &[&str]| find_header(&[h.to_string()], kind, |_| true).is_some();
-
-        // Prefer a single amount column. "Debit Amount" holds only half of them.
-        detected.amount = find_header(
-            &headers,
-            &["amount", "amt", "total", "transaction amount"],
-            |h| free(h) && is(h, DEBIT) == is(h, CREDIT),
-        )
-        .cloned();
-        if detected.amount.is_none() {
-            detected.debit = find_header(&headers, DEBIT, free).cloned();
-            detected.credit = find_header(&headers, CREDIT, |h| {
-                free(h) && detected.debit.as_deref() != Some(h)
-            })
-            .cloned();
+        let chosen = |column: &Option<String>| column.as_deref().is_some_and(|c| !c.is_empty());
+        if chosen(&mappings.debit) || chosen(&mappings.credit) {
+            let money_in_only = || earlier.iter().all(|tx| tx.amount > Decimal::ZERO);
+            let turned_around = match account.is_liability() {
+                true => purchases_are_negative(&earlier) == Some(false),
+                false => earlier.len() > 2 && money_in_only(),
+            };
+            let amounts = |rows: Vec<Transaction>| -> Vec<Decimal> {
+                rows.iter().map(|tx| tx.amount).collect()
+            };
+            return Ok(Signs {
+                debit_negative: !turned_around && amounts(read(false)?) != amounts(read(true)?),
+                ..Default::default()
+            });
         }
-
-        let taken = [
-            &detected.date,
-            &detected.amount,
-            &detected.debit,
-            &detected.credit,
-        ];
-        let free = |h: &str| !taken.iter().any(|t| t.as_deref() == Some(h));
-        let description = find_header(
-            &headers,
-            &[
-                "description",
-                "desc",
-                "memo",
-                "payee",
-                "merchant",
-                "details",
-                "narration",
-            ],
-            free,
-        )
-        .or_else(|| {
-            find_header(
-                &headers,
-                &["name", "type", "ref", "reference", "category"],
-                free,
-            )
+        if !account.is_liability() {
+            let rows = read(false)?;
+            let income = rows.iter().filter(|tx| tx.amount > Decimal::ZERO).count();
+            return Ok(Signs {
+                // A few rows don't tell.
+                nearly_all_income: rows.len() >= 5 && income * 5 >= rows.len() * 4,
+                ..Default::default()
+            });
+        }
+        let wanted = purchases_are_negative(&earlier).unwrap_or(true);
+        let in_file = purchases_are_negative(&read(false)?);
+        Ok(Signs {
+            flip_signs: in_file.is_some_and(|negative| negative != wanted),
+            ..Default::default()
         })
-        .cloned();
-        detected.description = description;
-
-        Ok(detected)
     }
+}
+
+/// Which amounts of a file to turn around
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct Signs {
+    pub flip_signs: bool,
+    pub debit_negative: bool,
+    /// Worth asking about: it can be a card in an account that isn't a liability.
+    pub nearly_all_income: bool,
+}
+
+/// Whether purchases with a card are negative in these transactions. Most rows are
+/// purchases; payments and refunds have the other sign. None if it can't be told.
+fn purchases_are_negative(transactions: &[Transaction]) -> Option<bool> {
+    static MONEY_BACK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)\b(payment|pymt|pmt|autopay|thank you|refund|return|credit|reward|cash ?back)",
+        )
+        .unwrap()
+    });
+    let mut votes = 0;
+    for tx in transactions.iter().filter(|tx| !tx.amount.is_zero()) {
+        let description = tx.description.as_deref().unwrap_or_default();
+        let negative = tx.amount < Decimal::ZERO;
+        votes += if negative != MONEY_BACK.is_match(description) {
+            1
+        } else {
+            -1
+        };
+    }
+    (votes != 0).then_some(votes > 0)
+}
+
+/// What's in a file, in its order
+struct FileRows {
+    /// Each with the balance after it, if there's a column for that
+    rows: Vec<(Transaction, Option<Decimal>)>,
+    unreadable: i64,
+    first_unreadable: Option<Unreadable>,
+}
+
+fn read_transactions(
+    file: &CsvFile,
+    account: &Account,
+    mappings: &ColumnMappings,
+    options: &ImportOptions,
+) -> Result<FileRows> {
+    // A column that was asked for but isn't there is an error. Going on
+    // without it would lose half of the amounts, or every description.
+    let column = |kind: &str, name: &str| {
+        file.headers
+            .iter()
+            .position(|h| h == name)
+            .with_context(|| {
+                let there = file.headers.join(", ");
+                format!("{kind} column '{name}' not found. The file has: {there}")
+            })
+    };
+    let optional = |kind: &str, name: &Option<String>| {
+        name.as_deref()
+            .filter(|n| !n.is_empty())
+            .map(|n| column(kind, n))
+            .transpose()
+    };
+    let date_idx = column("Date", &mappings.date)?;
+    let debit_idx = optional("Debit", &mappings.debit)?;
+    let credit_idx = optional("Credit", &mappings.credit)?;
+    // Debit/credit columns take the place of an amount column.
+    let amount_idx = match (debit_idx, credit_idx) {
+        (None, None) => Some(column("Amount", &mappings.amount)?),
+        _ => None,
+    };
+    let desc_idx = optional("Description", &mappings.description)?;
+    // Optional balance column for running balance snapshots
+    let balance_idx = optional("Balance", &mappings.balance)?;
+    let category_idx = optional("Category", &mappings.category)?;
+
+    let date_format = DateFormat::detect(
+        file.rows
+            .iter()
+            .filter_map(|r| r.fields.as_ref()?.get(date_idx)),
+        writes_day_first(account, options.number_format, file.delimiter),
+    );
+
+    // What's in the file, oldest first
+    let mut parsed: Vec<(Transaction, Option<Decimal>)> = Vec::new();
+    let mut unreadable = 0i64;
+    let mut first_unreadable = None;
+
+    for row in &file.rows {
+        let amount_at = |i: usize| {
+            let text = row.fields.as_ref()?.get(i)?;
+            parse_amount(text, options.number_format)
+        };
+        // Unlike an empty cell, or the "-" that some banks put there
+        let garbled = |i: usize| {
+            let text = row.fields.as_ref().and_then(|f| f.get(i));
+            text.is_some_and(|t| t.contains(|c: char| c.is_ascii_digit()))
+        };
+        let date = row
+            .fields
+            .as_ref()
+            .and_then(|f| date_format.parse(f.get(date_idx)?));
+        // Preserve sign from CSV, only negate if debit_negative option is set
+        let debit = debit_idx.and_then(amount_at).map(|d| match d {
+            Amount::Plain(v) if options.debit_negative => Amount::Plain(-v.abs()),
+            d => d,
+        });
+        let credit = credit_idx.and_then(amount_at);
+        let amount = match (amount_idx, debit, credit) {
+            (Some(i), _, _) => amount_at(i),
+            // An amount next to a 0 mustn't be lost because it can't be read
+            (None, None, _) if debit_idx.is_some_and(garbled) => None,
+            (None, _, None) if credit_idx.is_some_and(garbled) => None,
+            // Both present: one of them is normally 0
+            (None, Some(d), Some(c)) if d.value().abs() < c.value().abs() => Some(c),
+            (None, d, c) => d.or(c),
+        };
+
+        let (Some(date), Some(amount)) = (date, amount) else {
+            unreadable += 1;
+            first_unreadable.get_or_insert(Unreadable {
+                line: row.line,
+                problem: match (&row.fields, date) {
+                    (None, _) => "the columns don't line up with the headers",
+                    (_, None) => "the date isn't in a format Treeline knows",
+                    _ => "the amount can't be read in this number format",
+                },
+            });
+            continue;
+        };
+
+        // Apply flip_signs if requested (for credit card statements)
+        let amount = match amount {
+            Amount::Plain(v) if options.flip_signs => -v,
+            a => a.value(),
+        };
+
+        // Get description
+        let description = desc_idx
+            .and_then(|i| row.fields.as_ref()?.get(i))
+            .map(|s| s.to_string());
+
+        // Generate fingerprint for deduplication
+        let fingerprint = generate_fingerprint(&account.id, &date, &amount, description.as_deref());
+
+        let mut tx = Transaction::new(&account.id, amount, date);
+        tx.description = description;
+        // Use dedicated csv_fingerprint column for deduplication
+        tx.csv_fingerprint = Some(fingerprint.clone());
+        // Tags are lowercase everywhere else too.
+        let category = category_idx
+            .and_then(|i| row.fields.as_ref()?.get(i))
+            .map(|c| c.trim().to_lowercase());
+        tx.tags = category
+            .filter(|c| !c.is_empty() && c != "uncategorized")
+            .into_iter()
+            .collect();
+
+        parsed.push((tx, balance_idx.and_then(amount_at).map(Amount::value)));
+    }
+
+    Ok(FileRows {
+        rows: parsed,
+        unreadable,
+        first_unreadable,
+    })
 }
 
 fn same_balance(a: Decimal, b: Decimal) -> bool {
@@ -900,21 +962,6 @@ fn normalize_description(desc: &str) -> String {
     desc
 }
 
-/// Result of column auto-detection
-#[derive(Debug, Default, Serialize)]
-pub struct DetectedColumns {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub date: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub amount: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub debit: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub credit: Option<String>,
-}
-
 #[derive(Debug, Serialize)]
 pub struct ImportResult {
     /// Unique batch ID for this import
@@ -1016,6 +1063,9 @@ pub struct TransactionPreview {
     /// Running balance (from CSV, if mapped)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub balance: Option<String>,
+    /// The bank's category, if that's imported
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 /// Format a list of accounts for display in error messages.

@@ -473,6 +473,7 @@ fn test_csv_import_valid_data() {
         credit: None,
         debit: None,
         balance: None,
+        category: None,
     };
 
     let options = ImportOptions {
@@ -543,6 +544,7 @@ fn test_csv_import_deduplication() {
         credit: None,
         debit: None,
         balance: None,
+        category: None,
     };
 
     let options = ImportOptions {

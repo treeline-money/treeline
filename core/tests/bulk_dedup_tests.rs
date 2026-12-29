@@ -119,6 +119,7 @@ fn test_csv_import_no_duplicates_on_reimport() {
         debit: None,
         credit: None,
         balance: None,
+        category: None,
     };
     let options = ImportOptions::default();
 
@@ -195,6 +196,7 @@ fn test_csv_import_partial_overlap() {
         debit: None,
         credit: None,
         balance: None,
+        category: None,
     };
     let options = ImportOptions::default();
 
@@ -733,6 +735,7 @@ fn test_save_profile_preserves_skip_rows() {
         debit: None,
         credit: None,
         balance: None,
+        category: None,
     };
 
     let options = ImportOptions {
@@ -766,6 +769,7 @@ fn test_save_profile_preserves_number_format() {
         debit: None,
         credit: None,
         balance: None,
+        category: None,
     };
 
     let options = ImportOptions {
@@ -816,6 +820,7 @@ fn test_csv_import_identical_rows_all_imported() {
         debit: None,
         credit: None,
         balance: None,
+        category: None,
     };
     let options = ImportOptions::default();
 
@@ -860,6 +865,7 @@ fn test_csv_import_reimport_after_delete() {
         debit: None,
         credit: None,
         balance: None,
+        category: None,
     };
     let options = ImportOptions::default();
 
@@ -931,6 +937,7 @@ fn test_csv_import_reimport_no_delete() {
         debit: None,
         credit: None,
         balance: None,
+        category: None,
     };
     let options = ImportOptions::default();
 
@@ -1093,6 +1100,7 @@ fn test_csv_import_with_balance_column() {
         debit: None,
         credit: None,
         balance: Some("Balance".to_string()),
+        category: None,
     };
     let options = ImportOptions::default();
 

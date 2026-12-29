@@ -72,6 +72,17 @@ If a change needs one of them to be different, ask first.
 - **Undo Import** removes what the import added and brings back the balances it
   replaced.
 
+## Files from banks
+
+- **A file is imported without any settings if it says enough by itself**: where its
+  headers are, what the columns hold, and how it writes numbers. What it doesn't say is
+  left for you to choose. An amount is never guessed at.
+- **Purchases with a card are negative, however the bank writes them.** What's in a debit
+  column is money out, of any account. If you imported into the account before, the signs
+  stay the way they were, or the same row would be there twice.
+- **The bank's categories become tags if you want them to.** The app suggests it only as
+  long as you have no tags at all.
+
 ## Tags and rules
 
 - A rule only adds tags. It never removes any.
@@ -106,6 +117,14 @@ If a change needs one of them to be different, ask first.
 - Whenever the hub or a computer is stopped, even while it takes over data or its
   password is turned on or off: it has the old data or the new, and that can be
   opened. Data that nobody could open is refused.
+
+## First steps
+
+- As long as there are no accounts, the app asks how you want to start. Not in the demo,
+  and not after "Start Manual".
+- **The demo shows what Treeline can do**: it opens on net worth, with a budget. For that
+  it installs those two plugins, which stay when you leave it.
+- Opening the demo again only adds the days since the last time.
 
 ## In general
 

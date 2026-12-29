@@ -14,8 +14,8 @@
   import ImportModal from "./ImportModal.svelte";
   import PendingImportsModal from "./PendingImportsModal.svelte";
   import { Icon } from "../shared";
-  import { registry, getDemoMode, enableDemo, disableDemo, runSync, toast, getAppSetting, activityStore, listPendingImports, pluginUpdatesStore, type PendingImportFile } from "../sdk";
-  import { initUpdater, restartApp, checkForUpdate } from "../sdk/updater";
+  import { registry, getDemoMode, enterDemo, leaveDemo, runSync, toast, getAppSetting, activityStore, listPendingImports, pluginUpdatesStore, type PendingImportFile } from "../sdk";
+  import { initUpdater, checkForUpdate } from "../sdk/updater";
   import { errorText } from "../shared/errors";
 
   let commandPaletteOpen = $state(false);
@@ -27,8 +27,6 @@
   let isDemoMode = $state(false);
   let hideDemoBanner = $state(false);
   let isExitingDemo = $state(false);
-  let demoExitPending = $state(false);  // Demo disabled, waiting for user to restart
-  let isRestartingFromDemo = $state(false);
 
   // Pending imports (watch folder)
   let pendingImportFiles = $state<PendingImportFile[]>([]);
@@ -42,10 +40,6 @@
     initUpdater();
     pluginUpdatesStore.checkOnStartup();
     const unsubscribe = registry.on("data:refresh", checkDemoMode);
-    const unsubscribeDemoExit = registry.on("demo:exitPending", () => {
-      isDemoMode = false;
-      demoExitPending = true;
-    });
 
     // Set up Tauri drag-drop listener
     let dragDropUnlisten: (() => void) | undefined;
@@ -88,7 +82,6 @@
 
     return () => {
       unsubscribe();
-      unsubscribeDemoExit();
       if (dragDropUnlisten) dragDropUnlisten();
       if (focusUnlisten) focusUnlisten();
     };
@@ -120,24 +113,10 @@
   async function handleExitDemo() {
     isExitingDemo = true;
     try {
-      await disableDemo();
-      isDemoMode = false;
-      demoExitPending = true;
-      toast.success("Demo mode disabled", "Restart to load your real data");
+      await leaveDemo();
     } catch (e) {
       toast.error("Failed to exit demo mode", errorText(e));
-    } finally {
       isExitingDemo = false;
-    }
-  }
-
-  async function handleRestartFromDemo() {
-    isRestartingFromDemo = true;
-    try {
-      await restartApp();
-    } catch (e) {
-      toast.error("Failed to restart", errorText(e));
-      isRestartingFromDemo = false;
     }
   }
 
@@ -281,21 +260,8 @@
       name: "Toggle Demo Mode",
       category: "Data",
       execute: async () => {
-        const current = await getDemoMode();
-        const newMode = !current;
-
         try {
-          if (newMode) {
-            toast.info("Enabling demo mode...", "Setting up demo data");
-            await enableDemo();
-            toast.success("Demo mode enabled", "Switched to demo data");
-            registry.emit("data:refresh");
-          } else {
-            await disableDemo();
-            isDemoMode = false;
-            demoExitPending = true;
-            toast.success("Demo mode disabled", "Restart to load your real data");
-          }
+          await ((await getDemoMode()) ? leaveDemo() : enterDemo());
         } catch (e) {
           toast.error("Demo mode toggle failed", errorText(e));
         }
@@ -362,17 +328,7 @@
   <div class="main-area">
     <TabBar />
     <UpdateBanner />
-    {#if demoExitPending}
-      <div class="restart-banner">
-        <span class="restart-icon"><Icon name="refresh" size={16} /></span>
-        <span class="restart-text">
-          <strong>Restart required</strong> — Restart to load your real data
-        </span>
-        <button class="restart-btn" onclick={handleRestartFromDemo} disabled={isRestartingFromDemo}>
-          {isRestartingFromDemo ? "Restarting..." : "Restart Now"}
-        </button>
-      </div>
-    {:else if isDemoMode && !hideDemoBanner}
+    {#if isDemoMode && !hideDemoBanner}
       <div class="demo-banner">
         <span class="demo-icon"><Icon name="beaker" size={16} /></span>
         <span class="demo-text">
@@ -492,50 +448,6 @@
   }
 
   .demo-exit-btn:disabled {
-    opacity: 0.7;
-    cursor: not-allowed;
-  }
-
-  .restart-banner {
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-    padding: 0.5rem 1rem;
-    background: linear-gradient(90deg, #2563eb 0%, #3b82f6 100%);
-    color: white;
-    font-size: 0.875rem;
-  }
-
-  .restart-icon {
-    display: flex;
-    align-items: center;
-  }
-
-  .restart-text {
-    flex: 1;
-  }
-
-  .restart-text strong {
-    font-weight: 600;
-  }
-
-  .restart-btn {
-    padding: 0.375rem 0.75rem;
-    background: rgba(255, 255, 255, 0.95);
-    border: none;
-    border-radius: 4px;
-    color: #2563eb;
-    font-size: 0.75rem;
-    font-weight: 500;
-    cursor: pointer;
-    transition: background 0.15s ease;
-  }
-
-  .restart-btn:hover:not(:disabled) {
-    background: white;
-  }
-
-  .restart-btn:disabled {
     opacity: 0.7;
     cursor: not-allowed;
   }

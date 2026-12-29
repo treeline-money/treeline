@@ -15,6 +15,11 @@ pub fn run(json: bool) -> Result<()> {
         return Ok(());
     }
 
+    if let Some(getting_started) = status.getting_started {
+        println!("{getting_started}");
+        return Ok(());
+    }
+
     // Print summary header matching Python format
     println!("{}", "Financial Data Status".bold());
     println!();

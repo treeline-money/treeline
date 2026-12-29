@@ -14,7 +14,7 @@ Most banks let you download transaction history as CSV files.
 1. Download a CSV from your bank's website
 2. Drag the file onto Treeline, or click **Import** in the toolbar
 3. Select the target account (or create a new one)
-4. Verify the column mappings and click **Import**
+4. Check the preview and click **Import**
 
 ### CLI
 
@@ -24,13 +24,11 @@ tl import bank_export.csv --account "Checking"
 
 Preview first with `--dry-run`, use `--json` for scripted workflows. See the full [CLI reference](/cli/) for all flags.
 
-Treeline auto-detects common column names like `date`, `amount`, `description`, `debit`, `credit`. If your CSV uses different names, you can map them manually in the desktop app or override them with CLI flags like `--date-column`, `--amount-column`, etc.
+Treeline works out by itself where a file starts, which column is which, how it writes numbers, and whether purchases need their signs turned around. If it gets something wrong, or leaves it open, choose it in the desktop app or with CLI flags like `--date-column` and `--amount-column`.
 
-### Common Adjustments
+### Categories
 
-- **Split debit/credit columns:** Toggle "Use debit/credit" if your bank exports separate columns instead of a single amount
-- **Flip signs:** Enable if charges show as positive (common with credit cards)
-- **Number format:** Switch between US (1,234.56) and EU (1.234,56) formatting
+Many banks put a category on each transaction. Tick **Use the bank's categories as tags** to start with those instead of tagging everything yourself. In the CLI, that's `--category-column`.
 
 ### Import Profiles
 

@@ -71,17 +71,21 @@ enum Commands {
         /// CSV column name for running balance (creates balance snapshots)
         #[arg(long)]
         balance_column: Option<String>,
-        /// Negate all amounts (for credit card statements)
+        /// CSV column whose text becomes a tag, such as the bank's category
         #[arg(long)]
-        flip_signs: bool,
-        /// Negate positive debit values (for unsigned debit/credit CSVs)
+        category_column: Option<String>,
+        /// Negate all amounts, or =false to leave them. Without this and
+        /// --debit-negative, Treeline works out the signs of cards and debits
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        flip_signs: Option<bool>,
+        /// Negate positive debit values, or =false to leave them
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        debit_negative: Option<bool>,
+        /// Skip N rows before the header row [default: found automatically]
         #[arg(long)]
-        debit_negative: bool,
-        /// Skip N rows before the header row
-        #[arg(long, default_value = "0")]
-        skip_rows: u32,
+        skip_rows: Option<u32>,
         /// Number format: us (1,234.56), eu (1.234,56), eu_space (1 234,56)
-        /// [default: us, or the profile's]
+        /// [default: found automatically]
         #[arg(long, value_parser = ["us", "eu", "eu_space"])]
         number_format: Option<String>,
         /// Known balance, to work out the balance of each day in the file.
@@ -317,6 +321,7 @@ fn run(cli: Cli) -> Result<()> {
             debit_column,
             credit_column,
             balance_column,
+            category_column,
             flip_signs,
             debit_negative,
             skip_rows,
@@ -340,6 +345,7 @@ fn run(cli: Cli) -> Result<()> {
             debit_column.as_deref(),
             credit_column.as_deref(),
             balance_column.as_deref(),
+            category_column.as_deref(),
             flip_signs,
             debit_negative,
             skip_rows,

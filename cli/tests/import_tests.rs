@@ -68,7 +68,8 @@ fn a_dry_run_or_a_failed_import_leaves_no_account_behind() {
     assert!(import(&tl, csv, &["--dry-run"]).status.success());
     assert_eq!(tl.number(accounts), 0);
 
-    let failed = import(&tl, "Date,Amount\n2026-04-01,\"-9,00\"\n", &[]);
+    let european = "Date,Amount\n2026-04-01,\"-9,00\"\n";
+    let failed = import(&tl, european, &["--number-format", "us"]);
     assert!(!failed.status.success(), "{failed:?}");
     assert_eq!(tl.number(accounts), 0);
 
@@ -161,4 +162,64 @@ fn a_new_account_has_the_currency_you_name_or_the_one_from_settings() {
     let out = import(&tl, csv, &["--currency", "euros"]);
     assert!(!out.status.success(), "{out:?}");
     assert_eq!(tl.number("SELECT count(*) FROM sys_accounts"), 0);
+}
+
+#[test]
+fn a_file_needs_no_settings() {
+    let tl = Treeline::new();
+    let european =
+        "Kontoauszug\n\nDatum;Text;Betrag\n2026-04-01;Kaffee;-9,00\n2026-04-02;Miete;-1.234,56\n";
+    let out = import(&tl, european, &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(tl.value(AMOUNTS), "-9.00 -1234.56");
+}
+
+#[test]
+fn purchases_with_a_card_are_negative_unless_you_say_otherwise() {
+    let csv = "Date,Description,Amount\n2026-04-01,SHOP,9.00\n2026-04-02,CAFE,4.00\n";
+    for (args, amounts, said) in [
+        (vec![], "-9.00 -4.00", true),
+        (vec!["--flip-signs"], "-9.00 -4.00", false),
+        (vec!["--flip-signs=false"], "9.00 4.00", false),
+    ] {
+        let tl = Treeline::new();
+        let out = import(
+            &tl,
+            csv,
+            &[&["--account-type", "credit"], &args[..]].concat(),
+        );
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(tl.value(AMOUNTS), amounts, "{args:?}");
+        let message = String::from_utf8_lossy(&out.stderr).contains("signs");
+        assert_eq!(message, said, "{out:?}");
+    }
+}
+
+#[test]
+fn a_column_can_become_tags() {
+    let tl = Treeline::new();
+    let csv = "Date,Description,Amount,Category\n2026-04-01,SHOP,-9.00,Groceries\n";
+    let out = import(&tl, csv, &["--category-column", "Category"]);
+    assert!(out.status.success(), "{out:?}");
+    let tags = "SELECT array_to_string(tags, ',') FROM sys_transactions";
+    assert_eq!(tl.value(tags), "groceries");
+}
+
+/// Such as a card's file, when nobody said that the account is a card
+#[test]
+fn only_income_is_worth_a_question() {
+    let tl = Treeline::new();
+    let rows: String = (1..=6)
+        .map(|day| format!("2026-04-0{day},SHOP,9.00\n"))
+        .collect();
+    let out = import(
+        &tl,
+        &format!("Date,Description,Amount\n{rows}"),
+        &["--dry-run"],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("--flip-signs"),
+        "{out:?}"
+    );
 }
