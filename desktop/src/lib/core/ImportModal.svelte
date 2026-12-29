@@ -1386,6 +1386,10 @@
     gap: var(--spacing-sm);
   }
 
+  .context-item .btn-link {
+    margin-left: auto;
+  }
+
   .context-label {
     color: var(--text-muted);
     width: 55px;
