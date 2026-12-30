@@ -391,11 +391,6 @@ def main():
         family = moved(template, folder, tl, hub_tl)
         try:
             killed = kill(family, call, at, log)
-            # Now and then the last line of the log is missing. Then nobody knows where it was.
-            if killed and count(log).get(call, 0) < at:
-                shutil.rmtree(folder, ignore_errors=True)
-                family = moved(template, folder, tl, hub_tl)
-                killed = kill(family, call, at, log)
             where = last_call(log) if killed else "wasn't stopped"
             try:
                 found, wrong = then(family, before, after), None
@@ -423,6 +418,15 @@ def main():
                 jobs += [pool.submit(one, templates[change].result(), change, who, call, at) for at in points]
         for job in jobs:
             job.result()
+        # Now and then a file is removed once more or less, and then every step after it has
+        # another number. So try again until it was stopped at all that matters.
+        for change, who, total in first:
+            for _ in range(5):
+                missed = not_tried(change, [r[5] for r in results if r[:2] == (change, who)]) if not args.hub_tl else []
+                again = [c for c in total.result() if any(c.startswith(n.split(".*")[0]) for n in missed)]
+                for job in [pool.submit(one, templates[change].result(), change, who, call, at)
+                            for call in again for at in range(1, total.result()[call] + 2)]:
+                    job.result()
 
     print()
     for change in args.only:
