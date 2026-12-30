@@ -400,18 +400,22 @@ export async function getHubConflicts(oneSide = false): Promise<ConflictReport> 
 }
 
 /** `cant_merge`: nothing changed, one side has to be kept as a whole. */
-export type HubResolveResult = { status: "resolved" | "took_hub_data" | "cant_merge" };
+export type HubResolveResult = {
+  status: "resolved" | "took_hub_data" | "restored" | "cant_merge";
+};
 
 /** Resolve conflicts by choosing which side wins conflicting values. The
  *  losing side's non-conflicting changes still merge in, unless it's replaced
- *  as a whole (`oneSide`). Stops the watcher for the duration. */
+ *  as a whole (`oneSide`). With a `backup`, this device and the hub both go back
+ *  to that instead. Stops the watcher for the duration. */
 export async function resolveHubConflicts(
   keep: "local" | "hub",
   oneSide = false,
+  backup: string | null = null,
 ): Promise<HubResolveResult> {
   const wasRunning = await hubWatch.stop();
   try {
-    const result = await invoke<HubResolveResult>("resolve_hub_conflicts", { keep, oneSide });
+    const result = await invoke<HubResolveResult>("resolve_hub_conflicts", { keep, oneSide, backup });
     if (result.status !== "cant_merge") hubWatch.clearConflictNotification();
     return result;
   } finally {

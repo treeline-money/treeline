@@ -33,6 +33,11 @@ use crate::services::replace_database::{finish_replacing, replace_by_merged, COM
 use crate::services::BackupService;
 use crate::TreelineContext;
 
+mod decide;
+
+use decide::HubSays;
+pub use decide::{Decided, Decision, Waiting};
+
 /// Max attempts for the conflict-merge loop. Each attempt re-downloads the
 /// hub bundle and re-merges, so a hot hub (e.g. an AI session writing every
 /// few seconds) either gets through once its writes pause or we surface an
@@ -60,7 +65,7 @@ pub enum PushOutcome {
     /// the other, which `resolve_conflicts` does.
     NoBaseSnapshot { hub_hash: String },
     /// Both sides changed, and merging them fails every time. Nothing was changed: one
-    /// side has to replace the other, which `keep_one_side` does.
+    /// side has to replace the other, as with `Decision::Replace`.
     CantMerge { hub_hash: String, reason: String },
     /// This device now has the hub's data, either because it had none itself or
     /// because that side was chosen. Not returned by `push`.
@@ -476,6 +481,28 @@ impl DeviceCodeLink {
     }
 }
 
+enum Upload {
+    Accepted(PushOutcome),
+    HubMoved { hub_hash: String },
+}
+
+/// How a sync in the watch loop went
+enum Went {
+    /// This device and the hub are the same now.
+    Synced,
+    /// Somebody has to decide.
+    Stuck {
+        hub_hash: String,
+    },
+    Failed,
+}
+
+impl Went {
+    fn is_synced(&self) -> bool {
+        matches!(self, Self::Synced)
+    }
+}
+
 /// Device-side hub client. Holds the treeline_dir + a reusable HTTP client.
 pub struct HubClient {
     treeline_dir: PathBuf,
@@ -524,11 +551,18 @@ impl HubClient {
             return self.handle_conflict(ctx, &mut hub, hub_hash);
         }
 
-        let bundle = SyncBundle::create(&self.treeline_dir)?;
-        let size = bundle.len() as u64;
+        let base_hash = hub.base_hash.clone().filter(|_| !force);
+        match self.upload(&mut hub, base_hash.as_deref())? {
+            Upload::Accepted(outcome) => Ok(outcome),
+            Upload::HubMoved { hub_hash } => self.handle_conflict(ctx, &mut hub, hub_hash),
+        }
+    }
 
-        let base_hash_param = if force { None } else { hub.base_hash.clone() };
-        let push_url = build_push_url(&hub.url, base_hash_param.as_deref());
+    /// Send this device's data as it is. With `base_hash`, the hub only takes it if it
+    /// still has that.
+    fn upload(&self, hub: &mut HubConfig, base_hash: Option<&str>) -> Result<Upload> {
+        let bundle = SyncBundle::create(&self.treeline_dir)?;
+        let push_url = build_push_url(&hub.url, base_hash);
 
         let send = |access_token: &str, body: Vec<u8>| {
             self.http
@@ -543,7 +577,7 @@ impl HubClient {
         let mut resp =
             send(&hub.access_token, bundle.clone()).context("Failed to connect to hub")?;
         if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
-            self.refresh_access_token(&mut hub)?;
+            self.refresh_access_token(hub)?;
             resp = send(&hub.access_token, bundle.clone()).context("Failed to connect to hub")?;
         }
 
@@ -552,7 +586,7 @@ impl HubClient {
 
         if status == reqwest::StatusCode::CONFLICT {
             let hub_hash = body["hub_hash"].as_str().unwrap_or("unknown").to_string();
-            return self.handle_conflict(ctx, &mut hub, hub_hash);
+            return Ok(Upload::HubMoved { hub_hash });
         }
 
         if !status.is_success() {
@@ -566,10 +600,10 @@ impl HubClient {
         hub.save(&self.treeline_dir)?;
         save_base_snapshot_from_bundle(&self.treeline_dir, &bundle)?;
 
-        Ok(PushOutcome::Pushed {
-            bytes: size,
+        Ok(Upload::Accepted(PushOutcome::Pushed {
+            bytes: bundle.len() as u64,
             hash: new_hash,
-        })
+        }))
     }
 
     /// The hub accepts a push without a base hash whatever it holds, so the
@@ -736,12 +770,12 @@ impl HubClient {
         Ok(())
     }
 
-    /// Ask the hub for its current bundle hash. Used by the watch loop to
-    /// decide whether a pull is needed. `None` if the hub can't be reached;
-    /// an error if it no longer accepts this device.
-    pub fn poll_hub_hash(&self) -> Result<Option<String>> {
+    /// Ask the hub for its current bundle hash, and whether somebody decided something
+    /// for this device. Used by the watch loop to decide whether a pull is needed. Nothing
+    /// if the hub can't be reached; an error if it no longer accepts this device.
+    fn poll_hub(&self) -> Result<HubSays> {
         let Some(mut hub) = HubConfig::load(&self.treeline_dir)? else {
-            return Ok(None);
+            return Ok(HubSays::default());
         };
         let url = format!("{}/api/hash", hub.url);
         let ask = |access_token: &str| {
@@ -758,11 +792,10 @@ impl HubClient {
             self.refresh_access_token(&mut hub)?;
             answer = ask(&hub.access_token);
         }
-        let hash = answer
+        let says = answer
             .filter(|r| r.status().is_success())
-            .and_then(|r| r.json::<serde_json::Value>().ok())
-            .and_then(|body| body["hash"].as_str().map(str::to_string));
-        Ok(hash)
+            .and_then(|r| r.json().ok());
+        Ok(says.unwrap_or_default())
     }
 
     /// Run the watch loop until `stop` flips to true.
@@ -803,12 +836,21 @@ impl HubClient {
         let mut last_mtime = db_path.metadata().and_then(|m| m.modified()).ok();
         let mut last_poll = Instant::now();
         let mut last_polled_hub_hash: Option<String> = None;
+        // Where somebody has to decide: the hub's data, and this device's
+        let mut stuck: Option<[String; 2]> = None;
+        let mut told_hub: Option<[String; 2]> = None;
+        let stuck_after = |went: &Went| match went {
+            Went::Stuck { hub_hash } => {
+                Some([hub_hash.clone(), local_db_hash(&self.treeline_dir).ok()?])
+            }
+            _ => None,
+        };
 
         // Initial reconcile: if the hub moved while this device was away, pull,
         // or merge if the local DB changed too, then signal Ready.
         // Poll failures fall through to Ready — an unreachable hub must
         // never block startup.
-        if let Ok(hub_hash) = self.poll_hub_hash() {
+        if let Ok(HubSays { hash: hub_hash, .. }) = self.poll_hub() {
             if hub_hash.is_some() {
                 last_polled_hub_hash = hub_hash.clone();
                 if let Ok(Some(hub_cfg)) = HubConfig::load(&self.treeline_dir) {
@@ -822,10 +864,12 @@ impl HubClient {
                         None => false,
                     };
                     if hub_moved && local_clean {
-                        self.watch_pull(ctx, hub_cfg.base_hash.as_deref(), observer);
+                        let went = self.watch_pull(ctx, hub_cfg.base_hash.as_deref(), observer);
+                        stuck = stuck_after(&went);
                         last_mtime = db_path.metadata().and_then(|m| m.modified()).ok();
                     } else if hub_moved && hub_cfg.base_hash.is_some() {
-                        self.watch_sync(ctx, observer);
+                        let went = self.watch_sync(ctx, observer);
+                        stuck = stuck_after(&went);
                         last_mtime = db_path.metadata().and_then(|m| m.modified()).ok();
                     }
                 }
@@ -874,9 +918,10 @@ impl HubClient {
                     }
                 }
 
-                let synced = self.watch_sync(ctx, observer);
+                let went = self.watch_sync(ctx, observer);
+                stuck = stuck_after(&went);
                 last_poll = Instant::now();
-                last_mtime = if synced {
+                last_mtime = if went.is_synced() {
                     rearm_after_sync(&db_path, &self.treeline_dir)
                 } else {
                     db_path.metadata().and_then(|m| m.modified()).ok()
@@ -887,8 +932,12 @@ impl HubClient {
             if last_poll.elapsed() >= opts.poll {
                 last_poll = Instant::now();
 
-                let hub_hash = match self.poll_hub_hash() {
-                    Ok(h) => h,
+                let HubSays {
+                    hash: hub_hash,
+                    waiting,
+                    decided,
+                } = match self.poll_hub() {
+                    Ok(says) => says,
                     Err(e) => {
                         observer.on_event(WatchEvent::Error {
                             message: format!("{e:#}"),
@@ -896,6 +945,34 @@ impl HubClient {
                         continue;
                     }
                 };
+                if let Some(decided) = decided {
+                    let went = self.do_decided(ctx, &decided, hub_hash.as_deref(), observer);
+                    stuck = stuck_after(&went);
+                    told_hub = stuck.clone();
+                    last_polled_hub_hash = None;
+                    last_mtime = if went.is_synced() {
+                        rearm_after_sync(&db_path, &self.treeline_dir)
+                    } else {
+                        db_path.metadata().and_then(|m| m.modified()).ok()
+                    };
+                    continue;
+                }
+                // Nothing changed since somebody has to decide, so trying again won't help.
+                // Somebody can also do that at the hub, if it knows.
+                let unchanged = stuck.as_ref().is_some_and(|[hub, here]| {
+                    hub_hash.as_ref() == Some(hub)
+                        && local_db_hash(&self.treeline_dir).is_ok_and(|hash| hash == *here)
+                });
+                if unchanged {
+                    if waiting == Some(false) || (waiting.is_some() && told_hub != stuck) {
+                        let waiting = self.waiting(ctx, false).unwrap_or_default();
+                        if self.tell_hub(waiting.as_ref()).is_ok() {
+                            told_hub = stuck.clone();
+                        }
+                    }
+                    continue;
+                }
+
                 // Quiescence check: only act once the hub hash has been
                 // stable across two consecutive polls. A hash that's still
                 // moving means someone (e.g. an MCP session) is actively
@@ -928,14 +1005,15 @@ impl HubClient {
                     None => db_path.exists(),
                 };
 
-                let synced = if has_local_changes {
+                let went = if has_local_changes {
                     // Both sides moved — push triggers the three-way merge.
                     self.watch_sync(ctx, observer)
                 } else {
                     self.watch_pull(ctx, hub_cfg.base_hash.as_deref(), observer)
                 };
+                stuck = stuck_after(&went);
 
-                last_mtime = if synced {
+                last_mtime = if went.is_synced() {
                     rearm_after_sync(&db_path, &self.treeline_dir)
                 } else {
                     db_path.metadata().and_then(|m| m.modified()).ok()
@@ -949,63 +1027,79 @@ impl HubClient {
 
     /// Take over the hub's data in the watch loop, because nothing changed here since the
     /// last sync, when the database had this hash. If something has by the time the data
-    /// arrives, both are merged. Returns whether this device and the hub are now the same.
+    /// arrives, both are merged.
     fn watch_pull(
         &self,
         ctx: &TreelineContext,
         hash: Option<&str>,
         observer: &mut dyn WatchObserver,
-    ) -> bool {
+    ) -> Went {
         observer.on_event(WatchEvent::Pulling);
         match self.pull_if_still(hash) {
             Ok(Some(PullOutcome { bytes, .. })) => {
                 observer.on_event(WatchEvent::Pulled { bytes });
-                true
+                Went::Synced
             }
             Ok(None) => self.watch_sync(ctx, observer),
             Err(e) => {
                 let message = format!("{e:#}");
                 observer.on_event(WatchEvent::Error { message });
-                false
+                Went::Failed
             }
         }
     }
 
-    /// Sync for the watch loop, and report how it went. Returns whether this
-    /// device and the hub are now the same.
-    fn watch_sync(&self, ctx: &TreelineContext, observer: &mut dyn WatchObserver) -> bool {
+    /// Sync for the watch loop, and report how it went.
+    fn watch_sync(&self, ctx: &TreelineContext, observer: &mut dyn WatchObserver) -> Went {
         observer.on_event(WatchEvent::Pushing);
-        let (event, synced) = match self.sync(ctx) {
-            Ok(PushOutcome::Pushed { bytes, .. }) => (WatchEvent::Pushed { bytes }, true),
-            Ok(PushOutcome::AutoMerged { bytes, .. }) => (WatchEvent::AutoMerged { bytes }, true),
-            Ok(PushOutcome::TookHubData { bytes, .. }) => (WatchEvent::Pulled { bytes }, true),
-            Ok(PushOutcome::NoChanges) => return true,
+        self.report_outcome(self.sync(ctx), observer)
+    }
+
+    fn report_outcome(
+        &self,
+        outcome: Result<PushOutcome>,
+        observer: &mut dyn WatchObserver,
+    ) -> Went {
+        let stuck = |hub_hash: &String| Went::Stuck {
+            hub_hash: hub_hash.clone(),
+        };
+        let (event, went) = match outcome {
+            Ok(PushOutcome::Pushed { bytes, .. }) => (WatchEvent::Pushed { bytes }, Went::Synced),
+            Ok(PushOutcome::AutoMerged { bytes, .. }) => {
+                (WatchEvent::AutoMerged { bytes }, Went::Synced)
+            }
+            Ok(PushOutcome::TookHubData { bytes, .. }) => {
+                (WatchEvent::Pulled { bytes }, Went::Synced)
+            }
+            Ok(PushOutcome::NoChanges) => return Went::Synced,
             Ok(PushOutcome::Conflict {
                 hub_hash,
                 conflicts,
             }) => {
-                let conflicts = conflicts.len();
+                let (went, conflicts) = (stuck(&hub_hash), conflicts.len());
                 (
                     WatchEvent::Conflict {
                         hub_hash,
                         conflicts,
                     },
-                    false,
+                    went,
                 )
             }
             Ok(PushOutcome::NoBaseSnapshot { hub_hash }) => {
-                (WatchEvent::NoBaseSnapshot { hub_hash }, false)
+                let went = stuck(&hub_hash);
+                (WatchEvent::NoBaseSnapshot { hub_hash }, went)
             }
             Ok(PushOutcome::CantMerge { hub_hash, reason }) => {
-                (WatchEvent::CantMerge { hub_hash, reason }, false)
+                let went = stuck(&hub_hash);
+                (WatchEvent::CantMerge { hub_hash, reason }, went)
             }
             Err(e) => {
                 let message = format!("{e:#}");
-                (WatchEvent::Error { message }, false)
+                (WatchEvent::Error { message }, Went::Failed)
             }
         };
         observer.on_event(event);
-        synced
+        went
     }
 
     /// Refresh `hub.access_token` using its `refresh_token` and persist.
@@ -1079,7 +1173,7 @@ impl HubClient {
 
         let key = ctx.repository.encryption_key();
         if self.base_snapshot(&hub, key)?.is_none() {
-            return self.keep_one_side(ctx, resolution);
+            return self.decide(ctx, &Decision::Replace { keep: resolution });
         }
 
         let winner = match resolution {
@@ -1091,31 +1185,8 @@ impl HubClient {
         ctx.compact_service.compact()?;
         ctx.repository.checkpoint()?;
 
-        let hub_hash = self.poll_hub_hash()?.unwrap_or_default();
+        let hub_hash = self.poll_hub()?.hash.unwrap_or_default();
         self.merge_with_retry(ctx, &mut hub, hub_hash, Some(winner))
-    }
-
-    /// Replace the other side's data as a whole. Each side makes a backup first.
-    pub fn keep_one_side(
-        &self,
-        ctx: &TreelineContext,
-        side: ConflictResolution,
-    ) -> Result<PushOutcome> {
-        if side == ConflictResolution::KeepHub {
-            return self.take_hub_data();
-        }
-        let mut hub = HubConfig::load(&self.treeline_dir)?
-            .ok_or_else(|| anyhow::anyhow!("Not linked to a hub. Run 'tl hub link' first."))?;
-        let key = ctx.repository.encryption_key();
-        let hub_snap = self.download_hub_snapshot(&mut hub)?;
-        if hub_snap.is_some_and(|h| Contents::read(&h.db_path, key).is_none()) {
-            anyhow::bail!(
-                "The hub's data is encrypted with a password this device doesn't \
-                 have, so the hub couldn't open this device's data. Use \
-                 'tl hub push --force' to replace it anyway."
-            );
-        }
-        self.push(ctx, true)
     }
 
     /// Compute the row/column-level conflict detail between local and hub

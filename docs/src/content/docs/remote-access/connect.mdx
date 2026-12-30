@@ -79,7 +79,19 @@ tl hub resolve hub      # conflicting values take the Hub's version
 
 Resolving is a three-way merge, not an overwrite. Only the values that genuinely conflict take the chosen side — non-conflicting changes from **both** sides are kept, whichever you pick. The Hub also snapshots its database before accepting any push (it keeps the last 20), so a resolution is never unrecoverable.
 
-To discard one side wholesale instead, `tl hub push --force` (this device wins, including non-conflicting Hub changes) or `tl hub pull` (the Hub wins likewise).
+### When the two sides can't be merged
+
+Rarely, merging isn't possible at all. For example, a plugin's table allows one entry a day, and both sides added one. Nothing changes then, and the app asks which side to keep. The other side is replaced as a whole. You can also go back to a backup of this device, here and on the Hub. Each side makes a backup before it's replaced.
+
+```sh
+tl hub resolve hub --replace      # use the Hub's data on this device
+tl hub resolve local --replace    # replace the Hub's data with this device's
+tl hub resolve --backup <name>    # both go back to a backup ('tl backup list' shows them)
+```
+
+### Let your AI settle it
+
+An AI that's connected to your Hub or to this device can help too. `hub_conflicts` shows it what there is to decide, and `hub_resolve` passes on your choice. Through the Hub, that also works for another device that's stuck: it gets the answer the next time it checks, which is within a minute if Treeline is open there.
 
 ## Manage tokens
 
