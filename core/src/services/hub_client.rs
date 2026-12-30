@@ -28,7 +28,7 @@ use crate::config::HubConfig;
 use crate::services::hub::{
     atomic_write, compute_bytes_hash, compute_file_hash, SyncBundle, NO_HUB_DATABASE,
 };
-use crate::services::merge::Merge;
+use crate::services::merge::{fails_every_time, Merge};
 use crate::services::replace_database::{finish_replacing, replace_by_merged, COMMON};
 use crate::services::BackupService;
 use crate::TreelineContext;
@@ -59,6 +59,9 @@ pub enum PushOutcome {
     /// already in use gets linked. Nothing was sent: one side has to replace
     /// the other, which `resolve_conflicts` does.
     NoBaseSnapshot { hub_hash: String },
+    /// Both sides changed, and merging them fails every time. Nothing was changed: one
+    /// side has to replace the other, which `keep_one_side` does.
+    CantMerge { hub_hash: String, reason: String },
     /// This device now has the hub's data, either because it had none itself or
     /// because that side was chosen. Not returned by `push`.
     TookHubData { bytes: u64, hash: Option<String> },
@@ -118,8 +121,8 @@ pub struct ConflictReport {
     pub hub_only_changes: usize,
     pub total_conflicts: usize,
     pub tables: Vec<TableConflicts>,
-    /// Set when the two sides have no history in common, so there's nothing to
-    /// merge and one has to replace the other. The rest is then empty.
+    /// Set when one side has to replace the other: they have no history in common, or
+    /// merging them doesn't work. There are no conflicts then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub whole_choice: Option<WholeChoice>,
 }
@@ -131,12 +134,18 @@ pub struct WholeChoice {
     /// `None` if the hub's data is encrypted with a password this device
     /// doesn't have.
     pub hub: Option<DataSummary>,
+    /// Whether they have synced before. Then it's merging that doesn't work.
+    #[serde(default)]
+    pub synced_before: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DataSummary {
     pub accounts: i64,
     pub transactions: i64,
+    /// Rows that changed since both sides last had the same, if that's known
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -240,6 +249,10 @@ pub enum WatchEvent {
     },
     NoBaseSnapshot {
         hub_hash: String,
+    },
+    CantMerge {
+        hub_hash: String,
+        reason: String,
     },
     /// Push or poll failed — watch keeps running.
     Error {
@@ -983,6 +996,9 @@ impl HubClient {
             Ok(PushOutcome::NoBaseSnapshot { hub_hash }) => {
                 (WatchEvent::NoBaseSnapshot { hub_hash }, false)
             }
+            Ok(PushOutcome::CantMerge { hub_hash, reason }) => {
+                (WatchEvent::CantMerge { hub_hash, reason }, false)
+            }
             Err(e) => {
                 let message = format!("{e:#}");
                 (WatchEvent::Error { message }, false)
@@ -1063,20 +1079,7 @@ impl HubClient {
 
         let key = ctx.repository.encryption_key();
         if self.base_snapshot(&hub, key)?.is_none() {
-            return match resolution {
-                ConflictResolution::KeepHub => self.take_hub_data(),
-                ConflictResolution::KeepLocal => {
-                    let hub_snap = self.download_hub_snapshot(&mut hub)?;
-                    if hub_snap.is_some_and(|h| Contents::read(&h.db_path, key).is_none()) {
-                        anyhow::bail!(
-                            "The hub's data is encrypted with a password this device doesn't \
-                             have, so the hub couldn't open this device's data. Use \
-                             'tl hub push --force' to replace it anyway."
-                        );
-                    }
-                    self.push(ctx, true)
-                }
-            };
+            return self.keep_one_side(ctx, resolution);
         }
 
         let winner = match resolution {
@@ -1092,39 +1095,85 @@ impl HubClient {
         self.merge_with_retry(ctx, &mut hub, hub_hash, Some(winner))
     }
 
+    /// Replace the other side's data as a whole. Each side makes a backup first.
+    pub fn keep_one_side(
+        &self,
+        ctx: &TreelineContext,
+        side: ConflictResolution,
+    ) -> Result<PushOutcome> {
+        if side == ConflictResolution::KeepHub {
+            return self.take_hub_data();
+        }
+        let mut hub = HubConfig::load(&self.treeline_dir)?
+            .ok_or_else(|| anyhow::anyhow!("Not linked to a hub. Run 'tl hub link' first."))?;
+        let key = ctx.repository.encryption_key();
+        let hub_snap = self.download_hub_snapshot(&mut hub)?;
+        if hub_snap.is_some_and(|h| Contents::read(&h.db_path, key).is_none()) {
+            anyhow::bail!(
+                "The hub's data is encrypted with a password this device doesn't \
+                 have, so the hub couldn't open this device's data. Use \
+                 'tl hub push --force' to replace it anyway."
+            );
+        }
+        self.push(ctx, true)
+    }
+
     /// Compute the row/column-level conflict detail between local and hub
     /// state, for display before resolving. Read-only — touches nothing.
-    pub fn conflict_report(&self, ctx: &TreelineContext) -> Result<ConflictReport> {
+    /// `one_side`: only what each side has, because merging didn't work.
+    pub fn conflict_report(&self, ctx: &TreelineContext, one_side: bool) -> Result<ConflictReport> {
         let mut hub = HubConfig::load(&self.treeline_dir)?
             .ok_or_else(|| anyhow::anyhow!("Not linked to a hub. Run 'tl hub link' first."))?;
 
-        let base_db_path = self.base_snapshot(&hub, ctx.repository.encryption_key())?;
+        let key = ctx.repository.encryption_key();
+        let base_db_path = self.base_snapshot(&hub, key)?;
         let hub_snap = self
             .download_hub_snapshot(&mut hub)?
             .context("The hub has no database yet")?;
-        let Some(base_db_path) = base_db_path else {
-            let key = ctx.repository.encryption_key();
-            return Ok(ConflictReport {
-                hub_hash: hub_snap.db_hash,
-                local_only_changes: 0,
-                hub_only_changes: 0,
-                total_conflicts: 0,
-                tables: Vec::new(),
-                whole_choice: Some(WholeChoice {
-                    local: self
-                        .local_contents(ctx)?
-                        .context("Failed to read this device's database")?
-                        .summary(),
-                    hub: Contents::read(&hub_snap.db_path, key).map(|c| c.summary()),
-                }),
+
+        let mut changes = None;
+        if let Some(base_db_path) = &base_db_path {
+            let local_snap = self.snapshot_local_db()?;
+            hub_snap.check_password(key)?;
+            let files = [&**base_db_path, &local_snap.db_path, &hub_snap.db_path];
+            let compared = Merge::new(files, key, hub.restored).and_then(|merge| {
+                let report = build_conflict_report(merge.report(), hub_snap.db_hash.clone());
+                changes = Some([
+                    report.local_only_changes + report.total_conflicts,
+                    report.hub_only_changes + report.total_conflicts,
+                ]);
+                // With nothing to decide, it's merging itself that has to work.
+                if !one_side && report.total_conflicts == 0 && merge.has_changes() {
+                    merge.finish(None)?;
+                }
+                Ok(report)
             });
+            match compared {
+                Ok(report) if !one_side => return Ok(report),
+                Err(e) if !fails_every_time(&e) => return Err(e),
+                _ => {}
+            }
+        }
+
+        let changed = |side: usize, contents: Contents| DataSummary {
+            changes: changes.map(|changes| changes[side]),
+            ..contents.summary()
         };
-        let local_snap = self.snapshot_local_db()?;
-        let key = ctx.repository.encryption_key();
-        hub_snap.check_password(key)?;
-        let files = [&*base_db_path, &local_snap.db_path, &hub_snap.db_path];
-        let merge = Merge::new(files, key, hub.restored)?;
-        Ok(build_conflict_report(merge.report(), hub_snap.db_hash))
+        let local = self
+            .local_contents(ctx)?
+            .context("Failed to read this device's database")?;
+        Ok(ConflictReport {
+            hub_hash: hub_snap.db_hash,
+            local_only_changes: 0,
+            hub_only_changes: 0,
+            total_conflicts: 0,
+            tables: Vec::new(),
+            whole_choice: Some(WholeChoice {
+                local: changed(0, local),
+                hub: Contents::read(&hub_snap.db_path, key).map(|hub| changed(1, hub)),
+                synced_before: base_db_path.is_some(),
+            }),
+        })
     }
 
     fn merge_with_retry(
@@ -1180,7 +1229,19 @@ impl HubClient {
         let key = ctx.repository.encryption_key();
         hub_snap.check_password(key)?;
         let files = [base_db_path, &local_snap.db_path, &hub_snap.db_path];
-        let merge = Merge::new(files, key, hub.restored)?;
+        let cant_merge = |e: anyhow::Error| {
+            if !fails_every_time(&e) {
+                return Err(e);
+            }
+            Ok(MergeAttempt::Done(PushOutcome::CantMerge {
+                hub_hash: hub_snap.db_hash.clone(),
+                reason: format!("{e:#}"),
+            }))
+        };
+        let merge = match Merge::new(files, key, hub.restored) {
+            Ok(merge) => merge,
+            Err(e) => return cant_merge(e),
+        };
         let report = merge.report();
 
         if !merge.has_changes() {
@@ -1203,7 +1264,10 @@ impl HubClient {
             }));
         }
 
-        let merged = merge.finish(winner)?;
+        let merged = match merge.finish(winner) {
+            Ok(merged) => merged,
+            Err(e) => return cant_merge(e),
+        };
         let hub_bundle_hash = hub_snap.db_hash;
 
         // Apply the merged DB to the live file under the DB lock, atomically
@@ -1377,6 +1441,7 @@ impl Contents {
         DataSummary {
             accounts: rows("sys_accounts"),
             transactions: rows("sys_transactions"),
+            changes: None,
         }
     }
 }

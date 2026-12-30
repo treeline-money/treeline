@@ -2460,9 +2460,9 @@ async fn first_hub_sync(
             forget_key_if_replaced(&encryption_state, metadata_before)?;
             Ok(HubFirstSyncResult::TookHubData)
         }
-        PushOutcome::Conflict { .. } | PushOutcome::NoBaseSnapshot { .. } => {
-            Ok(HubFirstSyncResult::Conflict)
-        }
+        PushOutcome::Conflict { .. }
+        | PushOutcome::NoBaseSnapshot { .. }
+        | PushOutcome::CantMerge { .. } => Ok(HubFirstSyncResult::Conflict),
         PushOutcome::Pushed { .. } | PushOutcome::AutoMerged { .. } | PushOutcome::NoChanges => {
             Ok(HubFirstSyncResult::Synced)
         }
@@ -2470,10 +2470,12 @@ async fn first_hub_sync(
 }
 
 /// Row/column-level conflict detail for the resolution modal. Read-only —
-/// downloads the hub bundle and diffs it against base + local.
+/// downloads the hub bundle and diffs it against base + local. `one_side`: only what each
+/// side has, because merging didn't work.
 #[tauri::command]
 async fn get_hub_conflicts(
     encryption_state: State<'_, EncryptionState>,
+    one_side: bool,
 ) -> Result<treeline_core::services::hub_client::ConflictReport, String> {
     use treeline_core::services::HubClient;
 
@@ -2495,7 +2497,9 @@ async fn get_hub_conflicts(
             .map_err(|e| format!("Failed to build context: {}", e))?;
 
         let client = HubClient::new(treeline_dir);
-        client.conflict_report(&ctx).map_err(|e| e.to_string())
+        client
+            .conflict_report(&ctx, one_side)
+            .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("Conflict report task failed: {}", e))?
@@ -2507,16 +2511,20 @@ enum HubResolveResult {
     Resolved,
     /// This device's data was replaced by the hub's, password included.
     TookHubData,
+    /// Nothing changed: it only works by keeping one side as a whole.
+    CantMerge,
 }
 
 /// Resolve sync conflicts by choosing which side wins conflicting values
 /// (`keep` = "local" | "hub"). Non-conflicting changes from both sides are
 /// preserved. The frontend stops the watcher before calling this and
 /// restarts it after; the merge is CAS'd against the hub either way.
+/// `one_side`: the chosen side replaces the other as a whole.
 #[tauri::command]
 async fn resolve_hub_conflicts(
     encryption_state: State<'_, EncryptionState>,
     keep: String,
+    one_side: bool,
 ) -> Result<HubResolveResult, String> {
     use treeline_core::services::hub_client::{ConflictResolution, PushOutcome};
     use treeline_core::services::HubClient;
@@ -2545,9 +2553,12 @@ async fn resolve_hub_conflicts(
         let ctx = TreelineContext::new(&treeline_dir, encryption_key.as_deref())
             .map_err(|e| format!("Failed to build context: {}", e))?;
 
-        HubClient::new(treeline_dir)
-            .resolve_conflicts(&ctx, resolution)
-            .map_err(|e| e.to_string())
+        let client = HubClient::new(treeline_dir);
+        let outcome = match one_side {
+            true => client.keep_one_side(&ctx, resolution),
+            false => client.resolve_conflicts(&ctx, resolution),
+        };
+        outcome.map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("Resolve task failed: {}", e))??;
@@ -2557,6 +2568,7 @@ async fn resolve_hub_conflicts(
             forget_key_if_replaced(&encryption_state, metadata_before)?;
             Ok(HubResolveResult::TookHubData)
         }
+        PushOutcome::CantMerge { .. } => Ok(HubResolveResult::CantMerge),
         PushOutcome::Conflict { .. } | PushOutcome::NoBaseSnapshot { .. } => {
             Err("Unexpected conflict outcome while resolving — please retry.".to_string())
         }

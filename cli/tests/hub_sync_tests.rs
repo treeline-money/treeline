@@ -206,6 +206,9 @@ fn a_full_disk_loses_nothing_when_syncing_with_the_hub() {
 
         let out = desktop.on_a_full_disk(limit, &["hub", "push"]);
         failed += !out.status.success() as usize;
+        // It works with more space, so nobody has to choose.
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!said.contains("doesn't work"), "{part} of 10: {said}");
         assert!(
             tags(&desktop, "Netflix Subscription").contains(&right),
             "the desktop's change is gone, {part} of 10: {out:?}"
@@ -281,6 +284,82 @@ fn conflicting_changes_wait_for_a_decision() {
     laptop.tl(&["hub", "pull"]);
     for device in [&laptop, &desktop] {
         assert_eq!(tags(device, "Whole Foods Market"), "household");
+    }
+}
+
+/// Each side added a row that's fine by itself, but the table doesn't allow both. No next
+/// try changes that, so one side has to be kept.
+#[test]
+fn when_merging_cant_work_keeping_one_side_does() {
+    let (_hub, laptop, desktop) = hub_with_two_devices();
+    let sql = |device: &Treeline, sql: &str| {
+        device.tl(&["query", "--allow-writes", sql]);
+    };
+    let status = |device: &Treeline, args: &[&str]| -> String {
+        let said: serde_json::Value = serde_json::from_str(&device.tl(args)).unwrap();
+        said["status"].as_str().unwrap().to_string()
+    };
+    let days = |device: &Treeline| device.number("SELECT count(*) FROM days");
+    let mine = |device: &Treeline| device.value("SELECT id FROM days ORDER BY day DESC LIMIT 1");
+    sql(
+        &laptop,
+        "CREATE TABLE days (id VARCHAR PRIMARY KEY, day DATE UNIQUE)",
+    );
+    laptop.tl(&["hub", "push"]);
+    desktop.tl(&["hub", "pull"]);
+
+    for (day, keep_mine) in [("2026-05-01", true), ("2026-05-02", false)] {
+        sql(
+            &laptop,
+            &format!("INSERT INTO days VALUES ('laptop {day}', '{day}')"),
+        );
+        laptop.tl(&["hub", "push"]);
+        sql(
+            &desktop,
+            &format!("INSERT INTO days VALUES ('own {day}', '{day}')"),
+        );
+        tag(&desktop, "Netflix Subscription", day);
+
+        // Nothing changes, however often it's tried.
+        let before = days(&desktop);
+        for args in [
+            &["hub", "push", "--json"][..],
+            &["hub", "resolve", "hub", "--json"],
+            &["hub", "push", "--json"],
+        ] {
+            assert_eq!(status(&desktop, args), "cant_merge");
+        }
+        assert_eq!(mine(&desktop), format!("own {day}"));
+        assert_eq!(days(&desktop), before);
+        assert!(tags(&desktop, "Netflix Subscription").contains(day));
+        let choice: serde_json::Value =
+            serde_json::from_str(&desktop.tl(&["hub", "conflicts", "--json"])).unwrap();
+        let choice = &choice["whole_choice"];
+        assert_eq!(choice["synced_before"], true);
+        assert_eq!(choice["local"]["changes"], 2);
+        assert_eq!(choice["hub"]["changes"], 1);
+
+        desktop.tl(match keep_mine {
+            true => &["hub", "push", "--force"],
+            false => &["hub", "pull"],
+        });
+        laptop.tl(&["hub", "pull"]);
+        let kept = if keep_mine { "own" } else { "laptop" };
+        for device in [&laptop, &desktop] {
+            assert_eq!(days(device), before);
+            assert_eq!(mine(device), format!("{kept} {day}"));
+        }
+
+        // From here on, it merges again.
+        tag(&laptop, "Whole Foods Market", day);
+        laptop.tl(&["hub", "push"]);
+        tag(&desktop, "Payroll Deposit", day);
+        assert_eq!(status(&desktop, &["hub", "push", "--json"]), "auto_merged");
+        laptop.tl(&["hub", "pull"]);
+        for device in [&laptop, &desktop] {
+            assert!(tags(device, "Whole Foods Market").contains(day));
+            assert!(tags(device, "Payroll Deposit").contains(day));
+        }
     }
 }
 

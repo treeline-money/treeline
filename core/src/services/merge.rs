@@ -43,6 +43,30 @@ struct Files {
     _dir: tempfile::TempDir,
 }
 
+const SOMETHING_ELSE: &str = "Merged something else than what was decided";
+
+/// Whether it's the data that can't be merged. Then the next try fails as well, unlike
+/// when there was no space or memory. Only what's sure to be: somebody has to give up one
+/// side's changes for it.
+pub(crate) fn fails_every_time(error: &anyhow::Error) -> bool {
+    let text = format!("{error:#}");
+    let any = |of: &[&str]| of.iter().any(|kind| text.contains(kind));
+    let data = [
+        SOMETHING_ELSE,
+        "Constraint Error",
+        "Conversion Error",
+        "Out of Range Error",
+        "Invalid Input Error",
+        "Binder Error",
+        "Catalog Error",
+        "Parser Error",
+        "Dependency Error",
+        "Schema mismatch",
+    ];
+    let computer = ["IO Error", "FATAL Error", "INTERNAL Error", "Out of Memory"];
+    any(&data) && !any(&computer) && !error.chain().any(|e| e.is::<std::io::Error>())
+}
+
 impl Merge {
     /// Compare both versions with the last one they had in common. `local` and
     /// `hub` have to be copies, because they get changed.
@@ -155,13 +179,15 @@ impl Merge {
             !has_unfinished_changes(&files.merged),
             "Failed to finish the merged database"
         );
-        // What was decided is proven, but not that it's what happens. Every test looks.
-        if cfg!(debug_assertions) {
-            let won = winner.map(|winner| (&decided, winner));
-            let gone = |account: &String| removed.contains_key(account);
-            let differs = families.differs(&merged, won, gone)?;
-            assert!(differs.is_empty(), "merged something else: {differs:#?}");
-        }
+        // What was decided is proven, but not that it's what happens.
+        let won = winner.map(|winner| (&decided, winner));
+        let gone = |account: &String| removed.contains_key(account);
+        let differs = families.differs(&merged, won, gone)?;
+        anyhow::ensure!(
+            differs.is_empty(),
+            "{SOMETHING_ELSE}: {}",
+            differs.join(", ")
+        );
         Ok(std::fs::read(&files.merged)?)
     }
 }

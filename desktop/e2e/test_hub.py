@@ -266,6 +266,68 @@ def test_conflicting_changes_are_settled_in_the_app(app, world):
     wait_text(app.driver, ".hub-watch", "Up to date", timeout=60)
 
 
+def add_day(tl, who: str, day: str):
+    """One a day is all this table allows. So if both sides add one, it can't be merged."""
+    tl("query", "--allow-writes", f"INSERT INTO days VALUES ('{who} {day}', '{day}')")
+
+
+def days(app) -> list:
+    return [row[0] for row in app.query("SELECT id FROM days ORDER BY day")]
+
+
+def test_when_merging_doesnt_work_the_app_asks_which_to_keep(app, world):
+    _, laptop = world
+    table = "CREATE TABLE days (id VARCHAR PRIMARY KEY, day DATE UNIQUE)"
+    laptop.tl("query", "--allow-writes", table)
+    laptop.tl("hub", "push")
+    known = "SELECT count(*) FROM duckdb_tables() WHERE table_name = 'days'"
+    wait_until("the table arrives", lambda: app.query(known)[0][0] == 1)
+
+    add_day(laptop.tl, "laptop", "2026-05-01")
+    laptop.tl("hub", "push")
+    add_day(app.tl, "app", "2026-05-01")
+    wait_text(app.driver, ".toast", "Syncing needs your help", timeout=120)
+    screenshot(app.driver, "hub-03-cant-merge-toast", delay_seconds=0.5)
+    assert days(app) == ["app 2026-05-01"]
+
+    click_button(app.driver, "Choose", within=".toast")
+    wait_text(app.driver, ".sides", "1 change since the last sync", timeout=60)
+    screenshot(app.driver, "hub-03-cant-merge", delay_seconds=0.3)
+    with page_restarts(app.driver):
+        click_button(app.driver, "Use the hub's data", within=".sub-modal-actions")
+    wait_for(app.driver, ".sidebar-footer", timeout=60)
+    assert days(app) == ["laptop 2026-05-01"]
+
+    # Then syncing works again.
+    laptop.tag("Netflix Subscription", "again")
+    laptop.tl("hub", "push")
+    wait_until("a change arrives", lambda: "again" in tags_in(app.dir, "Netflix Subscription"))
+
+
+def test_choosing_a_side_can_turn_out_not_to_work(app, world):
+    """There's also something to decide, so it only tries to merge after that."""
+    _, laptop = world
+    laptop.tag("Payroll Deposit", "bonus")
+    add_day(laptop.tl, "laptop", "2026-05-02")
+    laptop.tl("hub", "push")
+    add_day(app.tl, "app", "2026-05-02")
+    payroll = "SELECT transaction_id::VARCHAR FROM sys_transactions WHERE amount = 2500"
+    app.tl("tag", "raise", "--ids", app.query(payroll)[0][0])
+
+    click(app.driver, ".hub-watch-clickable", "Conflict", timeout=120)
+    wait_text(app.driver, ".conflict-list", "bonus", timeout=60)
+    click_button(app.driver, "Keep hub's values", within=".sub-modal-actions")
+    wait_text(app.driver, ".sides", "changes since the last sync", timeout=60)
+    assert "raise" in tags_in(app.dir, "Payroll Deposit")
+
+    click_button(app.driver, "Keep this device's data", within=".sub-modal-actions")
+    wait_gone(app.driver, ".sub-modal", timeout=60)
+    assert days(app) == ["laptop 2026-05-01", "app 2026-05-02"]
+    laptop.tl("hub", "pull")
+    assert "raise" in laptop.tags("Payroll Deposit")
+    wait_text(app.driver, ".hub-watch", "Up to date", timeout=60)
+
+
 def test_restarting_the_sync_keeps_its_status(app, world):
     """Settling a conflict stops syncing and starts it again. What stopped can
     say so after the new start."""
