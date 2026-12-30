@@ -871,7 +871,12 @@ class Family:
         if self.bank.provider not in place.books["banks"]:
             return
         expected = self.after_bank_sync(place.books, place.knows_currencies)
-        sync = (lambda k: place.tool("sync", k)) if place is self.hub else (lambda k: place.tl("sync", "--json", kill_after=k))
+        # An account that's new while its bank has a problem: if this sync is stopped before it
+        # has the transactions, SimpleFIN is only asked for them once the bank works again.
+        there = {a["lf_id"] for a in place.books["accounts"].values()}
+        waits = self.bank.provider == "simplefin" and any(self.bank.is_down(n) and n not in there for n in self.bank.accounts)
+        sync = (lambda k: place.tool("sync", None if waits else k)) if place is self.hub else (
+            lambda k: place.tl("sync", "--json", kill_after=None if waits else k))
         # Interrupted, it may have part of it. The next sync gets the rest.
         said = self.do(place, "syncs with the bank", sync, lambda _: expected, whole=False)
         said = json.loads(said) if isinstance(said, str) else said
@@ -1326,7 +1331,10 @@ class Family:
         if said is None:
             self.interrupted_sync(place, merged if not questions else books)
             return
-        said = json.loads(said)["status"]
+        answer = json.loads(said)
+        said = answer["status"]
+        if said == "cant_merge":
+            raise Wrong(f"the {place.name} couldn't merge: {answer['reason']}")
         if said == "no_base_snapshot" and not place.can_compare():
             self.diary[-1] += " → can't compare, takes the hub's data"
             self.start_over(place)

@@ -528,6 +528,33 @@ fn a_split_the_hub_already_got_can_be_undone() {
     }
 }
 
+/// If there's a mistake in how a decision is carried out, nothing is saved.
+#[test]
+fn something_else_than_what_was_decided_isnt_saved() {
+    let (base, local, hub) = start();
+    local.transactions().delete(&[local.id("Shop")]).unwrap();
+    let mut merge = compare(&base, &local, &hub);
+    let tables = merge.merge.report.tables.iter_mut();
+    for table in tables.filter(|t| t.table.name == "sys_transactions") {
+        table.changes.clear();
+    }
+    let error = merge.finish(None).err().unwrap();
+    assert!(error.to_string().contains("than what was decided"));
+    assert!(fails_every_time(&error));
+}
+
+#[test]
+fn a_full_disk_doesnt_fail_every_time() {
+    let full = std::io::Error::other("no space");
+    let full = anyhow::Error::from(full).context("Failed to merge");
+    assert!(!fails_every_time(&full));
+    let error = |text: &str| fails_every_time(&anyhow::anyhow!("Failed to merge: {text}"));
+    assert!(!error("IO Error: Could not write file"));
+    assert!(!error("FATAL Error: Failed to create checkpoint"));
+    assert!(!error("Something nobody knows"));
+    assert!(error("Constraint Error: Duplicate key"));
+}
+
 /// Both have it, and only disagree about a part that isn't there anymore.
 #[test]
 fn what_both_have_already_stays_whoever_wins() {

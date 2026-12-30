@@ -25,6 +25,7 @@ export type WatchEvent =
   | { kind: "pulled"; bytes: number }
   | { kind: "conflict"; hub_hash: string; conflicts: number }
   | { kind: "no_base_snapshot"; hub_hash: string }
+  | { kind: "cant_merge"; hub_hash: string; reason: string }
   | { kind: "error"; message: string }
   | { kind: "stopped" };
 
@@ -158,19 +159,22 @@ class HubWatchStore {
     }
   }
 
-  private notifyConflict(): void {
+  private notifyConflict(
+    title = "Sync conflict",
+    message = "This device and the hub changed the same data in different ways. " +
+      "Nothing syncs until you pick which side wins.",
+    label = "Review & resolve",
+  ): void {
     if (this.conflictToastId) return;
     // Persistent (duration 0) — a conflict shouldn't vanish after 5s.
     // Dismissed when the conflict clears, or by resolving via the action.
     this.conflictToastId = toast.show({
       type: "warning",
-      title: "Sync conflict",
-      message:
-        "This device and the hub changed the same data in different ways. " +
-        "Nothing syncs until you pick which side wins.",
+      title,
+      message,
       duration: 0,
       action: {
-        label: "Review & resolve",
+        label,
         onClick: () => registry.emit("hub:conflict:open"),
       },
     });
@@ -236,6 +240,16 @@ class HubWatchStore {
         this._status = "conflict";
         this._conflictCount = 1;
         this.notifyConflict();
+        break;
+      case "cant_merge":
+        this._status = "conflict";
+        this._conflictCount = 1;
+        this.notifyConflict(
+          "Syncing needs your help",
+          "This device and the hub both changed, and the changes couldn't be " +
+            "combined. Choose which data to keep, and syncing works again.",
+          "Choose",
+        );
         break;
       case "error":
         this._status = "error";
@@ -361,36 +375,44 @@ export interface ConflictReport {
   hub_only_changes: number;
   total_conflicts: number;
   tables: TableConflicts[];
-  /** Set when the two sides have never synced, so one has to replace the
-   *  other as a whole. The rest is then empty. */
+  /** Set when one side has to replace the other as a whole: they have never
+   *  synced, or merging them doesn't work. The rest is then empty. */
   whole_choice?: {
     local: DataSummary;
     /** null if it's encrypted with a password this device doesn't have */
     hub: DataSummary | null;
+    synced_before: boolean;
   };
 }
 
 export interface DataSummary {
   accounts: number;
   transactions: number;
+  /** Rows that changed since the last sync, if that's known */
+  changes?: number;
 }
 
 /** Row/column-level conflict detail. Read-only; takes a few seconds (it
- *  downloads the hub bundle and diffs it). */
-export async function getHubConflicts(): Promise<ConflictReport> {
-  return invoke<ConflictReport>("get_hub_conflicts");
+ *  downloads the hub bundle and diffs it). `oneSide`: only what each side
+ *  has, because merging didn't work. */
+export async function getHubConflicts(oneSide = false): Promise<ConflictReport> {
+  return invoke<ConflictReport>("get_hub_conflicts", { oneSide });
 }
 
-export type HubResolveResult = { status: "resolved" | "took_hub_data" };
+/** `cant_merge`: nothing changed, one side has to be kept as a whole. */
+export type HubResolveResult = { status: "resolved" | "took_hub_data" | "cant_merge" };
 
 /** Resolve conflicts by choosing which side wins conflicting values. The
- *  losing side's non-conflicting changes still merge in. Stops the watcher
- *  for the duration. */
-export async function resolveHubConflicts(keep: "local" | "hub"): Promise<HubResolveResult> {
+ *  losing side's non-conflicting changes still merge in, unless it's replaced
+ *  as a whole (`oneSide`). Stops the watcher for the duration. */
+export async function resolveHubConflicts(
+  keep: "local" | "hub",
+  oneSide = false,
+): Promise<HubResolveResult> {
   const wasRunning = await hubWatch.stop();
   try {
-    const result = await invoke<HubResolveResult>("resolve_hub_conflicts", { keep });
-    hubWatch.clearConflictNotification();
+    const result = await invoke<HubResolveResult>("resolve_hub_conflicts", { keep, oneSide });
+    if (result.status !== "cant_merge") hubWatch.clearConflictNotification();
     return result;
   } finally {
     if (wasRunning) await hubWatch.start();

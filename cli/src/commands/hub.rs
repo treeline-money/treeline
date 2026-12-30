@@ -327,7 +327,7 @@ fn run_conflicts(json: bool) -> Result<()> {
     if !json {
         eprintln!("Comparing local and hub state...");
     }
-    let report = client.conflict_report(&ctx)?;
+    let report = client.conflict_report(&ctx, false)?;
 
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
@@ -336,12 +336,19 @@ fn run_conflicts(json: bool) -> Result<()> {
 
     if let Some(choice) = &report.whole_choice {
         let describe = |side: &DataSummary| {
+            let changes = side.changes.map_or(String::new(), |changes| {
+                format!(", {changes} changes since the last sync")
+            });
             format!(
-                "{} accounts, {} transactions",
+                "{} accounts, {} transactions{changes}",
                 side.accounts, side.transactions
             )
         };
-        eprintln!("This device and the hub haven't synced before, and both may have data.");
+        if choice.synced_before {
+            eprintln!("This device and the hub both changed, and merging them doesn't work.");
+        } else {
+            eprintln!("This device and the hub haven't synced before, and both may have data.");
+        }
         eprintln!("  This device: {}", describe(&choice.local));
         eprintln!(
             "  Hub:         {}",
@@ -351,7 +358,7 @@ fn run_conflicts(json: bool) -> Result<()> {
             )
         );
         eprintln!();
-        print_whole_choice();
+        print_whole_choice(choice.synced_before);
         return Ok(());
     }
 
@@ -420,10 +427,34 @@ fn run_conflicts(json: bool) -> Result<()> {
     Ok(())
 }
 
-fn print_whole_choice() {
+fn print_whole_choice(synced_before: bool) {
+    let [hub, local] = match synced_before {
+        true => ["pull        ", "push --force"],
+        false => ["resolve hub  ", "resolve local"],
+    };
     eprintln!("Choose which to keep. The other is replaced, after a backup:");
-    eprintln!("  tl hub resolve hub     (use the hub's data on this device)");
-    eprintln!("  tl hub resolve local   (replace the hub's data with this device's)");
+    eprintln!("  tl hub {hub}   (use the hub's data on this device)");
+    eprintln!("  tl hub {local}   (replace the hub's data with this device's)");
+}
+
+fn print_cant_merge(hub_hash: &str, reason: &str, json: bool) -> Result<()> {
+    if json {
+        let said = serde_json::json!({
+            "status": "cant_merge",
+            "hub_hash": hub_hash,
+            "reason": reason,
+        });
+        println!("{}", serde_json::to_string_pretty(&said)?);
+        return Ok(());
+    }
+    eprintln!(
+        "{} This device and the hub both changed, and merging them doesn't work: {reason}",
+        "Nothing was changed.".yellow().bold()
+    );
+    eprintln!("See what each has with 'tl hub conflicts'.");
+    eprintln!();
+    print_whole_choice(true);
+    Ok(())
 }
 
 fn run_resolve(side: &str, json: bool) -> Result<()> {
@@ -480,6 +511,7 @@ fn run_resolve(side: &str, json: bool) -> Result<()> {
                 eprintln!("{} This device now has the hub's data.", "✓".green());
             }
         }
+        PushOutcome::CantMerge { hub_hash, reason } => print_cant_merge(&hub_hash, &reason, json)?,
         PushOutcome::Conflict { .. } | PushOutcome::NoBaseSnapshot { .. } => {
             anyhow::bail!("Unexpected conflict outcome while resolving — please retry.");
         }
@@ -579,9 +611,10 @@ fn run_push(json: bool, force: bool) -> Result<()> {
                 );
                 eprintln!("See what each has with 'tl hub conflicts'.");
                 eprintln!();
-                print_whole_choice();
+                print_whole_choice(false);
             }
         }
+        PushOutcome::CantMerge { hub_hash, reason } => print_cant_merge(&hub_hash, &reason, json)?,
         PushOutcome::TookHubData { .. } => unreachable!("a push never pulls"),
         PushOutcome::NoChanges => {
             if json {
@@ -799,6 +832,12 @@ impl WatchObserver for StderrWatchObserver {
             WatchEvent::NoBaseSnapshot { .. } => {
                 eprintln!(
                     "[watch] {} The hub already has data, and hasn't synced with this device before. Choose which to keep with 'tl hub resolve local|hub'.",
+                    "Conflict:".red().bold()
+                );
+            }
+            WatchEvent::CantMerge { reason, .. } => {
+                eprintln!(
+                    "[watch] {} This device and the hub both changed, and merging them doesn't work: {reason}. Choose which to keep with 'tl hub pull' or 'tl hub push --force'.",
                     "Conflict:".red().bold()
                 );
             }

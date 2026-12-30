@@ -43,11 +43,11 @@
     }
   });
 
-  async function load() {
+  async function load(oneSide = false) {
     phase = "loading";
     errorMessage = null;
     try {
-      report = await getHubConflicts();
+      report = await getHubConflicts(oneSide);
       phase = "ready";
     } catch (e) {
       errorMessage = errorText(e);
@@ -59,7 +59,11 @@
     phase = "resolving";
     resolvingSide = keep;
     try {
-      const result = await resolveHubConflicts(keep);
+      const result = await resolveHubConflicts(keep, !!report?.whole_choice);
+      if (result.status === "cant_merge") {
+        await load(true);
+        return;
+      }
       if (result.status === "took_hub_data") {
         reloadWithHubData();
         return;
@@ -96,9 +100,10 @@
     return s.length > 120 ? s.slice(0, 117) + "…" : s;
   }
 
+  const count = (n: number, thing: string) =>
+    `${n.toLocaleString()} ${thing}${n === 1 ? "" : "s"}`;
+
   function describe({ accounts, transactions }: DataSummary): string {
-    const count = (n: number, thing: string) =>
-      `${n.toLocaleString()} ${thing}${n === 1 ? "" : "s"}`;
     return `${count(accounts, "account")}, ${count(transactions, "transaction")}`;
   }
 
@@ -106,6 +111,12 @@
     report ? report.local_only_changes + report.hub_only_changes : 0,
   );
 </script>
+
+{#snippet changes(side: DataSummary)}
+  {#if side.changes !== undefined}
+    <span class="changes">{count(side.changes, "change")} since the last sync</span>
+  {/if}
+{/snippet}
 
 {#if isOpen}
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -159,20 +170,32 @@
             <button class="btn secondary" onclick={requestClose}>Close</button>
           </div>
         {:else if report?.whole_choice}
-          {@const { local, hub } = report.whole_choice}
+          {@const { local, hub, synced_before } = report.whole_choice}
           <p class="group-desc">
-            This device and the hub both have data, and haven't synced before.
-            Keep one, and it replaces the other. What gets replaced is backed up
-            first.
+            {#if synced_before}
+              This device and the hub both changed since the last sync, and the
+              changes couldn't be combined. Keep one side, and syncing works
+              again. What gets replaced is backed up first.
+            {:else}
+              This device and the hub both have data, and haven't synced before.
+              Keep one, and it replaces the other. What gets replaced is backed
+              up first.
+            {/if}
           </p>
           <dl class="sides">
             <div>
               <dt>This device</dt>
-              <dd>{describe(local)}</dd>
+              <dd>{describe(local)}{@render changes(local)}</dd>
             </div>
             <div>
               <dt>Hub</dt>
-              <dd>{hub ? describe(hub) : "Encrypted with a password this device doesn't have"}</dd>
+              <dd>
+                {#if hub}
+                  {describe(hub)}{@render changes(hub)}
+                {:else}
+                  Encrypted with a password this device doesn't have
+                {/if}
+              </dd>
             </div>
           </dl>
           {#if !hub}
@@ -343,6 +366,11 @@
     margin: 0;
     color: var(--text-primary);
     text-align: right;
+  }
+  .changes {
+    display: block;
+    color: var(--text-muted);
+    font-size: 12px;
   }
   .conflict-list {
     max-height: 40vh;
