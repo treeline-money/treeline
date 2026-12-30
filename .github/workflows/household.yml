@@ -29,6 +29,7 @@ on:
       - 'core/src/adapters/undo.rs'
       - 'core/src/services/hub_client.rs'
       - 'core/src/services/merge.rs'
+      - 'core/src/services/merge/**'
       - 'core/src/services/replace_database.rs'
       - 'core/examples/as_the_app.rs'
 
