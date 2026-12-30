@@ -391,6 +391,11 @@ def main():
         family = moved(template, folder, tl, hub_tl)
         try:
             killed = kill(family, call, at, log)
+            # Now and then the last line of the log is missing. Then nobody knows where it was.
+            if killed and count(log).get(call, 0) < at:
+                shutil.rmtree(folder, ignore_errors=True)
+                family = moved(template, folder, tl, hub_tl)
+                killed = kill(family, call, at, log)
             where = last_call(log) if killed else "wasn't stopped"
             try:
                 found, wrong = then(family, before, after), None
