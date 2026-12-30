@@ -13,6 +13,7 @@ use tokio::net::TcpListener;
 
 use treeline_cli::commands::mcp::{tool_definitions, Caller};
 use treeline_cli::commands::serve::{build_app, AppState};
+use treeline_cli::commands::waiting::WaitingDevices;
 use treeline_core::adapters::duckdb::DuckDbRepository;
 use treeline_core::services::hub::HubService;
 use treeline_core::services::oauth::OAuthStore;
@@ -20,6 +21,15 @@ use treeline_core::services::oauth::OAuthStore;
 // ============================================================================
 // Harness
 // ============================================================================
+
+/// The tools somebody gets who's connected to a hub
+fn hub_tools() -> serde_json::Value {
+    let waiting = &WaitingDevices::default();
+    tool_definitions(Caller::Hub {
+        waiting,
+        hash: None,
+    })
+}
 
 struct TestHub {
     base_url: String,
@@ -345,9 +355,7 @@ async fn a_hub_imports_text_and_never_opens_a_file() {
             .await;
     assert_eq!(refused["isError"], true, "{refused}");
     assert!(!refused.to_string().contains("SHOP"), "{refused}");
-    assert!(!tool_definitions(Caller::Hub)
-        .to_string()
-        .contains("\"path\""));
+    assert!(!hub_tools().to_string().contains("\"path\""));
 
     let args = serde_json::json!({"account": "Checking", "create_account": true, "csv": csv, "dry_run": false});
     let imported = import(args).await;
@@ -361,7 +369,7 @@ async fn a_hub_imports_text_and_never_opens_a_file() {
 async fn every_tool_that_changes_something_needs_write_scope() {
     let hub = spawn_hub().await;
     let (access, _, _) = full_oauth_flow(&hub, "read").await;
-    let tools = tool_definitions(Caller::Hub);
+    let tools = hub_tools();
     let tools = tools["tools"].as_array().unwrap();
     assert!(tools.len() > 10);
     for tool in tools {

@@ -18,6 +18,7 @@ pub mod status;
 pub mod sync;
 pub mod tag;
 pub mod update;
+pub mod waiting;
 
 use anyhow::{Context, Result};
 use std::collections::HashMap;

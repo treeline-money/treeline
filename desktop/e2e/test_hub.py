@@ -10,6 +10,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -275,6 +276,19 @@ def days(app) -> list:
     return [row[0] for row in app.query("SELECT id FROM days ORDER BY day")]
 
 
+def days_in(backup: Path) -> int:
+    """How many days a backup has."""
+    folder = Path(tempfile.mkdtemp(prefix="treeline-backup-"))
+    with zipfile.ZipFile(backup) as archive:
+        archive.extract("treeline.duckdb", folder)
+    known = "SELECT count(*) FROM duckdb_tables() WHERE table_name = 'days'"
+    query = lambda sql: json.loads(run_tl(str(folder), "query", sql, "--json"))["rows"][0][0]
+    try:
+        return query("SELECT count(*) FROM days") if query(known) else 0
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def test_when_merging_doesnt_work_the_app_asks_which_to_keep(app, world):
     _, laptop = world
     table = "CREATE TABLE days (id VARCHAR PRIMARY KEY, day DATE UNIQUE)"
@@ -304,6 +318,39 @@ def test_when_merging_doesnt_work_the_app_asks_which_to_keep(app, world):
     wait_until("a change arrives", lambda: "again" in tags_in(app.dir, "Netflix Subscription"))
 
 
+def test_going_back_to_a_backup_when_merging_doesnt_work(app, world):
+    _, laptop = world
+    app.tl("backup", "create")
+    laptop.tl("hub", "pull")
+    laptop.tag("Netflix Subscription", "later")
+    add_day(laptop.tl, "laptop", "2026-05-03")
+    laptop.tl("hub", "push")
+    add_day(app.tl, "app", "2026-05-03")
+    click(app.driver, ".hub-watch-clickable", "Conflict", timeout=120)
+
+    wait_text(app.driver, ".sides", "changes since the last sync", timeout=60)
+    buttons = app.driver.find_elements(By.CSS_SELECTOR, ".sub-modal-actions button")
+    assert "Decide later" not in [b.text for b in buttons]
+    screenshot(app.driver, "hub-03-cant-merge-backup", delay_seconds=0.3)
+    click_button(app.driver, "Restore a backup", within=".sub-modal-actions")
+    wait_for(app.driver, ".backups label.selected")
+    click_button(app.driver, "Back", within=".sub-modal-actions")
+    wait_text(app.driver, ".sides", "This device")
+    click_button(app.driver, "Restore a backup", within=".sub-modal-actions")
+
+    # Trying to sync has made newer ones, which have the app's new row.
+    made = json.loads(app.tl("backup", "list", "--json"))
+    before = [b["name"] for b in made if days_in(app.dir / "backups" / b["name"]) == 1][0]
+    click(app.driver, f'.backups input[value="{before}"]')
+    screenshot(app.driver, "hub-03-restore-backup", delay_seconds=0.3)
+    with page_restarts(app.driver):
+        click_button(app.driver, "Restore and sync", within=".sub-modal-actions")
+    wait_for(app.driver, ".sidebar-footer", timeout=60)
+    assert days(app) == ["laptop 2026-05-01"]
+    laptop.tl("hub", "pull")
+    assert "later" not in laptop.tags("Netflix Subscription")
+
+
 def test_choosing_a_side_can_turn_out_not_to_work(app, world):
     """There's also something to decide, so it only tries to merge after that."""
     _, laptop = world
@@ -325,7 +372,10 @@ def test_choosing_a_side_can_turn_out_not_to_work(app, world):
     assert days(app) == ["laptop 2026-05-01", "app 2026-05-02"]
     laptop.tl("hub", "pull")
     assert "raise" in laptop.tags("Payroll Deposit")
-    wait_text(app.driver, ".hub-watch", "Up to date", timeout=60)
+    wait_gone(app.driver, ".hub-watch-clickable")
+    laptop.tag("Whole Foods Market", "goes on")
+    laptop.tl("hub", "push")
+    wait_until("a change arrives", lambda: "goes on" in tags_in(app.dir, "Whole Foods Market"))
 
 
 def test_restarting_the_sync_keeps_its_status(app, world):

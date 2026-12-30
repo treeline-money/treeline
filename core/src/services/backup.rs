@@ -17,7 +17,9 @@ use zip::{ZipArchive, ZipWriter};
 use super::replace_database::{
     check_can_be_opened, follow_note, has_password, write_note, DATABASE, ENCRYPTION,
 };
-use crate::adapters::duckdb::{drop_unfinished_changes, lock_database, DuckDbRepository};
+use crate::adapters::duckdb::{
+    check_key, drop_unfinished_changes, lock_database, DuckDbRepository, WRONG_KEY,
+};
 use crate::config::HubConfig;
 use crate::domain::BackupMetadata;
 
@@ -278,6 +280,24 @@ impl BackupService {
                 .unwrap_or_else(|_| Utc::now())
         } else {
             Utc::now()
+        }
+    }
+
+    /// Whether the database in a backup has the same password as this key is made from,
+    /// or none if there's no key.
+    pub(crate) fn opens_with(&self, backup_name: &str, key: Option<&str>) -> Result<bool> {
+        let path = self.backups_dir().join(backup_name);
+        anyhow::ensure!(path.exists(), "Backup not found: {backup_name}");
+        let (database, _) = read_backup(&path)?;
+        if has_password(&database) != Some(key.is_some()) {
+            return Ok(false);
+        }
+        let dir = tempfile::TempDir::new()?;
+        let copy = dir.path().join("backup.duckdb");
+        fs::write(&copy, &database)?;
+        match check_key(&copy, key) {
+            Err(e) if e.to_string() == WRONG_KEY => Ok(false),
+            opened => opened.map(|()| true),
         }
     }
 

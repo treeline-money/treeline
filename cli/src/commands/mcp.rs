@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tempfile::NamedTempFile;
 
+use super::waiting::{self, WaitingDevices};
 use super::{get_context, get_treeline_dir};
 use treeline_core::services::import::{TransactionPreview, UndoImport};
 use treeline_core::services::{
@@ -483,6 +484,50 @@ pub fn tool_definitions(caller: Caller) -> Value {
                 }
             },
             {
+                "name": "hub_conflicts",
+                "description": "Whether syncing between a device and its hub is stuck until somebody decides, and what there is to decide. On the user's computer, that's about this computer. Connected to a hub, it lists every device that's waiting. For each: why, the choices for hub_resolve, what's in conflict ('local' is the device), what each side has, and the device's backups. Nothing is lost while it waits, but that device doesn't sync.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                },
+                "annotations": {
+                    "title": "Sync Conflicts",
+                    "readOnlyHint": true,
+                    "openWorldHint": true
+                }
+            },
+            {
+                "name": "hub_resolve",
+                "description": "Decide what hub_conflicts shows, so that the device syncs again. ALWAYS show the user what each side has and let them choose: the changes of the side that isn't kept are lost, or only in a backup. Each side makes a backup before it's replaced.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "keep": {
+                            "type": "string",
+                            "enum": ["device", "hub"],
+                            "description": "Which side wins. Everything that isn't in conflict is merged from both."
+                        },
+                        "replace": {
+                            "type": "boolean",
+                            "description": "The side to keep replaces the other as a whole, with nothing merged. Needed when merging isn't possible."
+                        },
+                        "backup": {
+                            "type": "string",
+                            "description": "Instead of keep: the device and the hub both go back to this backup of the device. Changes since then aren't in it, on either side."
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "annotations": {
+                    "title": "Resolve Sync Conflict",
+                    "readOnlyHint": false,
+                    "destructiveHint": true,
+                    "idempotentHint": false,
+                    "openWorldHint": true
+                }
+            },
+            {
                 "name": "encryption_status",
                 "description": "Check database encryption and lock status. If the database is encrypted and locked, all other tools will fail until the user unlocks it via the Treeline app or 'tl encrypt unlock' in their terminal.",
                 "inputSchema": {
@@ -512,10 +557,16 @@ pub fn tool_definitions(caller: Caller) -> Value {
             }
         ]
     });
-    if caller == Caller::ThisComputer {
+    let tools = definitions["tools"].as_array_mut().unwrap();
+    if let Caller::Hub { .. } = caller {
+        let resolve = tools.iter_mut().find(|t| t["name"] == "hub_resolve");
+        resolve.unwrap()["inputSchema"]["properties"]["device"] = json!({
+            "type": "string",
+            "description": "Which device, by its name in hub_conflicts. Only needed if several are waiting."
+        });
+    } else {
         // Better than the text, which an AI has to write out again. Not on a hub: there,
         // it would be a file on the server.
-        let tools = definitions["tools"].as_array_mut().unwrap();
         let import = tools.iter_mut().find(|t| t["name"] == "import_csv");
         import.unwrap()["inputSchema"]["properties"]["path"] = json!({
             "type": "string",
@@ -526,10 +577,14 @@ pub fn tool_definitions(caller: Caller) -> Value {
 }
 
 /// Who asks: an app on the computer the data is on, or somebody who's connected to a hub
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Caller {
+#[derive(Clone, Copy)]
+pub enum Caller<'a> {
     ThisComputer,
-    Hub,
+    Hub {
+        waiting: &'a WaitingDevices,
+        /// Of the hub's database now
+        hash: Option<&'a str>,
+    },
 }
 
 // =============================================================================
@@ -539,7 +594,15 @@ pub enum Caller {
 /// Execute a tool call and return the result as MCP content
 pub fn execute_tool(name: &str, args: &Value, caller: Caller) -> Result<Value, String> {
     match name {
-        "status" => tool_status(),
+        "status" => tool_status(caller),
+        "hub_conflicts" => match caller {
+            Caller::ThisComputer => waiting::list_here(),
+            Caller::Hub { waiting, .. } => Ok(waiting.list()),
+        },
+        "hub_resolve" => match caller {
+            Caller::ThisComputer => waiting::decide_here(args),
+            Caller::Hub { waiting, hash } => waiting.decide(args, hash),
+        },
         "query" => {
             let sql = args
                 .get("sql")
@@ -633,12 +696,21 @@ pub fn execute_tool(name: &str, args: &Value, caller: Caller) -> Result<Value, S
     }
 }
 
-fn tool_status() -> Result<Value, String> {
+fn tool_status(caller: Caller) -> Result<Value, String> {
     let ctx = get_context().map_err(|e| e.to_string())?;
     let status = ctx.status_service.get_status().map_err(|e| e.to_string())?;
     let mut value = serde_json::to_value(&status).map_err(|e| e.to_string())?;
     if status.getting_started.is_some() {
         value["getting_started"] = json!("There's no data in Treeline yet. Tell the user, and offer the ways to get started: import a CSV file from their bank (they give it to you, and you use import_csv), sync their banks through SimpleFIN or Lunch Flow (they set that up in the Treeline app or with tl setup), or look around with sample data (the demo tool).");
+    }
+    if let Caller::Hub { waiting, .. } = caller {
+        let devices = waiting.names();
+        if !devices.is_empty() {
+            value["devices_not_syncing"] = json!({
+                "devices": devices,
+                "note": "These devices can't sync until the user decides something. Tell them; hub_conflicts says what it's about, and hub_resolve settles it.",
+            });
+        }
     }
     // Self-hosters rarely look at their hub, but their agent calls status
     // all the time: say so here, so the agent can tell them.
@@ -790,7 +862,7 @@ fn tool_import_csv(args: &Value, caller: Caller) -> Result<Value, String> {
             copy.path().to_path_buf()
         }
         (None, Some(path), Caller::ThisComputer) => bank_file(path)?,
-        (None, Some(_), Caller::Hub) => {
+        (None, Some(_), Caller::Hub { .. }) => {
             return Err(
                 "A hub can't read files on your computer. Pass the file's text as csv.".into(),
             )

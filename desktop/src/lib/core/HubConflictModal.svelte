@@ -2,10 +2,12 @@
   import { Icon } from "../shared";
   import {
     getHubConflicts,
+    listBackups,
     reloadWithHubData,
     resolveHubConflicts,
     registry,
     toast,
+    type BackupMetadata,
     type ConflictReport,
     type DataSummary,
   } from "../sdk";
@@ -30,7 +32,10 @@
   let phase = $state<Phase>("loading");
   let report = $state<ConflictReport | null>(null);
   let errorMessage = $state<string | null>(null);
-  let resolvingSide = $state<"local" | "hub" | null>(null);
+  let resolvingSide = $state<"local" | "hub" | "backup" | null>(null);
+  let backups = $state<BackupMetadata[]>([]);
+  /** The backup that's selected, while choosing one */
+  let backup = $state<string | null>(null);
 
   $effect(() => {
     if (isOpen) {
@@ -40,6 +45,7 @@
       report = null;
       errorMessage = null;
       resolvingSide = null;
+      backup = null;
     }
   });
 
@@ -48,6 +54,8 @@
     errorMessage = null;
     try {
       report = await getHubConflicts(oneSide);
+      backups = report.whole_choice?.synced_before ? await listBackups() : [];
+      backup = null;
       phase = "ready";
     } catch (e) {
       errorMessage = errorText(e);
@@ -57,14 +65,14 @@
 
   async function resolve(keep: "local" | "hub") {
     phase = "resolving";
-    resolvingSide = keep;
+    resolvingSide = backup ? "backup" : keep;
     try {
-      const result = await resolveHubConflicts(keep, !!report?.whole_choice);
+      const result = await resolveHubConflicts(keep, !!report?.whole_choice, backup);
       if (result.status === "cant_merge") {
         await load(true);
         return;
       }
-      if (result.status === "took_hub_data") {
+      if (result.status === "took_hub_data" || result.status === "restored") {
         reloadWithHubData();
         return;
       }
@@ -133,7 +141,11 @@
     <div class="sub-modal conflict-modal" onclick={(e) => e.stopPropagation()}>
       <div class="sub-modal-header">
         <span class="sub-modal-title">
-          {report?.whole_choice ? "Choose which data to keep" : "Resolve sync conflict"}
+          {#if backup}
+            Restore a backup
+          {:else}
+            {report?.whole_choice ? "Choose which data to keep" : "Resolve sync conflict"}
+          {/if}
         </span>
         <button class="close-btn" onclick={requestClose} aria-label="Close">
           <Icon name="x" size={18} />
@@ -149,7 +161,9 @@
         {:else if phase === "resolving"}
           <div class="conflict-progress">
             <div class="spinner"></div>
-            {#if report?.whole_choice}
+            {#if resolvingSide === "backup"}
+              <span>Restoring the backup here and on the hub…</span>
+            {:else if report?.whole_choice}
               <span>
                 {resolvingSide === "local"
                   ? "Sending this device's data to the hub…"
@@ -168,6 +182,29 @@
           <div class="sub-modal-actions">
             <button class="btn secondary" onclick={() => void load()}>Retry</button>
             <button class="btn secondary" onclick={requestClose}>Close</button>
+          </div>
+        {:else if backup}
+          <p class="group-desc">
+            This device and the hub both go back to how this device was then.
+            Changes made since aren't in it. What both have now is backed up
+            first.
+          </p>
+          <div class="backups">
+            {#each backups as { name, created_at } (name)}
+              <label class:selected={backup === name}>
+                <input type="radio" name="backup" value={name} bind:group={backup} />
+                {new Date(created_at).toLocaleString(undefined, {
+                  dateStyle: "medium",
+                  timeStyle: "medium",
+                })}
+              </label>
+            {/each}
+          </div>
+          <div class="sub-modal-actions">
+            <button class="btn secondary" onclick={() => (backup = null)}>Back</button>
+            <button class="btn primary" onclick={() => void resolve("local")}>
+              Restore and sync
+            </button>
           </div>
         {:else if report?.whole_choice}
           {@const { local, hub, synced_before } = report.whole_choice}
@@ -204,7 +241,13 @@
             </p>
           {/if}
           <div class="sub-modal-actions">
-            <button class="btn secondary" onclick={requestClose}>Decide later</button>
+            {#if !synced_before}
+              <button class="btn secondary" onclick={requestClose}>Decide later</button>
+            {:else if backups.length > 0}
+              <button class="btn secondary" onclick={() => (backup = backups[0].name)}>
+                Restore a backup…
+              </button>
+            {/if}
             {#if hub}
               <button class="btn secondary" onclick={() => void resolve("local")}>
                 Keep this device's data
@@ -366,6 +409,26 @@
     margin: 0;
     color: var(--text-primary);
     text-align: right;
+  }
+  .backups {
+    max-height: 40vh;
+    overflow-y: auto;
+    border: 1px solid var(--border-primary);
+    border-radius: 6px;
+    font-size: 13px;
+  }
+  .backups label {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-sm);
+    padding: var(--spacing-sm) var(--spacing-md);
+    cursor: pointer;
+  }
+  .backups label + label {
+    border-top: 1px solid var(--border-primary);
+  }
+  .backups label.selected {
+    background: var(--bg-secondary);
   }
   .changes {
     display: block;

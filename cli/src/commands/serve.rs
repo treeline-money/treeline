@@ -32,6 +32,7 @@ use tower_http::trace::TraceLayer;
 
 use treeline_core::adapters::duckdb::has_unfinished_changes;
 use treeline_core::services::hub::{HubService, TokenSource};
+use treeline_core::services::hub_client::Waiting;
 use treeline_core::services::oauth::{
     ExchangeError, OAuthStore, RefreshError, ValidateError, ValidatedToken,
 };
@@ -39,6 +40,7 @@ use treeline_core::services::replace_database::finish_replacing;
 
 use super::get_treeline_dir;
 use super::mcp;
+use super::waiting::WaitingDevices;
 
 // ============================================================================
 // Scopes
@@ -77,6 +79,7 @@ const WRITE_TOOLS: &[&str] = &[
     "holdings_settings",
     "holdings_classify",
     "demo",
+    "hub_resolve",
 ];
 
 /// MCP tools that read or write the DuckDB database. Calling these on a hub
@@ -161,6 +164,7 @@ pub struct AppState {
     /// RwLock allowing concurrent reads and exclusive writes against the DB.
     pub db_lock: RwLock<()>,
     pub oauth_store: Arc<OAuthStore>,
+    pub waiting: WaitingDevices,
     /// Overridable so tests can exercise window expiry without sleeping 15m.
     pub auth_rate_window: std::time::Duration,
     /// Per-IP failed credential attempts: ip -> (count, window start).
@@ -178,6 +182,7 @@ impl AppState {
             treeline_dir,
             db_lock: RwLock::new(()),
             oauth_store,
+            waiting: WaitingDevices::default(),
             auth_rate_window: AUTH_RATE_WINDOW,
             auth_failures: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
@@ -246,6 +251,10 @@ pub fn build_app(state: Arc<AppState>) -> Router {
         )
         .route("/api/pull", get(handle_pull))
         .route("/api/hash", get(handle_hash))
+        .route(
+            "/api/waiting",
+            post(handle_waiting).layer(DefaultBodyLimit::max(50 * 1024 * 1024)),
+        )
         // MCP over HTTP (thin-client path).
         .route(
             "/mcp",
@@ -395,9 +404,10 @@ async fn handle_push(
     params: Query<PushParams>,
     body: Bytes,
 ) -> axum::response::Response {
-    if let Err(e) = require_replicate_scope(&state.oauth_store, &headers, SCOPE_PUSH) {
-        return e;
-    }
+    let device = match require_replicate_scope(&state.oauth_store, &headers, SCOPE_PUSH) {
+        Ok(device) => device,
+        Err(e) => return e,
+    };
 
     let base_hash = params.base_hash.clone();
     let _lock = state.db_lock.write().await;
@@ -407,16 +417,20 @@ async fn handle_push(
             backup_name,
             bytes_received,
             new_hash,
-        }) => (
-            StatusCode::OK,
-            Json(json!({
-                "status": "ok",
-                "backup": backup_name,
-                "bytes_received": bytes_received,
-                "hash": new_hash,
-            })),
-        )
-            .into_response(),
+        }) => {
+            // Both have the same now.
+            state.waiting.told(&device.client_id, None, None);
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "status": "ok",
+                    "backup": backup_name,
+                    "bytes_received": bytes_received,
+                    "hash": new_hash,
+                })),
+            )
+                .into_response()
+        }
         Ok(treeline_core::services::PushOutcome::Conflict { hub_hash }) => (
             StatusCode::CONFLICT,
             Json(json!({
@@ -464,12 +478,34 @@ async fn handle_hash(
 ) -> axum::response::Response {
     // `pull` is enough to read the hash — it's a precondition check for a
     // pull operation, not a write.
-    if let Err(e) = require_replicate_scope(&state.oauth_store, &headers, SCOPE_PULL) {
-        return e;
-    }
+    let device = match require_replicate_scope(&state.oauth_store, &headers, SCOPE_PULL) {
+        Ok(device) => device,
+        Err(e) => return e,
+    };
 
-    let hash = state.hub_service.current_hash().unwrap_or(None);
-    (StatusCode::OK, Json(json!({ "hash": hash }))).into_response()
+    let said = json!({
+        "hash": state.hub_service.current_hash().unwrap_or(None),
+        "waiting": state.waiting.is_waiting(&device.client_id),
+        "decided": state.waiting.decided(&device.client_id),
+    });
+    (StatusCode::OK, Json(said)).into_response()
+}
+
+/// A device can't sync until somebody decides, or can again.
+async fn handle_waiting(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(waiting): Json<Option<Waiting>>,
+) -> axum::response::Response {
+    match require_replicate_scope(&state.oauth_store, &headers, SCOPE_PUSH) {
+        Ok(device) => {
+            state
+                .waiting
+                .told(&device.client_id, device.client_name, waiting);
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => e,
+    }
 }
 
 // ============================================================================
@@ -527,11 +563,23 @@ async fn handle_mcp(
     if let Some(tool) = &tool {
         eprintln!("mcp: {tool} started");
     }
+    if let Ok(clients) = state.oauth_store.list_active_clients() {
+        let linked = clients.into_iter().map(|client| client.client_id);
+        state.waiting.keep(&linked.collect());
+    }
+    let answer = |state: &AppState, req: &mcp::JsonRpcRequest| {
+        let hash = state.hub_service.current_hash().unwrap_or(None);
+        let caller = mcp::Caller::Hub {
+            waiting: &state.waiting,
+            hash: hash.as_deref(),
+        };
+        mcp::handle_request(req, caller)
+    };
     let response = if is_write {
         let _lock = state.db_lock.write().await;
         let state = state.clone();
         tokio::task::spawn_blocking(move || {
-            let resp = mcp::handle_request(&req, mcp::Caller::Hub);
+            let resp = answer(&state, &req);
             // Recompute hash after writes so conflict detection stays current.
             let _ = state.hub_service.compute_and_store_hash();
             resp
@@ -539,7 +587,8 @@ async fn handle_mcp(
         .await
     } else {
         let _lock = state.db_lock.read().await;
-        tokio::task::spawn_blocking(move || mcp::handle_request(&req, mcp::Caller::Hub)).await
+        let state = state.clone();
+        tokio::task::spawn_blocking(move || answer(&state, &req)).await
     };
     if let Some(tool) = &tool {
         eprintln!(
@@ -1853,12 +1902,12 @@ fn require_replicate_scope(
     store: &OAuthStore,
     headers: &HeaderMap,
     needed_scope: &str,
-) -> std::result::Result<(), axum::response::Response> {
+) -> std::result::Result<ValidatedToken, axum::response::Response> {
     let validated = require_oauth_token(store, headers)?;
     if !has_scope(&validated.scopes, needed_scope) {
         return Err(insufficient_scope_response(needed_scope));
     }
-    Ok(())
+    Ok(validated)
 }
 
 fn bearer_token(headers: &HeaderMap) -> Option<&str> {

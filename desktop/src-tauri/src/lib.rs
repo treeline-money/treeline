@@ -2511,6 +2511,8 @@ enum HubResolveResult {
     Resolved,
     /// This device's data was replaced by the hub's, password included.
     TookHubData,
+    /// So was this one's, and the hub's, by a backup.
+    Restored,
     /// Nothing changed: it only works by keeping one side as a whole.
     CantMerge,
 }
@@ -2519,21 +2521,34 @@ enum HubResolveResult {
 /// (`keep` = "local" | "hub"). Non-conflicting changes from both sides are
 /// preserved. The frontend stops the watcher before calling this and
 /// restarts it after; the merge is CAS'd against the hub either way.
-/// `one_side`: the chosen side replaces the other as a whole.
+/// `one_side`: the chosen side replaces the other as a whole. `backup`: instead, this
+/// device and the hub both go back to that.
 #[tauri::command]
 async fn resolve_hub_conflicts(
     encryption_state: State<'_, EncryptionState>,
+    context_state: State<'_, TreelineContextState>,
     keep: String,
     one_side: bool,
+    backup: Option<String>,
 ) -> Result<HubResolveResult, String> {
-    use treeline_core::services::hub_client::{ConflictResolution, PushOutcome};
+    use treeline_core::services::hub_client::{ConflictResolution, Decision, PushOutcome};
     use treeline_core::services::HubClient;
 
-    let resolution = match keep.as_str() {
+    let keep = match keep.as_str() {
         "local" => ConflictResolution::KeepLocal,
         "hub" => ConflictResolution::KeepHub,
         other => return Err(format!("Unknown resolution '{}'", other)),
     };
+    let restores = backup.is_some();
+    let decision = match backup {
+        Some(backup) => Decision::Restore { backup },
+        None if one_side => Decision::Replace { keep },
+        None => Decision::Merge { winner: keep },
+    };
+    if restores {
+        // Its database is replaced, so nothing here can keep it open.
+        context_state.invalidate();
+    }
 
     let treeline_dir = get_treeline_dir()?;
     if !treeline_dir.join("hub.json").exists() {
@@ -2554,11 +2569,9 @@ async fn resolve_hub_conflicts(
             .map_err(|e| format!("Failed to build context: {}", e))?;
 
         let client = HubClient::new(treeline_dir);
-        let outcome = match one_side {
-            true => client.keep_one_side(&ctx, resolution),
-            false => client.resolve_conflicts(&ctx, resolution),
-        };
-        outcome.map_err(|e| e.to_string())
+        client
+            .decide(&ctx, &decision)
+            .map_err(|e| format!("{e:#}"))
     })
     .await
     .map_err(|e| format!("Resolve task failed: {}", e))??;
@@ -2567,6 +2580,10 @@ async fn resolve_hub_conflicts(
         PushOutcome::TookHubData { .. } => {
             forget_key_if_replaced(&encryption_state, metadata_before)?;
             Ok(HubResolveResult::TookHubData)
+        }
+        PushOutcome::Pushed { .. } if restores => {
+            forget_key_if_replaced(&encryption_state, metadata_before)?;
+            Ok(HubResolveResult::Restored)
         }
         PushOutcome::CantMerge { .. } => Ok(HubResolveResult::CantMerge),
         PushOutcome::Conflict { .. } | PushOutcome::NoBaseSnapshot { .. } => {

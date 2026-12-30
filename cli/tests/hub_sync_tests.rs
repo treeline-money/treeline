@@ -11,8 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::Treeline;
+use serde_json::{json, Value};
 use treeline_core::services::hub_client::{WatchEvent, WatchObserver, WatchOptions};
-use treeline_core::services::HubClient;
+use treeline_core::services::{BackupService, EncryptionService, HubClient};
 use treeline_core::TreelineContext;
 
 const MASTER_TOKEN: &str = "test-master-token-for-the-hub-sync-tests";
@@ -115,6 +116,58 @@ impl Hub {
         // Keep reading so the process never blocks on a full pipe.
         let rest: Vec<String> = output.map(|line| line.unwrap()).collect();
         assert!(link.0.wait().unwrap().success(), "{}", rest.join("\n"));
+    }
+
+    /// Connect an AI, the way its owner does in the browser. Returns how to call a tool.
+    fn connect_ai(&self) -> impl Fn(&str, Value) -> Value + '_ {
+        let post = |path: &str| self.http.post(format!("{}{path}", self.url));
+        let back = "http://localhost/cb";
+        let client = json!({"redirect_uris": [back], "client_name": "AI"});
+        let client: Value = post("/register")
+            .json(&client)
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        let id = client["client_id"].as_str().unwrap();
+        // The example from RFC 7636
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        let approved = reqwest::blocking::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap()
+            .post(format!("{}/authorize", self.url))
+            .form(&[
+                ("hub_token", MASTER_TOKEN),
+                ("redirect_uri", back),
+                ("state", "s"),
+                (
+                    "code_challenge",
+                    "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+                ),
+                ("code_challenge_method", "S256"),
+                ("client_id", id),
+                ("scope", "read write"),
+            ])
+            .send()
+            .unwrap();
+        let to = approved.headers()["location"].to_str().unwrap();
+        let (_, code) = to.split_once("code=").unwrap();
+        let code = code.split('&').next().unwrap();
+        let token = post("/token").form(&[
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("code_verifier", verifier),
+            ("redirect_uri", back),
+            ("client_id", id),
+        ]);
+        let token: Value = token.send().unwrap().json().unwrap();
+        let token = token["access_token"].as_str().unwrap().to_string();
+        move |tool, args| {
+            let said = self.http.post(format!("{}/mcp", self.url));
+            let said = said.bearer_auth(&token).json(&call(tool, args)).send();
+            answer(&said.unwrap().json().unwrap())
+        }
     }
 }
 
@@ -287,80 +340,267 @@ fn conflicting_changes_wait_for_a_decision() {
     }
 }
 
-/// Each side added a row that's fine by itself, but the table doesn't allow both. No next
-/// try changes that, so one side has to be kept.
-#[test]
-fn when_merging_cant_work_keeping_one_side_does() {
-    let (_hub, laptop, desktop) = hub_with_two_devices();
-    let sql = |device: &Treeline, sql: &str| {
-        device.tl(&["query", "--allow-writes", sql]);
-    };
-    let status = |device: &Treeline, args: &[&str]| -> String {
-        let said: serde_json::Value = serde_json::from_str(&device.tl(args)).unwrap();
-        said["status"].as_str().unwrap().to_string()
-    };
-    let days = |device: &Treeline| device.number("SELECT count(*) FROM days");
-    let mine = |device: &Treeline| device.value("SELECT id FROM days ORDER BY day DESC LIMIT 1");
-    sql(
-        &laptop,
-        "CREATE TABLE days (id VARCHAR PRIMARY KEY, day DATE UNIQUE)",
-    );
-    laptop.tl(&["hub", "push"]);
-    desktop.tl(&["hub", "pull"]);
+fn json(text: &str) -> Value {
+    serde_json::from_str(text).unwrap_or_else(|_| panic!("not JSON: {text}"))
+}
 
-    for (day, keep_mine) in [("2026-05-01", true), ("2026-05-02", false)] {
-        sql(
-            &laptop,
-            &format!("INSERT INTO days VALUES ('laptop {day}', '{day}')"),
-        );
+/// Each side adds a row that's fine by itself, but the table doesn't allow both. No next
+/// try changes that. The laptop's is on the hub already.
+struct Clash {
+    hub: Hub,
+    laptop: Treeline,
+    desktop: Treeline,
+}
+
+impl Clash {
+    fn new() -> Self {
+        let (hub, laptop, desktop) = hub_with_two_devices();
+        let table = "CREATE TABLE days (id VARCHAR PRIMARY KEY, day DATE UNIQUE)";
+        laptop.tl(&["query", "--allow-writes", table]);
         laptop.tl(&["hub", "push"]);
-        sql(
-            &desktop,
-            &format!("INSERT INTO days VALUES ('own {day}', '{day}')"),
-        );
-        tag(&desktop, "Netflix Subscription", day);
+        desktop.tl(&["hub", "pull"]);
+        let clash = Self {
+            hub,
+            laptop,
+            desktop,
+        };
+        clash.add("2026-05-01");
+        clash
+    }
 
-        // Nothing changes, however often it's tried.
-        let before = days(&desktop);
-        for args in [
-            &["hub", "push", "--json"][..],
-            &["hub", "resolve", "hub", "--json"],
-            &["hub", "push", "--json"],
-        ] {
-            assert_eq!(status(&desktop, args), "cant_merge");
+    fn add(&self, day: &str) {
+        for (device, name) in [(&self.laptop, "laptop"), (&self.desktop, "desktop")] {
+            let row = format!("INSERT INTO days VALUES ('{name} {day}', '{day}')");
+            device.tl(&["query", "--allow-writes", &row]);
         }
-        assert_eq!(mine(&desktop), format!("own {day}"));
-        assert_eq!(days(&desktop), before);
-        assert!(tags(&desktop, "Netflix Subscription").contains(day));
-        let choice: serde_json::Value =
-            serde_json::from_str(&desktop.tl(&["hub", "conflicts", "--json"])).unwrap();
-        let choice = &choice["whole_choice"];
-        assert_eq!(choice["synced_before"], true);
-        assert_eq!(choice["local"]["changes"], 2);
-        assert_eq!(choice["hub"]["changes"], 1);
+        self.laptop.tl(&["hub", "push"]);
+    }
 
-        desktop.tl(match keep_mine {
-            true => &["hub", "push", "--force"],
-            false => &["hub", "pull"],
-        });
-        laptop.tl(&["hub", "pull"]);
-        let kept = if keep_mine { "own" } else { "laptop" };
-        for device in [&laptop, &desktop] {
-            assert_eq!(days(device), before);
-            assert_eq!(mine(device), format!("{kept} {day}"));
+    /// Whose rows a device has, the oldest first
+    fn rows(device: &Treeline) -> String {
+        let rows = device.value("SELECT string_agg(id, ', ' ORDER BY day) FROM days");
+        rows.as_str().unwrap_or_default().to_string()
+    }
+
+    /// Both have this, and from here on it merges again.
+    fn both_have(&self, rows: &str) {
+        self.laptop.tl(&["hub", "pull"]);
+        for device in [&self.laptop, &self.desktop] {
+            assert_eq!(Self::rows(device), rows);
         }
-
-        // From here on, it merges again.
-        tag(&laptop, "Whole Foods Market", day);
-        laptop.tl(&["hub", "push"]);
-        tag(&desktop, "Payroll Deposit", day);
-        assert_eq!(status(&desktop, &["hub", "push", "--json"]), "auto_merged");
-        laptop.tl(&["hub", "pull"]);
-        for device in [&laptop, &desktop] {
-            assert!(tags(device, "Whole Foods Market").contains(day));
-            assert!(tags(device, "Payroll Deposit").contains(day));
+        let new = format!("after {}", rows.len());
+        tag(&self.laptop, "Whole Foods Market", &new);
+        self.laptop.tl(&["hub", "push"]);
+        tag(&self.desktop, "Payroll Deposit", &new);
+        self.desktop.tl(&["hub", "push"]);
+        self.laptop.tl(&["hub", "pull"]);
+        for device in [&self.laptop, &self.desktop] {
+            assert!(tags(device, "Whole Foods Market").contains(&new));
+            assert!(tags(device, "Payroll Deposit").contains(&new));
+            assert_eq!(Self::rows(device), rows);
         }
     }
+}
+
+#[test]
+fn when_merging_cant_work_keeping_one_side_does() {
+    let clash = Clash::new();
+    let desktop = &clash.desktop;
+    tag(desktop, "Netflix Subscription", "mine");
+    // Nothing changes, however often it's tried.
+    for args in [
+        &["hub", "push", "--json"][..],
+        &["hub", "resolve", "hub", "--json"],
+        &["hub", "push", "--json"],
+    ] {
+        assert_eq!(json(&desktop.tl(args))["status"], "cant_merge");
+    }
+    assert_eq!(Clash::rows(desktop), "desktop 2026-05-01");
+    assert_eq!(tags(desktop, "Netflix Subscription"), "mine");
+    let choice = &json(&desktop.tl(&["hub", "conflicts", "--json"]))["whole_choice"];
+    assert_eq!(choice["synced_before"], true);
+    assert_eq!(choice["local"]["changes"], 2);
+    assert_eq!(choice["hub"]["changes"], 1);
+
+    desktop.tl(&["hub", "resolve", "local", "--replace"]);
+    clash.both_have("desktop 2026-05-01");
+    assert_eq!(tags(&clash.laptop, "Netflix Subscription"), "mine");
+
+    clash.add("2026-05-02");
+    desktop.tl(&["hub", "resolve", "hub", "--replace"]);
+    clash.both_have("desktop 2026-05-01, laptop 2026-05-02");
+}
+
+fn backup(device: &Treeline) -> String {
+    let made = json(&device.tl(&["backup", "create", "--json"]));
+    made["name"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_backup_can_be_restored_here_and_on_the_hub() {
+    let clash = Clash::new();
+    let desktop = &clash.desktop;
+    desktop.tl(&["hub", "resolve", "local", "--replace"]);
+    let before = backup(desktop);
+    clash.add("2026-05-02");
+    clash.add("2026-05-03");
+    assert_eq!(
+        json(&desktop.tl(&["hub", "push", "--json"]))["status"],
+        "cant_merge"
+    );
+
+    let missing = desktop.try_tl(&["hub", "resolve", "--backup", "treeline-no.zip"]);
+    assert!(!missing.status.success());
+    assert!(Clash::rows(desktop).ends_with("desktop 2026-05-03"));
+
+    desktop.tl(&["hub", "resolve", "--backup", &before]);
+    clash.both_have("desktop 2026-05-01");
+}
+
+/// The hub couldn't open it. (Without `tl encrypt`: that saves the password in the Mac's
+/// keychain, and macOS asks whoever is at this computer whether that's all right.)
+#[test]
+fn a_backup_with_another_password_isnt_sent_to_the_hub() {
+    let clash = Clash::new();
+    let desktop = &clash.desktop;
+    let other = Treeline::new();
+    other.tl(&["status"]);
+    let (dir, database) = (other.path().to_path_buf(), "treeline.duckdb".to_string());
+    let password = EncryptionService::new(dir.clone(), dir.join(&database));
+    let backups = BackupService::new(dir, database);
+    password.encrypt("something else", &backups).unwrap();
+    let made = backups.create(None).unwrap().name;
+    std::fs::create_dir_all(desktop.path().join("backups")).unwrap();
+    let [from, to] = [&other, desktop].map(|d| d.path().join("backups").join(&made));
+    std::fs::copy(from, to).unwrap();
+
+    let out = desktop.try_tl(&["hub", "resolve", "--backup", &made]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(said.contains("a different password"), "{said}");
+    assert_eq!(Clash::rows(desktop), "desktop 2026-05-01");
+}
+
+/// Ask `tl mcp` on this computer.
+fn ask(device: &Treeline, tool: &str, args: Value) -> Value {
+    let mut mcp = device
+        .command(&["mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(mcp.stdin.take().unwrap(), "{}", call(tool, args)).unwrap();
+    let out = mcp.wait_with_output().unwrap();
+    answer(&json(&String::from_utf8_lossy(&out.stdout)))
+}
+
+fn call(tool: &str, args: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+           "params": {"name": tool, "arguments": args}})
+}
+
+fn answer(said: &Value) -> Value {
+    let text = said["result"]["content"][0]["text"].as_str().unwrap();
+    match said["result"]["isError"].as_bool() {
+        Some(true) => json!({ "error": text }),
+        _ => json(text),
+    }
+}
+
+#[test]
+fn an_ai_on_this_computer_can_settle_it() {
+    let clash = Clash::new();
+    let desktop = &clash.desktop;
+    let waiting = &ask(desktop, "hub_conflicts", json!({}))["waiting"][0];
+    assert_eq!(waiting["device_has"]["changes"], 1);
+    // It has to say that it knows what it does.
+    let refused = ask(desktop, "hub_resolve", json!({"keep": "device"}));
+    assert!(refused["error"].as_str().unwrap().contains("replace"));
+    assert_eq!(Clash::rows(desktop), "desktop 2026-05-01");
+
+    let done = ask(
+        desktop,
+        "hub_resolve",
+        json!({"keep": "device", "replace": true}),
+    );
+    assert_eq!(done["status"], "done");
+    clash.both_have("desktop 2026-05-01");
+    assert_eq!(
+        ask(desktop, "hub_conflicts", json!({})),
+        json!({"waiting": []})
+    );
+
+    // The usual kind: the same thing changed on both.
+    tag(&clash.laptop, "Netflix Subscription", "fun");
+    clash.laptop.tl(&["hub", "push"]);
+    tag(desktop, "Netflix Subscription", "movies");
+    let waiting = &ask(desktop, "hub_conflicts", json!({}))["waiting"][0];
+    assert_eq!(waiting["conflicts_in_all"], 1);
+    ask(desktop, "hub_resolve", json!({"keep": "hub"}));
+    assert_eq!(tags(desktop, "Netflix Subscription"), "fun");
+}
+
+/// Somebody who only talks to the hub can help a computer that's stuck.
+#[test]
+fn an_ai_on_the_hub_can_settle_it() {
+    let clash = Clash::new();
+    let (hub, desktop) = (&clash.hub, &clash.desktop);
+    let before = backup(desktop);
+    let ai = hub.connect_ai();
+    let waits = || {
+        ai("hub_conflicts", json!({}))["waiting"]
+            .as_array()
+            .unwrap()
+            .len()
+            == 1
+    };
+    assert!(!waits());
+    assert_eq!(ai("status", json!({}))["devices_not_syncing"], Value::Null);
+
+    let _watch = watch(desktop);
+    wait_until("the hub knows", waits);
+    let status = ai("status", json!({}));
+    assert_eq!(status["devices_not_syncing"]["devices"], json!(["desktop"]));
+    let waiting = &ai("hub_conflicts", json!({}))["waiting"][0];
+    assert_eq!(waiting["hub_has"]["changes"], 1);
+    assert_eq!(waiting["backups"][0]["name"], before);
+
+    let refused = ai("hub_resolve", json!({"keep": "hub"}));
+    assert!(refused["error"].as_str().unwrap().contains("replace"));
+    let said = ai("hub_resolve", json!({"keep": "device", "replace": true}));
+    assert_eq!(said["status"], "waiting_for_device");
+    wait_until("the device did it", || !waits());
+    clash.laptop.tl(&["hub", "pull"]);
+    assert_eq!(Clash::rows(&clash.laptop), "desktop 2026-05-01");
+
+    // Changed at the hub after that: whoever decided didn't know about it.
+    clash.add("2026-05-02");
+    wait_until("it's stuck again", waits);
+    ai("hub_resolve", json!({"keep": "device", "replace": true}));
+    let new = "INSERT INTO days VALUES ('hub 2026-06-01', '2026-06-01')";
+    ai("query_write", json!({"sql": new}));
+    wait_until("it's asked again", || {
+        let waiting = &ai("hub_conflicts", json!({}))["waiting"][0];
+        waiting["decided"] == Value::Null && waiting["hub_has"]["changes"] == 2
+    });
+    let rows = ai("query", json!({"sql": "SELECT id FROM days ORDER BY day"}));
+    assert!(rows.to_string().contains("hub 2026-06-01"), "{rows}");
+
+    ai("hub_resolve", json!({"backup": before}));
+    wait_until("the device did it", || !waits());
+    clash.laptop.tl(&["hub", "pull"]);
+    assert_eq!(Clash::rows(&clash.laptop), "desktop 2026-05-01");
+    assert_eq!(tags(&clash.laptop, "Whole Foods Market"), "");
+
+    // The usual kind
+    tag(&clash.laptop, "Netflix Subscription", "fun");
+    clash.laptop.tl(&["hub", "push"]);
+    tag(desktop, "Netflix Subscription", "movies");
+    wait_until("it's stuck once more", waits);
+    ai("hub_resolve", json!({"keep": "device"}));
+    wait_until("the device did it", || !waits());
+    clash.laptop.tl(&["hub", "pull"]);
+    assert_eq!(tags(&clash.laptop, "Netflix Subscription"), "movies");
 }
 
 /// A computer that has data of its own and has never used the hub.

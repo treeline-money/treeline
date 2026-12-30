@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use treeline_core::config::HubConfig;
 use treeline_core::services::hub_client::{
-    ConflictDescription, ConflictKind, ConflictResolution, DataSummary, DeviceCodeLink,
+    ConflictDescription, ConflictKind, ConflictResolution, DataSummary, Decision, DeviceCodeLink,
     DeviceCodeLinkOutcome, PullOutcome, PushOutcome, RowConflict, SyncSide, WatchEvent,
     WatchObserver, WatchOptions,
 };
@@ -75,11 +75,18 @@ pub enum HubCommands {
     /// Resolve sync conflicts by choosing which side wins.
     ///
     /// The losing side only loses the conflicting values — its
-    /// non-conflicting changes still merge into the result.
+    /// non-conflicting changes still merge into the result. If they can't be
+    /// merged at all, keep one side with --replace, or go back to a backup.
     Resolve {
         /// Which side wins conflicting values
-        #[arg(value_parser = ["local", "hub"])]
-        side: String,
+        #[arg(value_parser = ["local", "hub"], required_unless_present = "backup")]
+        side: Option<String>,
+        /// Merge nothing: this side replaces the other, after a backup
+        #[arg(long)]
+        replace: bool,
+        /// Go back to this backup, here and on the hub ('tl backup list' shows them)
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["side", "replace"])]
+        backup: Option<String>,
         /// Output as JSON
         #[arg(long)]
         json: bool,
@@ -131,7 +138,12 @@ pub fn run(command: HubCommands) -> Result<()> {
         HubCommands::Pull { json } => run_pull(json),
         HubCommands::Status { json } => run_status(json),
         HubCommands::Conflicts { json } => run_conflicts(json),
-        HubCommands::Resolve { side, json } => run_resolve(&side, json),
+        HubCommands::Resolve {
+            side,
+            replace,
+            backup,
+            json,
+        } => run_resolve(side, replace, backup, json),
         HubCommands::Watch { debounce, poll } => run_watch(debounce, poll),
         HubCommands::Tokens { command } => run_tokens(command),
     }
@@ -428,13 +440,13 @@ fn run_conflicts(json: bool) -> Result<()> {
 }
 
 fn print_whole_choice(synced_before: bool) {
-    let [hub, local] = match synced_before {
-        true => ["pull        ", "push --force"],
-        false => ["resolve hub  ", "resolve local"],
-    };
     eprintln!("Choose which to keep. The other is replaced, after a backup:");
-    eprintln!("  tl hub {hub}   (use the hub's data on this device)");
-    eprintln!("  tl hub {local}   (replace the hub's data with this device's)");
+    eprintln!("  tl hub resolve hub --replace     (use the hub's data on this device)");
+    eprintln!("  tl hub resolve local --replace   (replace the hub's data with this device's)");
+    if synced_before {
+        eprintln!("Or go back to a backup, here and on the hub:");
+        eprintln!("  tl hub resolve --backup <name>   ('tl backup list' shows them)");
+    }
 }
 
 fn print_cant_merge(hub_hash: &str, reason: &str, json: bool) -> Result<()> {
@@ -457,18 +469,32 @@ fn print_cant_merge(hub_hash: &str, reason: &str, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn run_resolve(side: &str, json: bool) -> Result<()> {
-    let resolution = match side {
+fn run_resolve(
+    side: Option<String>,
+    replace: bool,
+    backup: Option<String>,
+    json: bool,
+) -> Result<()> {
+    let side = side.unwrap_or_default();
+    let keep = match side.as_str() {
         "local" => ConflictResolution::KeepLocal,
         _ => ConflictResolution::KeepHub,
+    };
+    let decision = match backup {
+        Some(backup) => Decision::Restore { backup },
+        None if replace => Decision::Replace { keep },
+        None => Decision::Merge { winner: keep },
     };
     let ctx = get_context()?;
     let client = HubClient::new(get_treeline_dir());
 
     if !json {
-        eprintln!("Resolving in favor of {}...", side);
+        match &decision {
+            Decision::Restore { backup } => eprintln!("Going back to {backup}..."),
+            _ => eprintln!("Resolving in favor of {}...", side),
+        }
     }
-    let outcome = client.resolve_conflicts(&ctx, resolution)?;
+    let outcome = client.decide(&ctx, &decision)?;
 
     match outcome {
         PushOutcome::AutoMerged { bytes, hash } | PushOutcome::Pushed { bytes, hash } => {
@@ -482,12 +508,16 @@ fn run_resolve(side: &str, json: bool) -> Result<()> {
                     }))?
                 );
             } else {
-                eprintln!(
-                    "{} Resolved — merged and pushed {} (conflicting values from {})",
-                    "✓".green(),
-                    format_bytes(bytes),
-                    side
-                );
+                let how = match &decision {
+                    Decision::Merge { .. } => {
+                        format!("merged and pushed (conflicting values from {side})")
+                    }
+                    Decision::Replace { .. } => "the hub now has this device's data".to_string(),
+                    Decision::Restore { .. } => {
+                        "this device and the hub now have the data from the backup".to_string()
+                    }
+                };
+                eprintln!("{} Resolved: {how}, {}", "✓".green(), format_bytes(bytes));
             }
         }
         PushOutcome::NoChanges => {
@@ -837,7 +867,7 @@ impl WatchObserver for StderrWatchObserver {
             }
             WatchEvent::CantMerge { reason, .. } => {
                 eprintln!(
-                    "[watch] {} This device and the hub both changed, and merging them doesn't work: {reason}. Choose which to keep with 'tl hub pull' or 'tl hub push --force'.",
+                    "[watch] {} This device and the hub both changed, and merging them doesn't work: {reason}. Choose which to keep with 'tl hub resolve local|hub --replace'.",
                     "Conflict:".red().bold()
                 );
             }
