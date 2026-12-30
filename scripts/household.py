@@ -657,7 +657,8 @@ def merge(bank, base, mine, theirs, restored, winner=None, files=True):
             if b is None or m is None or t is None:
                 if b is None:
                     # The hub got it, but its answer was lost. Nobody knows who has the original.
-                    if m and t and (content(table, m) != content(table, t) or bool(m.get("deleted")) != bool(t.get("deleted"))):
+                    if m and t and (content(table, m) != content(table, t) or bool(m.get("deleted")) != bool(t.get("deleted"))
+                                    or (i in split_now and m["deleted"] != t["deleted"])):
                         questions.append(f"{table}: both added {i}")
                         disputed_families.add(i)
                     result[table][i] = t if m is None or (t and winner == "theirs") else m

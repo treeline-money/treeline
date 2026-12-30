@@ -491,6 +491,27 @@ fn splitting_on_both_keeps_one_of_the_splits() {
     );
 }
 
+/// The last common version doesn't have the transaction: a sync was cut off before it
+/// could save that.
+#[test]
+fn a_new_transaction_both_have_already_is_whole_or_split() {
+    let (base, whole, _) = start();
+    whole.sync("ACT", &NEW);
+    let (split, other) = (whole.copy(), whole.copy());
+    split.split("Kiosk", &[("a1", -4), ("a2", -5)]);
+    other.split("Kiosk", &[("b1", -3), ("b2", -6)]);
+    let undone = split.copy();
+    undone.transactions().unsplit(&whole.id("Kiosk")).unwrap();
+    for (one, two) in [(&split, &whole), (&split, &other), (&split, &undone)] {
+        for (local, hub) in [(one, two), (two, one)] {
+            let mine = decided(&base, local, hub, Side::A);
+            assert_eq!(mine.seen(), local.seen());
+            let theirs = decided(&base, local, hub, Side::B);
+            assert_eq!(theirs.seen(), hub.seen());
+        }
+    }
+}
+
 #[test]
 fn whether_a_changed_rule_stays_is_up_to_you() {
     let (base, _, _) = start();
@@ -1277,7 +1298,8 @@ fn accounts(device: &Device) -> HashMap<String, Option<String>> {
 }
 
 /// One situation: both sides sync with the bank and do things, then it's merged.
-/// Returns whether somebody had to decide.
+/// Returns whether somebody had to decide. Every third time, a sync was cut off before:
+/// both have more in common than the last common version says.
 fn check(seed: u64) -> bool {
     let random = &mut Random(seed);
     let base = Device::new(None);
@@ -1293,9 +1315,18 @@ fn check(seed: u64) -> bool {
     if random.below(3) == 0 {
         known.push("LATE");
     }
+    let start = base.copy();
+    let cut_off = seed % 3 == 2;
+    if cut_off {
+        until += random.below(4);
+        sync_all(&start, &known, until);
+        for _ in 0..random.below(3) {
+            do_something(&start, "before", random);
+        }
+    }
     until += random.below(6);
 
-    let devices = [("mine", base.copy()), ("hub", base.copy())];
+    let devices = [("mine", start.copy()), ("hub", start.copy())];
     let mut touched: Vec<HashSet<String>> = Vec::new();
     for (who, device) in &devices {
         let mut did = HashSet::new();
@@ -1306,7 +1337,7 @@ fn check(seed: u64) -> bool {
             // Not everybody is as far.
             let until = until - random.below(2).min(until);
             let gone = |id: &&str| {
-                accounts(&base).contains_key(*id) && !accounts(device).contains_key(*id)
+                accounts(&start).contains_key(*id) && !accounts(device).contains_key(*id)
             };
             let syncs: Vec<&str> = known.iter().filter(|a| !gone(a)).copied().collect();
             sync_all(device, &syncs, until);
@@ -1327,7 +1358,7 @@ fn check(seed: u64) -> bool {
                  WHERE t.sf_id = '{id}' OR t.transaction_id = '{id}'"
             ))
         };
-        [&base, &mine, &hub].iter().flat_map(|d| row(d)).next()
+        [&start, &mine, &hub].iter().flat_map(|d| row(d)).next()
     };
     let same_thing = touched[0].iter().any(|a| {
         touched[1].iter().any(|b| {
@@ -1339,8 +1370,10 @@ fn check(seed: u64) -> bool {
         })
     });
     if !asked.is_empty() {
+        // Nobody knows who changed something that isn't in the last common version.
+        let nobody_knows = cut_off && touched.iter().any(|did| !did.is_empty());
         assert!(
-            same_thing,
+            same_thing || nobody_knows,
             "seed {seed} asked for no reason: {asked:?} {touched:?}"
         );
     }
@@ -1370,7 +1403,7 @@ fn check(seed: u64) -> bool {
 
     // An account nobody disagrees about is as whoever changed it last had it
     let (was, a, b, now) = (
-        accounts(&base),
+        accounts(&start),
         accounts(&mine),
         accounts(&hub),
         accounts(&result),
@@ -1378,19 +1411,25 @@ fn check(seed: u64) -> bool {
     for id in BANK {
         let get = |of: &HashMap<String, Option<String>>| of.get(id).cloned();
         let (was, a, b, now) = (get(&was), get(&a), get(&b), get(&now));
-        let start = was
+        let before = was
             .clone()
             .or(a.clone().and(b.clone()).map(|_| Some(String::new())));
+        // One that's only on one side can be new there, or removed on the other. If the
+        // last common version can't tell, it stays.
+        let same = format!("SELECT account_id FROM sys_accounts WHERE sf_id = '{id}'");
+        let known = base.rows(&same) == start.rows(&same);
         match winner {
-            None if a == start => assert_eq!(now, b, "account {id}, {context}"),
-            None if b == start => assert_eq!(now, a, "account {id}, {context}"),
+            None if !known && a.is_none() => assert_eq!(now, b, "account {id}, {context}"),
+            None if !known && b.is_none() => assert_eq!(now, a, "account {id}, {context}"),
+            None if a == before => assert_eq!(now, b, "account {id}, {context}"),
+            None if b == before => assert_eq!(now, a, "account {id}, {context}"),
             _ => assert!(now == a || now == b, "account {id}: {now:?}, {context}"),
         }
     }
 
     // A transaction looks like it does on one of the sides, and with the changes from
     // both if they're different things. In any case it's worth the same.
-    let (was, a, b, now) = (looks(&base), looks(&mine), looks(&hub), looks(&result));
+    let (was, a, b, now) = (looks(&start), looks(&mine), looks(&hub), looks(&result));
     let worth = |looks: Option<&Vec<String>>| {
         let amount = |part: &String| part.split('|').nth(2).unwrap().parse::<i64>().unwrap();
         looks.map(|parts| parts.iter().map(amount).sum::<i64>())
@@ -1410,14 +1449,18 @@ fn check(seed: u64) -> bool {
         let parts = |of: Option<&Vec<String>>| -> HashSet<String> {
             of.into_iter().flatten().map(part).collect()
         };
-        let (start, left) = (parts(was), &parts(a) & &parts(b));
-        let deleted_some = parts(a).is_subset(&start) && parts(b).is_subset(&start);
+        let (all, left) = (parts(was), &parts(a) & &parts(b));
+        let deleted_some = parts(a).is_subset(&all) && parts(b).is_subset(&all);
         assert!(
             worth(now) == worth(a)
                 || worth(now) == worth(b)
                 || (deleted_some && parts(now) == left),
             "worth something else, {context}"
         );
+        // Then the answer can also be for what only one of them changed.
+        if cut_off && winner.is_some() {
+            continue;
+        }
         // Each tag and note on its own, for one that's still in one piece
         if let (Some([was]), Some([a]), Some([b]), Some([now])) = (
             was.map(Vec::as_slice),

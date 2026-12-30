@@ -850,6 +850,13 @@ impl Ask {
                 }))
             }
             Diff3Conflict::Added { a, b } => {
+                // Both split it, each in their own way
+                let split = table.name == "sys_transactions"
+                    && a.get("deleted_at") != b.get("deleted_at")
+                    && self.split.contains(&text(a, "transaction_id"));
+                if split {
+                    return None;
+                }
                 let same = table.name == "sys_holding_snapshots" || !changed_by_hand(table, a, b);
                 let times = ["created_at", "applied_at"].into_iter();
                 let time = times.into_iter().find(|t| a.contains_key(*t))?;
@@ -949,7 +956,12 @@ fn keep_together(report: &mut Diff3Report, parts: &HashMap<String, String>, winn
                 .iter()
                 .any(|c| c.column == "deleted_at" && c.origin == Origin::Conflict)
                 .then(|| whole(key)),
-            Diff3RowChange::Removed {
+            Diff3RowChange::Added {
+                row,
+                origin: Origin::Conflict,
+                ..
+            }
+            | Diff3RowChange::Removed {
                 row,
                 origin: Origin::Conflict,
                 ..
