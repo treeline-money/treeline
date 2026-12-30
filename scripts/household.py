@@ -660,7 +660,7 @@ def merge(bank, base, mine, theirs, restored, winner=None, files=True):
                     if m and t and (content(table, m) != content(table, t) or bool(m.get("deleted")) != bool(t.get("deleted"))
                                     or (i in split_now and m["deleted"] != t["deleted"])):
                         questions.append(f"{table}: both added {i}")
-                        disputed_families.add(i)
+                        disputed_families.add(m.get("parent") or i)
                     result[table][i] = t if m is None or (t and winner == "theirs") else m
                 elif m or t:
                     if used_by_hand(table, m or t, b):
@@ -1311,8 +1311,8 @@ class Family:
         if self.only_changed_here(place):
             merged, questions = books, []
         self.note(f"{place.name}: syncs with the hub" + (f", {len(questions)} questions" if questions else ""))
-        kill_after = self.rng.uniform(0.05, 1.2) if self.rng.random() < 0.1 and not self.home else None
-        hub_stops = self.rng.uniform(0.05, 1.5) if self.rng.random() < 0.1 and not (self.home or kill_after) else None
+        kill_after = self.rng.uniform(0.05, 1.2) if self.rng.random() < 0.1 * self.cut_offs and not self.home else None
+        hub_stops = self.rng.uniform(0.05, 1.5) if self.rng.random() < 0.1 * self.cut_offs and not (self.home or kill_after) else None
         try:
             with hub.stopped_after(hub_stops):
                 said = place.tl("hub", "push", "--json", kill_after=kill_after)
@@ -1429,7 +1429,7 @@ class Family:
         for place in self.computers:
             self.link(place)
             self.hub_sync(place)
-        actions = [(self.bank_sync, 5), (self.edit, 5), (self.tag, 3), (self.delete, 2), (self.split, 2), (self.unsplit, 1),
+        actions = [(self.bank_sync, 5), (self.edit, 5), (self.tag, 3), (self.delete, 2), (self.split, self.splits), (self.unsplit, self.splits / 2),
                    (self.add_transaction, 2), (self.account, 2), (self.change_currency, self.currencies), (self.balance, 2), (self.rule, 1), (self.import_file, self.imports),
                    (self.recalculate, 0.5), (self.backup, 1), (self.compact, 0.3), (self.at_once, 1),
                    (self.change_password, (self.rng.choice([0, 0, 0.2]) if self.often is None else self.often) * self.passwords), (self.hub_sync, 6)]
@@ -1532,6 +1532,7 @@ def one(seed, args):
     # Every other family starts with the older version, if there is one.
     family = Family(seed, args.days, args.tl, args.app, args.folder, args.old if seed % 2 else None, args.currencies)
     family.skip, family.often, family.imports = args.skip, args.passwords, args.imports
+    family.splits, family.cut_offs = args.splits, args.cut_offs
     start = time.time()
     try:
         family.live()
@@ -1542,6 +1543,7 @@ def one(seed, args):
         said = str(e) if isinstance(e, Wrong) else __import__("traceback").format_exc()
         print(f"\nfamily {seed}: WRONG, {said}\n\nWhat happened before:\n  " + "\n  ".join(family.diary[-args.diary:])
               + f"\n\nThe same again: python3 scripts/household.py --seed {seed} --days {args.days} --imports {args.imports:g} --currencies {args.currencies:g}"
+              + f" --splits {args.splits:g} --cut-offs {args.cut_offs:g}"
               + (f" --passwords {args.passwords:g}" if args.passwords is not None else "") + (" --old <released tl>" if args.old else "")
               + "\n", flush=True)
     finally:
@@ -1568,6 +1570,8 @@ def main():
     p.add_argument("--imports", type=float, default=2, help="how often they import a file (a sync with the hub is 6)")
     p.add_argument("--currencies", type=float, default=1,
                    help="how often they change the currency of an account. With more than 1, every family has several")
+    p.add_argument("--splits", type=float, default=2, help="how often they split something (a sync with the hub is 6)")
+    p.add_argument("--cut-offs", type=float, default=1, help="how many times more often a sync with the hub is cut off")
     p.add_argument("--skip", nargs="*", default=[], choices=["evening"],
                    help="leave out what's known to be wrong: a balance typed in the evening")
     p.add_argument("--keep", action="store_true", help="keep the folder of a family with a problem")

@@ -512,6 +512,22 @@ fn a_new_transaction_both_have_already_is_whole_or_split() {
     }
 }
 
+/// The hub got the split, but its answer was lost. Then somebody undid it.
+#[test]
+fn a_split_the_hub_already_got_can_be_undone() {
+    let (base, _, _) = start();
+    let split = base.copy();
+    split.split("Shop", &[("a1", -10), ("a2", -40)]);
+    let undone = split.copy();
+    undone.transactions().unsplit(&base.id("Shop")).unwrap();
+    for (local, hub) in [(&undone, &split), (&split, &undone)] {
+        let mine = decided(&base, local, hub, Side::A);
+        assert_eq!(mine.seen(), local.seen());
+        let theirs = decided(&base, local, hub, Side::B);
+        assert_eq!(theirs.seen(), hub.seen());
+    }
+}
+
 #[test]
 fn whether_a_changed_rule_stays_is_up_to_you() {
     let (base, _, _) = start();
