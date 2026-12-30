@@ -973,9 +973,12 @@ fn keep_together(
                     return false;
                 }
             }
-            // What the other side added or removed doesn't happen
-            let lost =
-                |winner: Side| *origin == only(other(winner)) && decided.contains(&whole(row));
+            // What the other side added or removed doesn't happen. What both have stays,
+            // even if the last common version doesn't have it.
+            let both_have = is_added && families.both_have(&text(row, "transaction_id"));
+            let lost = |winner: Side| {
+                *origin == only(other(winner)) && decided.contains(&whole(row)) && !both_have
+            };
             !(transactions && winner.is_some_and(lost))
         });
     }

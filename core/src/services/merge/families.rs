@@ -164,6 +164,17 @@ impl Families {
         known.is_some_and(|known| known.questions.iter().any(|q| q == id))
     }
 
+    /// Whether it's there on both sides, shown or hidden
+    pub fn both_have(&self, id: &str) -> bool {
+        let whole = self.whole.get(id).map_or(id, String::as_str);
+        let Some(known) = self.all.get(whole) else {
+            return false;
+        };
+        let part = known.parts.iter().position(|part| part == id);
+        let row = part.map_or(known.family.whole, |part| known.family.parts[part]);
+        ![row.local, row.hub].contains(&together::Row::Missing)
+    }
+
     /// The originals of what somebody has to decide
     pub fn undecided(&self) -> impl Iterator<Item = &String> {
         let all = self.all.iter();

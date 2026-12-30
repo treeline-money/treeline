@@ -686,7 +686,7 @@ def merge(bank, base, mine, theirs, restored, winner=None, files=True):
                 ours, yours = m["deleted"] != b["deleted"], t["deleted"] != b["deleted"]
                 row["deleted"] = m["deleted"] if ours else t["deleted"]
                 both = ours and yours
-                if (both and (bool(m["deleted"]) != bool(t["deleted"]) or family_of(b) in split_now) and m["deleted"] != t["deleted"]) \
+                if (both and (bool(m["deleted"]) != bool(t["deleted"]) or i in split_now) and m["deleted"] != t["deleted"]) \
                         or (ours and not yours and m["deleted"] and changed(table, b, t, but=m)) \
                         or (yours and not ours and t["deleted"] and changed(table, b, m, but=t)):
                     questions.append(f"{table}: {short(b)} is hidden on one side and changed on the other")

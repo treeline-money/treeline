@@ -528,6 +528,28 @@ fn a_split_the_hub_already_got_can_be_undone() {
     }
 }
 
+/// Both have it, and only disagree about a part that isn't there anymore.
+#[test]
+fn what_both_have_already_stays_whoever_wins() {
+    let (base, whole, _) = start();
+    whole.sync("ACT", &NEW);
+    let kiosk = whole.id("Kiosk");
+    whole.split("Kiosk", &[("a1", -4), ("a2", -5)]);
+    let undone = |tag: &str| {
+        let device = whole.copy();
+        device.tag("a1", &[tag]);
+        device.transactions().unsplit(&kiosk).unwrap();
+        device
+    };
+    let (local, hub) = (undone("food"), undone("work"));
+    let ids = "SELECT transaction_id FROM sys_transactions ORDER BY 1";
+    for winner in [Side::A, Side::B] {
+        let result = decided(&base, &local, &hub, winner);
+        assert_eq!(result.seen(), local.seen());
+        assert_eq!(result.rows(ids), local.rows(ids));
+    }
+}
+
 #[test]
 fn whether_a_changed_rule_stays_is_up_to_you() {
     let (base, _, _) = start();
