@@ -93,7 +93,8 @@ def page_restarts(driver: WebDriver):
         except WebDriverException:
             return False
 
-    WebDriverWait(driver, 60).until(restarted, "the app didn't start over")
+    # Making the demo's data takes half a minute on GitHub's Intel Macs, and more when they're busy.
+    WebDriverWait(driver, 180).until(restarted, "the app didn't start over")
 
 
 def _find(driver: WebDriver, css: str, text: str):

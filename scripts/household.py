@@ -1011,8 +1011,19 @@ class Family:
             after["accounts"].pop(a["id"])
             for table in ("transactions", "balances"):
                 after[table] = {i: r for i, r in after[table].items() if r["account"] != a["id"]}
-            # That's a few steps, because DuckDB can't do it in one. Removing it again gets the rest.
-            self.do(place, f"removes {a['name']}", lambda k: self.click(place, "remove_account", k, id=a["id"]), lambda _: after, whole=False)
+            # That's a few steps, because DuckDB can't do it in one. Stopped halfway, the account
+            # is still there. A sync brings all of it back, and removing it again gets the rest.
+            remove = lambda k: self.click(place, "remove_account", k, id=a["id"])
+            self.do(place, f"removes {a['name']}", remove, lambda _: after, whole=False)
+            if a["id"] in place.books["accounts"] and "it was done" in self.diary[-1]:
+                self.bank_sync(place)
+                self.note(f"{place.name}: removes {a['name']} again")
+                remove(None)
+                after = copy.deepcopy(place.books)
+                after["accounts"].pop(a["id"])
+                for table in ("transactions", "balances"):
+                    after[table] = {i: r for i, r in after[table].items() if r["account"] != a["id"]}
+                self.check(place, after, "removing it again")
         elif what == "mode" and self.bank.provider in place.books["banks"]:
             number, mode = self.rng.choice(sorted(self.bank.accounts)), self.rng.choice(["full", "full", "balances_only", "disabled"])
             modes = after["banks"][self.bank.provider]["accounts"]
@@ -1296,6 +1307,8 @@ class Family:
                 place.common = hub.books
             return
         merged, questions = merge(self.bank, place.common, books, hub.books, place.restored, files=place.knows_files)
+        if self.only_changed_here(place):
+            merged, questions = books, []
         self.note(f"{place.name}: syncs with the hub" + (f", {len(questions)} questions" if questions else ""))
         kill_after = self.rng.uniform(0.05, 1.2) if self.rng.random() < 0.1 and not self.home else None
         hub_stops = self.rng.uniform(0.05, 1.5) if self.rng.random() < 0.1 and not (self.home or kill_after) else None
@@ -1329,6 +1342,15 @@ class Family:
             return
         place.asked = False
         self.together(place, merged, "coming together")
+
+    def only_changed_here(self, place):
+        """Then the hub takes it as it is. That's the same as merging, except for an account
+        that was removed and that the bank sent again: it's a new one."""
+        with open(os.path.join(place.dir, "hub.json")) as f:
+            before = json.load(f).get("baseHash")
+        with open(os.path.join(self.hub.dir, "hub-sync.json")) as f:
+            same = json.load(f)["current_hash"] == before
+        return same and not place.restored and not differences(place.common, self.hub.books)
 
     def locked_out(self, place, error):
         """The hub's data has a password that this computer doesn't know. It says so, and

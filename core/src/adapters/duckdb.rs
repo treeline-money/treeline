@@ -1015,11 +1015,6 @@ impl DuckDbRepository {
 
     /// Delete an account and all associated data (transactions, balance snapshots)
     ///
-    /// This performs a cascade delete:
-    /// 1. Delete all transactions for the account
-    /// 2. Delete all balance snapshots for the account
-    /// 3. Delete the account itself
-    ///
     /// Note: We intentionally don't wrap this in an explicit transaction because
     /// DuckDB validates foreign key constraints at statement-level, not at commit
     /// time. Within a transaction, the DELETE from sys_accounts fails FK validation
@@ -1029,32 +1024,33 @@ impl DuckDbRepository {
     /// 1. Filesystem lock preventing concurrent access
     /// 2. Delete order respecting FK constraints (children before parent)
     /// 3. Each statement auto-committing on success
+    /// 4. Forgetting first how far the bank was synced. If this is stopped halfway, the
+    ///    account is still there, and the next sync brings all of it back.
     pub fn delete_account(&self, account_id: &str) -> Result<()> {
         self.with_connection_write(|conn| {
-            // Delete in order to respect foreign key constraints:
-            // transactions and snapshots reference accounts, so delete them first
+            // 1. If the bank still has it, the next sync starts over
+            conn.execute(
+                "DELETE FROM sys_account_syncs WHERE account_id = ?",
+                params![account_id],
+            )?;
 
-            // 1. Delete all transactions (including soft-deleted ones)
+            // Transactions and snapshots reference accounts, so delete them before it
+
+            // 2. Delete all transactions (including soft-deleted ones)
             conn.execute(
                 "DELETE FROM sys_transactions WHERE account_id = ?",
                 params![account_id],
             )?;
 
-            // 2. Delete all balance snapshots
+            // 3. Delete all balance snapshots
             conn.execute(
                 "DELETE FROM sys_balance_snapshots WHERE account_id = ?",
                 params![account_id],
             )?;
 
-            // 3. Delete what was invested
+            // 4. Delete what was invested
             conn.execute(
                 "DELETE FROM sys_holding_snapshots WHERE account_id = ?",
-                params![account_id],
-            )?;
-
-            // 4. If the bank still has it, the next sync starts over
-            conn.execute(
-                "DELETE FROM sys_account_syncs WHERE account_id = ?",
                 params![account_id],
             )?;
 
