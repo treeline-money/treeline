@@ -3,10 +3,11 @@
 
 mod common;
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::Treeline;
@@ -596,5 +597,181 @@ fn a_change_made_while_the_hubs_data_arrives_isnt_lost() {
 
         assert_eq!(tags(&desktop, "Netflix Subscription"), "streaming");
         assert_eq!(tags(&desktop, "Whole Foods Market"), "groceries");
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Cut {
+    /// The hub never gets what was sent.
+    Request,
+    /// The hub gets it, but its answer is lost.
+    Answer,
+}
+
+/// The connection of a device to the hub, which can be cut while it sends its data.
+struct Cable {
+    /// After how many pushes that still get through
+    cut: Arc<Mutex<Option<(usize, Cut)>>>,
+}
+
+impl Cable {
+    /// Put it between a device and the hub it's linked to.
+    fn between(device: &Treeline, hub: &Hub) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let config = device.path().join("hub.json");
+        let mut link: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+        link["url"] = format!("http://{}", listener.local_addr().unwrap()).into();
+        std::fs::write(&config, link.to_string()).unwrap();
+
+        let cable = Self {
+            cut: Arc::default(),
+        };
+        let (cut, http, url) = (cable.cut.clone(), hub.http.clone(), hub.url.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let _ = pass_on(stream.unwrap(), &cut, &http, &url);
+            }
+        });
+        cable
+    }
+
+    fn cut_after(&self, pushes: usize, cut: Cut) {
+        *self.cut.lock().unwrap() = Some((pushes, cut));
+    }
+}
+
+/// One request to the hub, and its answer
+fn pass_on(
+    stream: TcpStream,
+    cut: &Mutex<Option<(usize, Cut)>>,
+    http: &reqwest::blocking::Client,
+    hub: &str,
+) -> std::io::Result<()> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut first = String::new();
+    reader.read_line(&mut first)?;
+    let mut words = first.split_whitespace();
+    let (Some(method), Some(path)) = (words.next(), words.next()) else {
+        return Ok(());
+    };
+    let mut request = http.request(method.parse().unwrap(), format!("{hub}{path}"));
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        let Some((name, value)) = line.trim().split_once(": ") else {
+            break;
+        };
+        match name.to_lowercase().as_str() {
+            "content-length" => length = value.parse().unwrap(),
+            "host" | "connection" => {}
+            _ => request = request.header(name, value),
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body)?;
+
+    let mut now = None;
+    if path.starts_with("/api/push") {
+        let mut cut = cut.lock().unwrap();
+        now = match cut.take() {
+            Some((0, how)) => Some(how),
+            Some((pushes, how)) => {
+                *cut = Some((pushes - 1, how));
+                None
+            }
+            None => None,
+        };
+    }
+    if now == Some(Cut::Request) {
+        return Ok(());
+    }
+    let answer = request.body(body).send().unwrap();
+    if now == Some(Cut::Answer) {
+        return Ok(());
+    }
+    let status = answer.status();
+    let body = answer.bytes().unwrap();
+    let mut stream = stream;
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )?;
+    stream.write_all(&body)
+}
+
+/// A bank account that wasn't there before. Every device gives it an id of its own,
+/// unless it already has the account.
+fn new_bank_account(device: &Treeline, sf_id: &str) {
+    device.tl(&[
+        "query",
+        "--allow-writes",
+        &format!(
+            "INSERT INTO sys_accounts (account_id, name, currency, sf_id, sf_name, created_at, updated_at)
+             SELECT uuid()::VARCHAR, 'Bank {sf_id}', 'USD', '{sf_id}', 'Bank {sf_id}', now()::TIMESTAMP, now()::TIMESTAMP"
+        ),
+    ]);
+}
+
+/// The bank sends a transaction for each of the new accounts that this device has.
+fn new_accounts_transactions(device: &Treeline) {
+    device.tl(&[
+        "query",
+        "--allow-writes",
+        "INSERT INTO sys_transactions (transaction_id, account_id, amount, description, transaction_date, posted_date, tags, sf_id, sf_description, sf_amount, created_at, updated_at)
+         SELECT uuid()::VARCHAR, account_id, -7.5, 'Kiosk', '2026-05-04', '2026-05-04', [], 'TRN-' || sf_id, 'Kiosk', '-7.5', now()::TIMESTAMP, now()::TIMESTAMP
+         FROM sys_accounts WHERE sf_name LIKE 'Bank ACT-%'",
+    ]);
+}
+
+/// What came with a merge that was cut off is on both sides then.
+#[test]
+fn a_sync_goes_on_after_its_connection_was_cut() {
+    for cut in [Cut::Request, Cut::Answer] {
+        let (hub, laptop, desktop) = hub_with_two_devices();
+        let cable = Cable::between(&desktop, &hub);
+
+        new_bank_account(&laptop, "ACT-1");
+        tag(&laptop, "Netflix Subscription", "streaming");
+        laptop.tl(&["hub", "push"]);
+        new_bank_account(&desktop, "ACT-2");
+        tag(&desktop, "Whole Foods Market", "groceries");
+        // The first push finds out that the hub has something new. The second one sends
+        // the merged data.
+        cable.cut_after(1, cut);
+        let out = desktop.try_tl(&["hub", "push"]);
+        assert!(!out.status.success(), "{cut:?}: {out:?}");
+        assert_eq!(
+            tags(&desktop, "Netflix Subscription"),
+            "streaming",
+            "{cut:?}"
+        );
+
+        // Life goes on: both get the same from the bank, and somebody changes a tag that
+        // came with the merge.
+        laptop.tl(&["hub", "pull"]);
+        let accounts = laptop.number("SELECT count(*) FROM sys_accounts WHERE sf_id IS NOT NULL");
+        assert_eq!(accounts, if cut == Cut::Answer { 2 } else { 1 });
+        for device in [&laptop, &desktop] {
+            new_accounts_transactions(device);
+        }
+        tag(&laptop, "Netflix Subscription", "shows");
+        laptop.tl(&["hub", "push"]);
+
+        let said = desktop.tl(&["hub", "push", "--json"]);
+        assert!(!said.contains("conflict"), "{cut:?}: {said}");
+        laptop.tl(&["hub", "pull"]);
+        for device in [&laptop, &desktop] {
+            assert_eq!(transactions(device), 5, "{cut:?}");
+            assert_eq!(device.number("SELECT count(*) FROM sys_accounts"), 3);
+            assert_eq!(
+                tags(device, "Netflix Subscription"),
+                "streaming,shows",
+                "{cut:?}"
+            );
+            assert_eq!(tags(device, "Whole Foods Market"), "groceries", "{cut:?}");
+        }
     }
 }

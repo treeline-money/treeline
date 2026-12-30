@@ -850,6 +850,84 @@ fn restoring_a_backup_loses_nothing_the_bank_sent() {
     assert_eq!(merged(&base, &hub, &local).seen(), base.seen());
 }
 
+/// The backup has a transaction under the id it had before both came together.
+#[test]
+fn restoring_a_split_that_was_undone_is_no_question() {
+    let (before, local, hub) = start();
+    for device in [&local, &hub] {
+        device.sync("ACT", &NEW);
+    }
+    local.split("Kiosk", &[("Half", -4), ("Rest", -5)]);
+    let restored = Device {
+        restored: true,
+        ..local.copy()
+    };
+    let base = merged(&before, &local, &hub);
+    let parent = "SELECT DISTINCT parent_transaction_id FROM sys_transactions
+                  WHERE parent_transaction_id IS NOT NULL";
+    base.transactions()
+        .unsplit(&base.rows(parent).remove(0))
+        .unwrap();
+    assert_ne!(base.id("Kiosk"), restored.rows(parent)[0]);
+
+    let hub = base.copy();
+    // Whoever restores a backup wants what was in it.
+    assert_eq!(merged(&base, &restored, &hub).seen(), restored.seen());
+}
+
+/// Both have an account that the last common version doesn't: a sync was cut off before
+/// it could save that.
+#[test]
+fn a_new_account_both_have_already_is_no_question() {
+    let (base, local, _) = start();
+    local.sync("NEW", &NEW);
+    local.sql(
+        "INSERT INTO sys_accounts (account_id, name, currency, created_at, updated_at)
+               VALUES ('cash', 'Cash', 'USD', '2026-05-04', '2026-05-04')",
+    );
+    let hub = local.copy();
+    let more = [NEW[0], NEW[1], ("5", -3, "Kiosk 2")];
+    for device in [&local, &hub] {
+        device.sync("NEW", &more);
+    }
+    local.sql("UPDATE sys_accounts SET nickname = 'Holidays' WHERE sf_id = 'NEW'");
+    hub.sql("UPDATE sys_accounts SET name = 'Our holidays' WHERE sf_id = 'NEW'");
+    let result = merged(&base, &local, &hub);
+    let accounts = "SELECT name, nickname FROM sys_accounts ORDER BY 1";
+    let all = ["Bank ACT null", "Cash null", "Our holidays Holidays"];
+    assert_eq!(result.rows(accounts), all);
+    assert_eq!(result.seen().len(), 5);
+
+    // Nobody can tell anymore what this one was called.
+    hub.sql("UPDATE sys_accounts SET name = 'Wallet' WHERE account_id = 'cash'");
+    let name = "SELECT name FROM sys_accounts WHERE account_id = 'cash'";
+    for (winner, expected) in [(Side::A, "Cash"), (Side::B, "Wallet")] {
+        let result = decided(&base, &local, &hub, winner);
+        assert_eq!(result.rows(name), [expected]);
+        assert_eq!(result.seen().len(), 5);
+    }
+}
+
+#[test]
+fn a_new_transaction_moved_to_a_new_account_stays_there() {
+    for moved_on_hub in [false, true] {
+        let (base, local, hub) = start();
+        for device in [&local, &hub] {
+            device.sync("ACT", &NEW);
+        }
+        let one = if moved_on_hub { &hub } else { &local };
+        one.sql(
+            "INSERT INTO sys_accounts (account_id, name, currency, created_at, updated_at)
+                 VALUES ('cash', 'Cash', 'USD', '2026-05-04', '2026-05-04')",
+        );
+        one.sql("UPDATE sys_transactions SET account_id = 'cash' WHERE description = 'Kiosk'");
+        let result = merged(&base, &local, &hub);
+        let moved = "SELECT description FROM sys_transactions WHERE account_id = 'cash'";
+        assert_eq!(result.rows(moved), ["Kiosk"]);
+        assert_eq!(result.seen().len(), 4);
+    }
+}
+
 #[test]
 fn restoring_a_backup_from_before_an_account_keeps_the_account() {
     let base = start().0;

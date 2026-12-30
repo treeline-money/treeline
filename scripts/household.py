@@ -541,8 +541,8 @@ def merge(bank, base, mine, theirs, restored, winner=None, files=True):
                 for row in side[rows].values():
                     row[column] = renamed.get(row.get(column), row.get(column))
         if table == "transactions":
-            matched = set(renamed.values())
-            base[table] = {i: t for i, t in base[table].items() if t["parent"] not in matched}
+            matched = set(renamed.values())  # Unless a backup from before they were one was restored
+            base[table] = {i: t for i, t in base[table].items() if t["parent"] not in matched or (i in mine[table] and i in theirs[table])}
         return again
 
     def tags_by_rule(a, b):
@@ -586,6 +586,14 @@ def merge(bank, base, mine, theirs, restored, winner=None, files=True):
                             (b["account"], b["time"], b["balance"], b["source"]) not in days}
 
     found_again = match("accounts", account_from_bank)
+    # A sync was cut off after one of them got everything. Then nobody knows what the
+    # other accounts were called before one of them changed it.
+    for i in (mine["accounts"].keys() & theirs["accounts"].keys()) - base["accounts"].keys():
+        a, b = mine["accounts"][i], theirs["accounts"][i]
+        before = account_from_bank(b["lf_id"], a, b) if b["lf_id"] else \
+            {**b, "name": "", "nickname": None, "type": None, "institution": None, "currency": "",
+             "classification": a["classification"] if a["classification"] == b["classification"] else "asset"}
+        base["accounts"][i] = {k: b[k] if a[k] == b[k] else before[k] for k in b}
     match("transactions", transaction_from_bank)
     if files:
         match_files()
@@ -648,7 +656,8 @@ def merge(bank, base, mine, theirs, restored, winner=None, files=True):
                 continue
             if b is None or m is None or t is None:
                 if b is None:
-                    if m and t and content(table, m) != content(table, t):
+                    # The hub got it, but its answer was lost. Nobody knows who has the original.
+                    if m and t and (content(table, m) != content(table, t) or bool(m.get("deleted")) != bool(t.get("deleted"))):
                         questions.append(f"{table}: both added {i}")
                         disputed_families.add(i)
                     result[table][i] = t if m is None or (t and winner == "theirs") else m
@@ -1341,6 +1350,11 @@ class Family:
     def interrupted_sync(self, place, merged):
         """Each side has what it had, or everything. The next sync does the rest."""
         self.diary[-1] += " (interrupted)"
+        # Once the merged data is here, both have in common what the hub had. Once the
+        # hub said that it got it too, it's all of it.
+        with open(os.path.join(place.dir, "treeline.duckdb"), "rb") as f:
+            hub_got_it = place.look_at_base()[0] == hashlib.sha256(f.read()).hexdigest()
+        hub_had = self.hub.books
         for side, before in ((place, place.books), (self.hub, self.hub.books)):
             actual = side.look()
             wrong = [differences(expected, actual) for expected in (before, merged)]
@@ -1350,7 +1364,7 @@ class Family:
             self.always_true(side, actual)
             side.books = actual
         if place.remember_base():
-            place.common = self.hub.books
+            place.common = self.hub.books if hub_got_it else hub_had
 
     def decide(self, place):
         winner = self.rng.choice(["local", "hub"])

@@ -61,7 +61,8 @@ const DEVICE_LOCAL_DENYLIST: &[&str] = &[
     "hub-token",
     "hub-sync.json",
     "treeline.duckdb.lock",
-    ".treeline.base.duckdb",
+    replace_database::COMMON,
+    replace_database::NEXT_COMMON,
     "logs.duckdb",
     replace_database::NOTE,
 ];

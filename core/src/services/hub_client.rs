@@ -21,14 +21,15 @@ use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 
 use crate::adapters::duckdb::{
-    check_key, drop_unfinished_changes, has_unfinished_changes, is_encrypted_file, lock_database,
-    lock_database_shared, WRONG_KEY,
+    check_key, has_unfinished_changes, is_encrypted_file, lock_database, lock_database_shared,
+    WRONG_KEY,
 };
 use crate::config::HubConfig;
 use crate::services::hub::{
     atomic_write, compute_bytes_hash, compute_file_hash, SyncBundle, NO_HUB_DATABASE,
 };
 use crate::services::merge::Merge;
+use crate::services::replace_database::{finish_replacing, replace_by_merged, COMMON};
 use crate::services::BackupService;
 use crate::TreelineContext;
 
@@ -489,6 +490,7 @@ impl HubClient {
     /// and pushes the merged result if non-conflicting; otherwise returns
     /// `Conflict` with a structured summary.
     pub fn push(&self, ctx: &TreelineContext, force: bool) -> Result<PushOutcome> {
+        finish_replacing(&self.treeline_dir)?;
         let mut hub = HubConfig::load(&self.treeline_dir)?
             .ok_or_else(|| anyhow::anyhow!("Not linked to a hub. Run 'tl hub link' first."))?;
 
@@ -611,7 +613,7 @@ impl HubClient {
     /// The last state this device and the hub had in common, if there is one.
     /// A file left from an earlier link doesn't count. `key`: of this device's database.
     fn base_snapshot(&self, hub: &HubConfig, key: Option<&str>) -> Result<Option<PathBuf>> {
-        let path = self.treeline_dir.join(".treeline.base.duckdb");
+        let path = self.treeline_dir.join(COMMON);
         if hub.base_hash.is_none() || !path.exists() {
             return Ok(None);
         }
@@ -1220,8 +1222,11 @@ impl HubClient {
             BackupService::new(self.treeline_dir.clone(), "treeline.duckdb".to_string())
                 .archive(Some(20))
                 .context("Failed to back up before merging")?;
-            drop_unfinished_changes(&local_db_path)?;
-            atomic_write(&local_db_path, &merged)?;
+            let hub_db = SyncBundle::db_entry_bytes(&hub_snap.bundle)?
+                .context("Hub bundle does not contain a database")?;
+            replace_by_merged(&self.treeline_dir, &merged, &hub_db)?;
+            // Also for another try, if the hub changes before it gets this.
+            hub.synced(Some(hub_bundle_hash.clone()));
         }
 
         let merged_bundle = SyncBundle::create(&self.treeline_dir)?;
@@ -1624,7 +1629,7 @@ fn local_db_hash(treeline_dir: &Path) -> Result<String> {
 /// and delete it locally.
 fn save_base_snapshot_from_bundle(treeline_dir: &Path, bundle: &[u8]) -> Result<()> {
     if let Some(db_bytes) = SyncBundle::db_entry_bytes(bundle)? {
-        let base_path = treeline_dir.join(".treeline.base.duckdb");
+        let base_path = treeline_dir.join(COMMON);
         atomic_write(&base_path, &db_bytes).context("Failed to save base snapshot")?;
     }
     Ok(())

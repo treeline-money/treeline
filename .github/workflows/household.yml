@@ -24,6 +24,9 @@ on:
       - 'scripts/stop_anywhere.py'
       - 'scripts/cut_off.py'
       - 'core/src/adapters/undo.rs'
+      - 'core/src/services/hub_client.rs'
+      - 'core/src/services/merge.rs'
+      - 'core/src/services/replace_database.rs'
       - 'core/examples/as_the_app.rs'
 
 concurrency:

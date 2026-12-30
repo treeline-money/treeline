@@ -206,6 +206,97 @@ fn stop_replacing(old: &Data, all: &[Data]) -> usize {
     broken_without
 }
 
+/// The database after a merge, and the state of the hub that went into it, come together
+/// or not at all.
+#[test]
+fn stopping_at_any_step_leaves_what_the_hub_had_with_the_merged_data() {
+    let lock = Some("correct horse");
+    let old = data("old", lock);
+    let merged = data("merged", None);
+    // The merged data has the password that's there already.
+    let merged = {
+        let key =
+            EncryptionService::new(old.folder.path().into(), old.folder.path().join(DATABASE))
+                .derive_key_for_connection("correct horse")
+                .unwrap();
+        let path = merged.folder.path().join(DATABASE);
+        EncryptionService::new(merged.folder.path().into(), path.clone())
+            .rewrite(&path, None, Some(&key))
+            .unwrap();
+        merged.database()
+    };
+    let hub = b"what the hub had".to_vec();
+    let link = |folder: &Path| -> HubConfig { HubConfig::load(folder).unwrap().unwrap() };
+    let start = || {
+        let folder = old.copy();
+        let linked = r#"{"url":"http://hub","accessToken":"a","refreshToken":"b",
+                         "baseHash":"before","restored":true,"another":"setting"}"#;
+        fs::write(folder.path().join("hub.json"), linked).unwrap();
+        fs::write(folder.path().join(COMMON), b"what it had before").unwrap();
+        folder
+    };
+    let is_done = |folder: &Path, case: &str| {
+        assert_eq!(fs::read(folder.join(DATABASE)).unwrap(), merged, "{case}");
+        assert_eq!(fs::read(folder.join(COMMON)).unwrap(), hub, "{case}");
+        let link = link(folder);
+        assert_eq!(link.base_hash, Some(compute_bytes_hash(&hub)), "{case}");
+        assert!(!link.restored, "{case}");
+        assert_eq!(link.extra["another"], "setting", "{case}");
+        assert_eq!(fs::read(folder.join(ENCRYPTION)).ok(), old.encryption());
+    };
+    let nothing_left = |folder: &Path, case: &str| {
+        for name in [NOTE, NEXT_COMMON] {
+            assert!(!folder.join(name).exists(), "{case}: {name}");
+        }
+    };
+
+    let whole = start();
+    replace_by_merged(whole.path(), &merged, &hub).unwrap();
+    is_done(whole.path(), "not stopped");
+    nothing_left(whole.path(), "not stopped");
+
+    let note = {
+        let note = Note {
+            database: compute_bytes_hash(&merged),
+            encryption: Some(String::from_utf8(old.encryption().unwrap()).unwrap()),
+            common: Some(compute_bytes_hash(&hub)),
+        };
+        serde_json::to_string(&note).unwrap()
+    };
+    for step in 0..6 {
+        let case = format!("step {step}");
+        let folder = start();
+        let path = |name: &str| folder.path().join(name);
+        fs::write(path(NOTE), &note).unwrap();
+        match step {
+            0 => {}
+            1 => fs::write(path(NEXT_COMMON), &hub[..5]).unwrap(),
+            2 => fs::write(path(NEXT_COMMON), &hub).unwrap(),
+            _ => {
+                fs::write(path(NEXT_COMMON), &hub).unwrap();
+                fs::write(path(DATABASE), &merged).unwrap();
+            }
+        }
+        if step >= 4 {
+            fs::rename(path(NEXT_COMMON), path(COMMON)).unwrap();
+        }
+        if step >= 5 {
+            let mut link = link(folder.path());
+            link.synced(Some(compute_bytes_hash(&hub)));
+            link.save(folder.path()).unwrap();
+        }
+        finish_replacing(folder.path()).unwrap();
+        nothing_left(folder.path(), &case);
+        if step >= 3 {
+            is_done(folder.path(), &case);
+        } else {
+            assert_eq!(fs::read(path(DATABASE)).unwrap(), old.database(), "{case}");
+            assert_eq!(fs::read(path(COMMON)).unwrap(), b"what it had before");
+            assert_eq!(link(folder.path()).base_hash.unwrap(), "before", "{case}");
+        }
+    }
+}
+
 /// Everything in a folder, to see that nothing changed.
 fn contents(folder: &Path) -> Vec<(String, Vec<u8>)> {
     let mut files: Vec<_> = fs::read_dir(folder)

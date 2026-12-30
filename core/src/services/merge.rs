@@ -233,11 +233,17 @@ impl Files {
                 ],
             )?;
         }
+        know_accounts_of_both(&conn)?;
         if same_from_bank(&conn, "sys_transactions", "transaction_id")? > 0 {
             start_together(
                 &conn,
                 &[
-                    ("account_id", "h.account_id"),
+                    // Somebody can have moved it to an account that only they have.
+                    (
+                        "account_id",
+                        "CASE WHEN h.account_id IN (SELECT account_id FROM base.sys_accounts)
+                              THEN h.account_id ELSE l.account_id END",
+                    ),
                     (
                         "description",
                         "coalesce(h.sf_description, nullif(trim(h.lf_description), ''), h.lf_merchant)",
@@ -397,6 +403,23 @@ fn same_from_bank(conn: &Connection, table: &str, id: &str) -> Result<usize> {
     Ok(conn.query_row("SELECT count(*) FROM same", [], |row| row.get(0))?)
 }
 
+/// If a sync was cut off after one side got everything, both have the same new account,
+/// but the last common version doesn't. Everything that's in it needs the account there.
+/// If they call it differently, there's no telling who changed that, so it's a question.
+fn know_accounts_of_both(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE OR REPLACE TEMP TABLE same AS
+         SELECT account_id AS mine, account_id AS theirs
+         FROM local.sys_accounts JOIN hub.sys_accounts USING (account_id)
+         WHERE account_id NOT IN (SELECT account_id FROM base.sys_accounts)",
+    )?;
+    let originals = [
+        ("name", "coalesce(h.sf_name, h.lf_name, '')"),
+        ("currency", "coalesce(h.sf_currency, h.lf_currency, '')"),
+    ];
+    start_from_bank(conn, "sys_accounts", "account_id", &originals)
+}
+
 /// Find what both sides imported from a file since the last common version. That's the
 /// same if it looked the same in the file, like when it's imported twice on one device.
 /// Fills the table `same`, with what was in the file. Returns how many.
@@ -521,10 +544,14 @@ fn start_together(conn: &Connection, originals: &[(&str, &str)]) -> Result<()> {
     for name in ["local", "base"] {
         change_ids(conn, name, "transaction_id", &columns, "")?;
     }
-    // One side starts again with the whole. The other may have split it.
+    // One side starts again with the whole. The other may have split it. If both have
+    // the same parts, it's not a new start: a backup from before it had this id was
+    // restored.
     conn.execute_batch(
         "DELETE FROM base.sys_transactions
-         WHERE parent_transaction_id IN (SELECT theirs FROM same)",
+         WHERE parent_transaction_id IN (SELECT theirs FROM same)
+           AND (transaction_id NOT IN (SELECT transaction_id FROM local.sys_transactions)
+             OR transaction_id NOT IN (SELECT transaction_id FROM hub.sys_transactions))",
     )?;
     // Each import has its own number.
     conn.execute_batch(
