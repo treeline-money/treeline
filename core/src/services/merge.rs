@@ -4,7 +4,9 @@
 //! rows are the same thing, what's only bookkeeping, and which changes belong
 //! together. Nobody is asked about anything they didn't do themselves.
 
+mod families;
 mod structure;
+mod together;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -23,13 +25,13 @@ use crate::adapters::duckdb::{
 };
 use crate::services::import::generate_fingerprint;
 use crate::services::EncryptionService;
+use families::Families;
 
 /// In here, side A is this device and side B the hub.
 pub(crate) struct Merge {
     files: Files,
     report: Diff3Report,
-    /// For each part of a split, the transaction that was split
-    parts: HashMap<String, String>,
+    families: Families,
 }
 
 struct Files {
@@ -70,7 +72,7 @@ impl Merge {
         for path in [&files.merged, &files.local, &files.hub] {
             DuckDbRepository::new(path, files.key(path))?.ensure_schema()?;
         }
-        files
+        let mut families = files
             .match_rows(restored)
             .context("Failed to match the databases")?;
 
@@ -81,14 +83,17 @@ impl Merge {
             &DiffOptions::default(),
         )
         .map_err(|e| anyhow::anyhow!("Failed to diff databases: {}", e))?;
-        let ask = Ask::find(&report);
+        families.judge(&report);
+        let ask = Ask {
+            accounts: used_although_removed(&report),
+            families: &families,
+        };
         ask.mark(&mut report);
         report.resolve(|table, conflict| ask.settle(table, conflict));
-        let parts = files.parts()?;
         Ok(Self {
             files,
             report,
-            parts,
+            families,
         })
     }
 
@@ -115,9 +120,10 @@ impl Merge {
         let Self {
             files,
             mut report,
-            parts,
+            families,
         } = self;
-        keep_together(&mut report, &parts, winner);
+        let removed = removed_accounts(&report);
+        let decided = keep_together(&mut report, &families, winner);
         if let Some(side) = winner {
             report.resolve(|_, _| Some(side));
         }
@@ -149,6 +155,13 @@ impl Merge {
             !has_unfinished_changes(&files.merged),
             "Failed to finish the merged database"
         );
+        // What was decided is proven, but not that it's what happens. Every test looks.
+        if cfg!(debug_assertions) {
+            let won = winner.map(|winner| (&decided, winner));
+            let gone = |account: &String| removed.contains_key(account);
+            let differs = families.differs(&merged, won, gone)?;
+            assert!(differs.is_empty(), "merged something else: {differs:#?}");
+        }
         Ok(std::fs::read(&files.merged)?)
     }
 }
@@ -167,22 +180,11 @@ impl Files {
         }
     }
 
-    fn parts(&self) -> Result<HashMap<String, String>> {
-        let repo = DuckDbRepository::new(&self.merged, self.key(&self.merged))?;
-        let parts = repo.execute_query(
-            "SELECT transaction_id, parent_transaction_id FROM sys_transactions
-             WHERE parent_transaction_id IS NOT NULL",
-        )?;
-        let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
-        let rows = parts.rows.iter();
-        Ok(rows.map(|row| (text(&row[0]), text(&row[1]))).collect())
-    }
-
     /// Both devices can get the same account or transaction from the bank, and give
     /// it an id of their own. Give this device's the hub's id, and act as if both had
     /// started with what the bank sent. Then they're one row, with what people
     /// changed on either side.
-    fn match_rows(&self, restored: bool) -> Result<()> {
+    fn match_rows(&self, restored: bool) -> Result<Families> {
         let conn = Connection::open_in_memory_with_flags(base_config()?)?;
         if self.key.is_some() {
             ensure_encryption_support(&conn)?;
@@ -284,7 +286,8 @@ impl Files {
             started_over(&conn, side, &format!("account_id IN ({accounts})"))?;
         }
         order_tags(&conn)?;
-        merge_bank_settings(&conn)
+        merge_bank_settings(&conn)?;
+        Families::find(&conn)
     }
 }
 
@@ -715,48 +718,44 @@ fn newer(a: Option<&serde_json::Value>, b: Option<&serde_json::Value>) -> Side {
     }
 }
 
-/// What people have to be asked about, although it's not the very same row and
-/// column: one side removed something, and the other did more with it.
-struct Ask {
-    /// Accounts one side removed and somebody used on the other
-    accounts: HashSet<String>,
-    /// Transactions that either side split
-    split: HashSet<String>,
-}
-
-impl Ask {
-    fn find(report: &Diff3Report) -> Self {
-        // An account somebody still used on the other side
-        let removed = removed_accounts(report);
-        let mut used: HashSet<String> = HashSet::new();
-        for table in &report.tables {
-            for change in &table.changes {
-                let (row, by, by_hand) = match change {
-                    Diff3RowChange::Added { row, origin, .. } => {
-                        (row, origin, added_by_hand(&table.table, row))
-                    }
-                    Diff3RowChange::Removed {
-                        row,
-                        origin: origin @ Origin::Conflict,
-                        modified_row: Some(modified),
-                        ..
-                    } => (row, origin, changed_by_hand(&table.table, row, modified)),
-                    _ => continue,
-                };
-                let account = text(row, "account_id");
-                if let Some((side, _)) = removed.get(&account) {
-                    if by_hand && *by != only(*side) {
-                        used.insert(account);
-                    }
+/// Accounts one side removed and somebody used on the other
+fn used_although_removed(report: &Diff3Report) -> HashSet<String> {
+    let removed = removed_accounts(report);
+    let mut used = HashSet::new();
+    for table in &report.tables {
+        for change in &table.changes {
+            let (row, by, by_hand) = match change {
+                Diff3RowChange::Added { row, origin, .. } => {
+                    (row, origin, added_by_hand(&table.table, row))
+                }
+                Diff3RowChange::Removed {
+                    row,
+                    origin: origin @ Origin::Conflict,
+                    modified_row: Some(modified),
+                    ..
+                } => (row, origin, changed_by_hand(&table.table, row, modified)),
+                _ => continue,
+            };
+            let account = text(row, "account_id");
+            if let Some((side, _)) = removed.get(&account) {
+                if by_hand && *by != only(*side) {
+                    used.insert(account);
                 }
             }
         }
-        Self {
-            accounts: used,
-            split: parents(report),
-        }
     }
+    used
+}
 
+/// What people have to be asked about, although it's not the very same row and
+/// column: one side removed something, and the other did more with it.
+struct Ask<'a> {
+    /// Accounts one side removed and somebody used on the other
+    accounts: HashSet<String>,
+    families: &'a Families,
+}
+
+impl Ask<'_> {
     /// Make conflicts of them. diffy-duck doesn't see those by itself.
     fn mark(&self, report: &mut Diff3Report) {
         let mut added = 0;
@@ -782,29 +781,26 @@ impl Ask {
                         table.summary.conflicts += 1;
                     }
                     // A transaction one side deleted or split, and the other changed
-                    Diff3RowChange::Modified { column_changes, .. }
-                        if table.table.name == "sys_transactions" =>
+                    Diff3RowChange::Modified {
+                        key,
+                        column_changes,
+                    } if table.table.name == "sys_transactions"
+                        && self.families.asks_about(&text(key, "transaction_id")) =>
                     {
-                        let by_hand = |by: Side| {
-                            column_changes.iter().any(|c| {
-                                (c.origin == only(by) || c.origin == Origin::Conflict)
-                                    && !is_bookkeeping(&table.table, &c.column)
-                            })
+                        let by = |origin| column_changes.iter().all(|c| c.origin == origin);
+                        let count = match (by(Origin::OnlyA), by(Origin::OnlyB)) {
+                            (true, _) => &mut table.summary.modified_a,
+                            (_, true) => &mut table.summary.modified_b,
+                            _ => &mut table.summary.modified_both,
                         };
-                        let deleted = column_changes.iter().position(|c| {
-                            c.column == "deleted_at"
-                                && match c.origin {
-                                    Origin::OnlyA => !c.a_value.is_null() && by_hand(Side::B),
-                                    Origin::OnlyB => !c.b_value.is_null() && by_hand(Side::A),
-                                    _ => false,
-                                }
-                        });
-                        if let Some(deleted) = deleted {
-                            if !column_changes.iter().any(|c| c.origin == Origin::Conflict) {
-                                table.summary.modified_both -= 1;
+                        let asks = column_changes.iter().any(|c| c.origin == Origin::Conflict);
+                        let deleted = column_changes.iter_mut().find(|c| c.column == "deleted_at");
+                        if let Some(deleted) = deleted.filter(|c| c.a_value != c.b_value) {
+                            if !asks {
+                                *count -= 1;
                                 table.summary.conflicts += 1;
                             }
-                            column_changes[deleted].origin = Origin::Conflict;
+                            deleted.origin = Origin::Conflict;
                         }
                     }
                     _ => {}
@@ -830,9 +826,7 @@ impl Ask {
             } => {
                 // Deleted on both, only not at the same moment
                 if table.name == "sys_transactions" && change.column == "deleted_at" {
-                    let both = !change.a_value.is_null() && !change.b_value.is_null();
-                    let split = self.split.contains(&text(key, "transaction_id"));
-                    return (both && !split)
+                    return (!self.families.asks_about(&text(key, "transaction_id")))
                         .then(|| newer(Some(&change.a_value), Some(&change.b_value)));
                 }
                 if !is_bookkeeping(table, &change.column) {
@@ -850,11 +844,8 @@ impl Ask {
                 }))
             }
             Diff3Conflict::Added { a, b } => {
-                // Both split it, each in their own way
-                let split = table.name == "sys_transactions"
-                    && a.get("deleted_at") != b.get("deleted_at")
-                    && self.split.contains(&text(a, "transaction_id"));
-                if split {
+                let transaction = table.name == "sys_transactions";
+                if transaction && self.families.asks_about(&text(a, "transaction_id")) {
                     return None;
                 }
                 let same = table.name == "sys_holding_snapshots" || !changed_by_hand(table, a, b);
@@ -894,20 +885,6 @@ fn only(side: Side) -> Origin {
     }
 }
 
-/// Transactions that either side split
-fn parents(report: &Diff3Report) -> HashSet<String> {
-    let tables = report.tables.iter();
-    tables
-        .filter(|t| t.table.name == "sys_transactions")
-        .flat_map(|t| &t.changes)
-        .filter_map(|change| match change {
-            Diff3RowChange::Added { row, .. } => Some(text(row, "parent_transaction_id")),
-            _ => None,
-        })
-        .filter(|id| !id.is_empty())
-        .collect()
-}
-
 /// Accounts one side removed, with who did
 fn removed_accounts(report: &Diff3Report) -> HashMap<String, (Side, bool)> {
     let tables = report.tables.iter();
@@ -931,17 +908,14 @@ fn removed_accounts(report: &Diff3Report) -> HashMap<String, (Side, bool)> {
 
 /// Some rows only make sense together. Without an account there can't be its
 /// transactions, and a split transaction would count twice if its parts did too. So
-/// whoever wins one of them wins the others as well.
-fn keep_together(report: &mut Diff3Report, parts: &HashMap<String, String>, winner: Option<Side>) {
-    let whole = |row: &Row| {
-        let id = text(row, "transaction_id");
-        let parent = text(row, "parent_transaction_id");
-        match parts.get(&id) {
-            Some(whole) => whole.clone(),
-            None if !parent.is_empty() => parent,
-            None => id,
-        }
-    };
+/// whoever wins one of them wins the others as well. Returns what somebody decided, by the
+/// original transaction.
+fn keep_together(
+    report: &mut Diff3Report,
+    families: &Families,
+    winner: Option<Side>,
+) -> HashSet<String> {
+    let whole = |row: &Row| families.whole(row);
     let accounts = removed_accounts(report);
     let decided: HashSet<String> = report
         .tables
@@ -949,13 +923,6 @@ fn keep_together(report: &mut Diff3Report, parts: &HashMap<String, String>, winn
         .filter(|t| t.table.name == "sys_transactions")
         .flat_map(|t| &t.changes)
         .filter_map(|change| match change {
-            Diff3RowChange::Modified {
-                key,
-                column_changes,
-            } => column_changes
-                .iter()
-                .any(|c| c.column == "deleted_at" && c.origin == Origin::Conflict)
-                .then(|| whole(key)),
             Diff3RowChange::Added {
                 row,
                 origin: Origin::Conflict,
@@ -968,6 +935,7 @@ fn keep_together(report: &mut Diff3Report, parts: &HashMap<String, String>, winn
             } => Some(whole(row)),
             _ => None,
         })
+        .chain(families.undecided().cloned())
         .collect();
 
     for table in &mut report.tables {
@@ -1011,6 +979,7 @@ fn keep_together(report: &mut Diff3Report, parts: &HashMap<String, String>, winn
             !(transactions && winner.is_some_and(lost))
         });
     }
+    decided
 }
 
 #[cfg(test)]

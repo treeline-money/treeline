@@ -663,7 +663,7 @@ def merge(bank, base, mine, theirs, restored, winner=None, files=True):
                         disputed_families.add(m.get("parent") or i)
                     result[table][i] = t if m is None or (t and winner == "theirs") else m
                 elif m or t:
-                    if used_by_hand(table, m or t, b):
+                    if used_by_hand(table, m or t, b) or (i in split_now and (m or t)["deleted"] != b["deleted"]):
                         questions.append(f"{table}: one side removed {short(b)}, the other changed it")
                         if table == "transactions":
                             disputed_families.add(family_of(b))

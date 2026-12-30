@@ -1,0 +1,35 @@
+name: Proofs
+
+# What's promised about merging is proven in Lean, for the same file that the app uses. See
+# core/proofs. That only changes along with these files.
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/proofs.yml'
+      - 'core/proofs/**'
+      - 'core/src/services/merge/together.rs'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/proofs.yml'
+      - 'core/proofs/**'
+      - 'core/src/services/merge/together.rs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check the proofs
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Lean's version manager
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Check
+        run: core/proofs/check.sh

@@ -1,0 +1,11 @@
+# Only for the translation to Lean: exactly the file that the app uses
+[package]
+name = "together"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "../src/services/merge/together.rs"
+
+[workspace]

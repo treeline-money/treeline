@@ -1,0 +1,12 @@
+name = "proofs"
+defaultTargets = ["Proof"]
+
+[[require]]
+name = "aeneas"
+path = "tools/backends/lean"
+
+[[lean_lib]]
+name = "Together"
+
+[[lean_lib]]
+name = "Proof"

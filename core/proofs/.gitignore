@@ -1,0 +1,9 @@
+# What check.sh downloads and makes
+/tools
+/target
+/.lake
+/Cargo.lock
+/Together.lean
+/together.llbc
+/lake-manifest.json
+/proof.txt
