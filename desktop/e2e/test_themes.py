@@ -74,3 +74,14 @@ def test_in_settings(app):
     click(driver, ".theme-option", "Like the system")
     wait_until("the system's", lambda: saved(app) == "system" and page(driver) in ("#1a1a19", "#f5f5f4"))
     close_settings(driver)
+
+
+def test_nothing_is_loaded_from_the_internet(app):
+    """Not even a font: whoever it comes from would know that somebody uses Treeline."""
+    app.restart()
+    wait_for(app.driver, ".statusbar-right")
+    loaded = "return [...document.fonts].some(f => f.family.includes('Outfit') && f.status === 'loaded')"
+    wait_until("the font of Treeline's name", lambda: app.driver.execute_script(loaded))
+    came_from = app.driver.execute_script(
+        "return performance.getEntriesByType('resource').map(r => r.name).filter(n => !new URL(n).hostname.endsWith('localhost'))")
+    assert came_from == []
