@@ -1,12 +1,14 @@
 """Plugins: their numbers, and that nothing is lost by accident. Goals and currencies have tests of their own."""
 
 import datetime as dt
+import time
 
 import pytest
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 
 import plugin_data
+from test_accounts import fill_form
 from helpers import click, click_button, fill, navigate_to, press, screenshot, wait_for, wait_gone, wait_text, wait_until
 
 SEED = {"plugins": ["budget", "subscriptions", "cashflow", "emergency-fund", "net-worth"]}
@@ -82,25 +84,31 @@ def rows(app, table):
 
 # Emergency fund
 
+def untagged(app):
+    return app.query(f"""SELECT sum(-amount)::DOUBLE FROM transactions WHERE amount < 0 AND tags IS NULL
+        AND transaction_date >= '{plugin_data.month(6)}' AND transaction_date < '{plugin_data.month(0)}'""")[0][0]
+
+
 def test_expenses_are_those_of_whole_months(app):
     """5,000 in six months, also the one without any. This month isn't over yet."""
     navigate_to(app.driver, "emergency-fund")
     wait_text(app.driver, ".calc-panel", "Monthly Expenses")
     screenshot(app.driver, "plugin-emergency-fund")
     five = 5 * 1000 + 100  # and the shoes
-    subscriptions = [r for r in app.query(f"""SELECT sum(-amount)::DOUBLE FROM transactions WHERE amount < 0 AND tags IS NULL
-        AND transaction_date >= '{plugin_data.month(6)}' AND transaction_date < '{plugin_data.month(0)}'""")][0][0]
-    expected = f"${(five + subscriptions) / 6:,.2f}/mo"
+    expected = f"${(five + untagged(app)) / 6:,.2f}/mo"
     assert expected in text(app.driver, ".emergency-fund-view")
 
 
 def test_without_a_tag_the_rest_still_counts(app):
+    """Also what has no tags at all: SQL doesn't know whether "rent" is in nothing."""
     driver = app.driver
-    before = text(driver, ".calc-panel:nth-child(2) .panel-total")
+    total = ".calc-panel:nth-child(2) .panel-total"
+    before = text(driver, total)
     click(driver, ".expense-row-main", "rent")
-    wait_until("less", lambda: text(driver, ".calc-panel:nth-child(2) .panel-total") != before)
-    assert text(driver, ".calc-panel:nth-child(2) .panel-total") != "$0.00/mo"
-    assert "$16.67" not in text(driver, ".calc-panel:nth-child(2) .panel-total"), "Not only the shoes"
+    wait_until("less", lambda: text(driver, total) != before)
+    print("WITHOUT RENT", text(driver, total))
+    rest = 100 + untagged(app)
+    assert text(driver, total) == f"${rest / 6:,.2f}/mo"
 
 
 def test_two_clicks_in_a_row_both_count(app):
@@ -203,18 +211,23 @@ def test_a_refund_makes_the_total_less(app):
 
 
 def test_new_data_doesnt_go_to_another_month(app):
-    """It's looking at last month. Tagging something makes every plugin load its data again."""
+    """It's looking at last month. Every plugin loads its data again after a new account, or a sync."""
     driver = app.driver
-    navigate_to(driver, "transactions")
-    row = wait_text(driver, '[role="option"]', "Coffee")
-    row.find_element(By.CSS_SELECTOR, ".add-tag-placeholder").click()
-    fill(driver, ".inline-row-editor input", "fun")
-    press(driver, Keys.ENTER)
-    wait_text(driver, ".row-tags .tag", "fun")
+    last_month = f"{plugin_data.month(1):%b %Y}"
     navigate_to(driver, "budget")
+    wait_until("a month", lambda: text(driver, ".budget-view .current-month"))
+    if text(driver, ".current-month") != last_month:
+        click(driver, ".month-nav .nav-btn")
     wait_text(driver, ".row-name", "Clothes")
-    month = plugin_data.month(1)
-    assert text(driver, ".current-month") == f"{month:%b %Y}"
+    navigate_to(driver, "accounts")
+    click_button(driver, "+ Add Account")
+    fill_form(driver, "Checking or savings", name="Piggy bank", balance="5")
+    click(driver, ".form-actions .btn-primary")
+    wait_text(driver, ".detail-name", "Piggy bank")
+    navigate_to(driver, "budget")
+    time.sleep(2)  # Long enough to go wrong
+    assert text(driver, ".current-month") == last_month
+    wait_text(driver, ".row-name", "Clothes")
 
 
 def test_only_whats_changed_is_written(app):
