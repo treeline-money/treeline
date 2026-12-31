@@ -105,7 +105,7 @@
 
 .tl-btn-danger {
   background: var(--accent-danger);
-  color: white;
+  color: var(--on-danger, white);
 }
 
 .tl-btn-danger:hover:not(:disabled) {
@@ -289,17 +289,17 @@
 }
 
 .tl-badge-success {
-  background: rgba(63, 185, 80, 0.15);
+  background: color-mix(in srgb, var(--accent-success) 15%, transparent);
   color: var(--accent-success);
 }
 
 .tl-badge-warning {
-  background: rgba(210, 153, 34, 0.15);
+  background: color-mix(in srgb, var(--accent-warning) 15%, transparent);
   color: var(--accent-warning);
 }
 
 .tl-badge-danger {
-  background: rgba(248, 81, 73, 0.15);
+  background: color-mix(in srgb, var(--accent-danger) 15%, transparent);
   color: var(--accent-danger);
 }
 

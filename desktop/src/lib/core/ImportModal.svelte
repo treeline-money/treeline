@@ -1175,14 +1175,14 @@
     align-items: flex-start;
     gap: var(--spacing-md);
     padding: var(--spacing-md);
-    background: rgba(251, 191, 36, 0.15);
-    border: 1px solid rgba(251, 191, 36, 0.4);
+    background: color-mix(in srgb, var(--accent-warning) 15%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent-warning) 40%, transparent);
     border-radius: 6px;
     color: var(--text-primary);
   }
 
   .warning-icon {
-    color: rgb(251, 191, 36);
+    color: var(--accent-warning);
     flex-shrink: 0;
     margin-top: 2px;
   }
@@ -1201,8 +1201,8 @@
 
   .import-error {
     padding: var(--spacing-md);
-    background: rgba(239, 68, 68, 0.15);
-    border: 1px solid rgba(239, 68, 68, 0.4);
+    background: color-mix(in srgb, var(--accent-danger) 15%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent-danger) 40%, transparent);
     border-radius: 6px;
     font-size: 13px;
   }
@@ -1294,7 +1294,7 @@
 
   .account-option.selected {
     border-color: var(--accent-primary);
-    background: rgba(99, 102, 241, 0.1);
+    background: color-mix(in srgb, var(--accent-primary) 10%, transparent);
   }
 
   .account-option.create-new {
@@ -1322,13 +1322,13 @@
     letter-spacing: 0.5px;
     padding: 3px 8px;
     border-radius: 4px;
-    background: rgba(34, 197, 94, 0.15);
+    background: color-mix(in srgb, var(--accent-success) 15%, transparent);
     color: var(--accent-success, #22c55e);
     flex-shrink: 0;
   }
 
   .account-classification.liability {
-    background: rgba(239, 68, 68, 0.15);
+    background: color-mix(in srgb, var(--accent-danger) 15%, transparent);
     color: var(--accent-danger, #ef4444);
   }
 
@@ -1417,12 +1417,12 @@
     letter-spacing: 0.5px;
     padding: 2px 6px;
     border-radius: 3px;
-    background: rgba(34, 197, 94, 0.15);
+    background: color-mix(in srgb, var(--accent-success) 15%, transparent);
     color: var(--accent-success, #22c55e);
   }
 
   .context-classification.liability {
-    background: rgba(239, 68, 68, 0.15);
+    background: color-mix(in srgb, var(--accent-danger) 15%, transparent);
     color: var(--accent-danger, #ef4444);
   }
 
@@ -1584,9 +1584,9 @@
     color: var(--text-muted);
     margin: var(--spacing-sm) 0 0 0;
     padding: var(--spacing-xs) var(--spacing-sm);
-    background: rgba(251, 191, 36, 0.1);
+    background: color-mix(in srgb, var(--accent-warning) 10%, transparent);
     border-radius: 4px;
-    border-left: 2px solid rgba(251, 191, 36, 0.5);
+    border-left: 2px solid color-mix(in srgb, var(--accent-warning) 50%, transparent);
   }
 
   .balance-inputs {
@@ -1986,7 +1986,7 @@
     width: 40px;
     height: 40px;
     background: var(--accent-success, #22c55e);
-    color: white;
+    color: var(--on-success, white);
     border-radius: 50%;
     display: flex;
     align-items: center;
@@ -2121,7 +2121,7 @@
     background: var(--accent-primary);
     border: none;
     border-radius: 4px;
-    color: white;
+    color: var(--on-accent, white);
     font-size: 13px;
     font-weight: 500;
     cursor: pointer;

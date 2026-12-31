@@ -736,40 +736,15 @@ struct ThemeDefinition {
     variables: std::collections::HashMap<String, String>,
 }
 
-/// Default themes embedded at compile time
-const DEFAULT_THEMES: &[(&str, &str)] = &[
-    ("dark.json", include_str!("../themes/dark.json")),
-    ("light.json", include_str!("../themes/light.json")),
-];
-
-/// Ensure default themes exist in ~/.treeline/themes/
-fn ensure_default_themes(themes_dir: &std::path::Path) -> Result<(), String> {
-    fs::create_dir_all(themes_dir)
-        .map_err(|e| format!("Failed to create themes directory: {}", e))?;
-
-    // Only write defaults if folder is empty
-    let is_empty = fs::read_dir(themes_dir)
-        .map(|mut entries| entries.next().is_none())
-        .unwrap_or(true);
-
-    if is_empty {
-        for (name, content) in DEFAULT_THEMES {
-            fs::write(themes_dir.join(name), content)
-                .map_err(|e| format!("Failed to write default theme {}: {}", name, e))?;
-        }
-    }
-
-    Ok(())
-}
-
-/// List all available themes from ~/.treeline/themes/
+/// The themes in ~/.treeline/themes/. Those that come with Treeline are in the app itself
+/// (`desktop/src/lib/sdk/themes.ts`).
 #[tauri::command]
 fn list_themes() -> Result<Vec<ThemeDefinition>, String> {
     let treeline_dir = get_treeline_dir()?;
     let themes_dir = treeline_dir.join("themes");
 
-    // Ensure default themes exist
-    ensure_default_themes(&themes_dir)?;
+    fs::create_dir_all(&themes_dir)
+        .map_err(|e| format!("Failed to create themes directory: {}", e))?;
 
     let mut themes = Vec::new();
 

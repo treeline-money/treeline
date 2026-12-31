@@ -86,7 +86,7 @@ section.section {
 
 .btn.primary {
   background: var(--accent-primary);
-  color: white;
+  color: var(--on-accent, white);
 }
 
 .btn.primary:hover:not(:disabled) {
@@ -111,7 +111,7 @@ section.section {
 
 .btn.danger {
   background: var(--text-negative, #ef4444);
-  color: white;
+  color: var(--on-danger, white);
 }
 
 .btn:disabled {
@@ -306,7 +306,7 @@ section.section {
   align-items: center;
   gap: var(--spacing-sm);
   color: var(--accent-warning, #f59e0b);
-  background: rgba(245, 158, 11, 0.1);
+  background: color-mix(in srgb, var(--accent-warning) 10%, transparent);
   padding: var(--spacing-md);
   border-radius: 6px;
 }
@@ -315,8 +315,8 @@ section.section {
   display: flex;
   gap: var(--spacing-md);
   padding: var(--spacing-lg);
-  background: linear-gradient(135deg, rgba(180, 83, 9, 0.1) 0%, rgba(217, 119, 6, 0.1) 100%);
-  border: 1px solid rgba(217, 119, 6, 0.3);
+  background: linear-gradient(135deg, rgba(180, 83, 9, 0.1) 0%, color-mix(in srgb, var(--accent-warning) 10%, transparent) 100%);
+  border: 1px solid color-mix(in srgb, var(--accent-warning) 30%, transparent);
   border-radius: 8px;
 }
 
@@ -324,14 +324,14 @@ section.section {
   display: flex;
   align-items: flex-start;
   flex-shrink: 0;
-  color: #d97706;
+  color: var(--accent-warning);
 }
 
 .demo-mode-notice .notice-content h4 {
   margin: 0 0 var(--spacing-xs) 0;
   font-size: 14px;
   font-weight: 600;
-  color: #d97706;
+  color: var(--accent-warning);
 }
 
 .demo-mode-notice .notice-content p {

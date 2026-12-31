@@ -190,7 +190,7 @@
 
   .form-error {
     padding: var(--spacing-sm) var(--spacing-md);
-    background: rgba(239, 68, 68, 0.1);
+    background: color-mix(in srgb, var(--accent-danger) 10%, transparent);
     border: 1px solid var(--accent-danger, #ef4444);
     border-radius: 4px;
     color: var(--accent-danger, #ef4444);
@@ -278,7 +278,7 @@
 
   .toggle-btn.active {
     background: var(--accent-primary);
-    color: white;
+    color: var(--on-accent, white);
     font-weight: 500;
   }
 

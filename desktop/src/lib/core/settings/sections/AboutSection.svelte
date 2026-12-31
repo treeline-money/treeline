@@ -324,8 +324,8 @@
 
   /* Update card styles */
   .update-card {
-    background: linear-gradient(135deg, rgba(37, 99, 235, 0.1) 0%, rgba(59, 130, 246, 0.1) 100%);
-    border: 1px solid rgba(59, 130, 246, 0.3);
+    background: linear-gradient(135deg, rgba(37, 99, 235, 0.1) 0%, color-mix(in srgb, var(--accent-primary) 10%, transparent) 100%);
+    border: 1px solid color-mix(in srgb, var(--accent-primary) 30%, transparent);
     border-radius: 8px;
     padding: var(--spacing-md);
   }

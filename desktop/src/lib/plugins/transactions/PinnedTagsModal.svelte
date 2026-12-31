@@ -215,7 +215,7 @@
     align-items: center;
     justify-content: center;
     background: var(--accent-primary);
-    color: white;
+    color: var(--on-accent, white);
     border-radius: 3px;
     font-size: 11px;
     font-weight: 600;
@@ -285,7 +285,7 @@
     justify-content: center;
     width: 36px;
     background: var(--accent-primary);
-    color: white;
+    color: var(--on-accent, white);
     border: none;
     border-radius: 4px;
     cursor: pointer;

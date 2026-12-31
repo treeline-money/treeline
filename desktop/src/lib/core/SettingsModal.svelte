@@ -507,14 +507,9 @@
 
   async function handleThemeChange(theme: AppSettings["theme"]) {
     if (!settings) return;
-    await setAppSetting("theme", theme);
     settings.app.theme = theme;
-    if (theme === "system") {
-      const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-      themeManager.setTheme(prefersDark ? "dark" : "light");
-    } else {
-      themeManager.setTheme(theme);
-    }
+    if (theme === "system") themeManager.followSystem();
+    else themeManager.setTheme(theme);
   }
 
   async function handleAutoUpdateChange(enabled: boolean) {

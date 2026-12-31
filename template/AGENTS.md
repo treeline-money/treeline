@@ -196,7 +196,8 @@ var(--bg-secondary)     /* Cards, sections */
 var(--text-primary)     /* Main text */
 var(--text-muted)       /* Labels */
 var(--border-primary)   /* Borders */
-var(--accent-primary)   /* Accent (green) */
+var(--accent-primary)   /* Accent */
+var(--on-accent, white) /* Text on the accent */
 var(--color-positive)   /* Income */
 var(--color-negative)   /* Expense */
 var(--font-mono)        /* Monospace font */

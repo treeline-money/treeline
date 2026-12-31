@@ -854,7 +854,7 @@
 
   .error-bar {
     padding: var(--spacing-sm) var(--spacing-md);
-    background: rgba(239, 68, 68, 0.1);
+    background: color-mix(in srgb, var(--accent-danger) 10%, transparent);
     border-radius: 4px;
     color: var(--accent-danger, #ef4444);
     font-size: 12px;
@@ -1027,7 +1027,7 @@
   .rule-tag {
     padding: 2px 8px;
     background: var(--accent-primary);
-    color: white;
+    color: var(--on-accent, white);
     border-radius: 4px;
     font-size: 11px;
     font-weight: 500;
@@ -1045,7 +1045,7 @@
   }
 
   .delete-btn:hover {
-    background: rgba(239, 68, 68, 0.1);
+    background: color-mix(in srgb, var(--accent-danger) 10%, transparent);
     color: var(--accent-danger, #ef4444);
   }
 
@@ -1277,7 +1277,7 @@
     width: 18px;
     height: 18px;
     background: var(--accent-danger, #ef4444);
-    color: white;
+    color: var(--on-danger, white);
     font-size: 12px;
     font-weight: 700;
     border-radius: 50%;

@@ -314,7 +314,7 @@
     padding: 0 5px;
     font-size: 10px;
     font-weight: 600;
-    color: white;
+    color: var(--on-accent, white);
     background: var(--accent-primary);
     border-radius: 9px;
     font-family: var(--font-mono);

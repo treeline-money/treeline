@@ -232,7 +232,7 @@
   .lookback-chip.active {
     background: var(--accent-primary);
     border-color: var(--accent-primary);
-    color: white;
+    color: var(--on-accent, white);
   }
 
   .lookback-chip:disabled {

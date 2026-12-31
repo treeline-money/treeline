@@ -83,15 +83,15 @@
     align-items: center;
     gap: var(--spacing-sm);
     padding: var(--spacing-sm) var(--spacing-md);
-    background: rgba(34, 197, 94, 0.1);
-    border: 1px solid rgba(34, 197, 94, 0.3);
+    background: color-mix(in srgb, var(--accent-success) 10%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent-success) 30%, transparent);
     border-radius: 6px;
     font-size: 12px;
     color: var(--text-secondary);
   }
 
   .dev-mode-active :global(svg) {
-    color: #22c55e;
+    color: var(--accent-success);
     flex-shrink: 0;
   }
 

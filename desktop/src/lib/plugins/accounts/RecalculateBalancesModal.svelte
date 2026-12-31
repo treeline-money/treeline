@@ -385,8 +385,8 @@
 
   .error-message {
     padding: var(--spacing-sm) var(--spacing-md);
-    background: rgba(239, 68, 68, 0.15);
-    border: 1px solid rgba(239, 68, 68, 0.4);
+    background: color-mix(in srgb, var(--accent-danger) 15%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent-danger) 40%, transparent);
     border-radius: 4px;
     color: var(--accent-danger, #ef4444);
     font-size: 13px;

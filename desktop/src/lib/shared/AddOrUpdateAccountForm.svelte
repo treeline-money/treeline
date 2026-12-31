@@ -356,7 +356,7 @@
     background: var(--accent-primary);
     border: 1px solid var(--accent-primary);
     border-radius: 6px;
-    color: white;
+    color: var(--on-accent, white);
     font-size: 13px;
     font-weight: 500;
     cursor: pointer;

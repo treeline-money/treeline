@@ -2761,7 +2761,7 @@
     font-weight: 500;
     color: var(--accent-warning, #f59e0b);
     padding: 2px 8px;
-    background: rgba(245, 158, 11, 0.1);
+    background: color-mix(in srgb, var(--accent-warning) 10%, transparent);
     border-radius: 10px;
   }
 
@@ -2770,7 +2770,7 @@
     font-weight: 500;
     color: var(--accent-success, #22c55e);
     padding: 2px 8px;
-    background: rgba(34, 197, 94, 0.1);
+    background: color-mix(in srgb, var(--accent-success) 10%, transparent);
     border-radius: 10px;
   }
 
@@ -2789,7 +2789,7 @@
 
   .search-container:focus-within {
     border-color: var(--accent-primary);
-    box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.1);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-primary) 10%, transparent);
   }
 
   .search-icon {
@@ -2885,7 +2885,7 @@
   }
 
   .filter-toggle.active .toggle-label {
-    color: white;
+    color: var(--on-accent, white);
   }
 
   /* Manage rules button */
@@ -2905,7 +2905,7 @@
 
   .manage-rules-btn:hover {
     border-color: var(--accent-warning);
-    background: rgba(245, 158, 11, 0.1);
+    background: color-mix(in srgb, var(--accent-warning) 10%, transparent);
   }
 
   /* Account filter dropdown */
@@ -3079,7 +3079,7 @@
   .error-bar {
     padding: var(--spacing-sm) var(--spacing-lg);
     background: var(--accent-danger);
-    color: white;
+    color: var(--on-danger, white);
     font-size: 12px;
   }
 
@@ -3191,7 +3191,7 @@
     height: 24px;
     padding: 0 6px;
     background: var(--accent-primary);
-    color: white;
+    color: var(--on-accent, white);
     font-size: 13px;
     font-weight: 700;
     border-radius: 12px;
@@ -3219,7 +3219,7 @@
   .selection-actions .btn.danger {
     background: var(--accent-danger, #ef4444);
     border: none;
-    color: white;
+    color: var(--on-danger, white);
   }
 
   .selection-actions .btn.danger:hover {
@@ -3526,7 +3526,7 @@
     align-items: center;
     gap: 3px;
     padding: 2px 6px;
-    background: rgba(245, 158, 11, 0.15);
+    background: color-mix(in srgb, var(--accent-warning) 15%, transparent);
     color: var(--accent-warning);
     border-radius: 3px;
     font-size: 10px;
@@ -3576,7 +3576,7 @@
   .empty-state .btn.primary {
     background: var(--accent-primary);
     border: none;
-    color: white;
+    color: var(--on-accent, white);
   }
 
   .empty-state .btn.primary:hover {
@@ -3765,7 +3765,7 @@
   .add-tag-placeholder:hover {
     border-color: var(--accent-primary);
     color: var(--accent-primary);
-    background: rgba(99, 102, 241, 0.05);
+    background: color-mix(in srgb, var(--accent-primary) 5%, transparent);
   }
 
   /* Add tag button for rows with existing tags */
@@ -3794,7 +3794,7 @@
   .add-tag-btn:hover {
     border-color: var(--accent-primary);
     color: var(--accent-primary);
-    background: rgba(99, 102, 241, 0.1);
+    background: color-mix(in srgb, var(--accent-primary) 10%, transparent);
     opacity: 1;
   }
 

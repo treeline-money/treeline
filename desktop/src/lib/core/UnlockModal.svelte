@@ -155,7 +155,7 @@
   }
 
   .error-message {
-    background: rgba(239, 68, 68, 0.1);
+    background: color-mix(in srgb, var(--accent-danger) 10%, transparent);
     border: 1px solid var(--accent-danger, #ef4444);
     color: var(--accent-danger, #ef4444);
     padding: var(--spacing-sm) var(--spacing-md);

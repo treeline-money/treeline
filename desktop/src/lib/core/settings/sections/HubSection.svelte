@@ -221,20 +221,20 @@
   }
   .status-dot.ok {
     background: var(--accent-success, #22c55e);
-    box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-success) 18%, transparent);
   }
   .status-dot.active {
     background: var(--accent-primary);
-    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.2);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-primary) 20%, transparent);
     animation: pulse 1.4s ease-in-out infinite;
   }
   .status-dot.warn {
     background: var(--accent-warning, #f59e0b);
-    box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.2);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-warning) 20%, transparent);
   }
   .status-dot.error {
     background: var(--accent-danger, #dc2626);
-    box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.2);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-danger) 20%, transparent);
   }
   .status-dot.neutral {
     background: var(--text-muted);

@@ -4,10 +4,11 @@
   import StatusBarActivity from "./StatusBarActivity.svelte";
   import HubWatchStatus from "./HubWatchStatus.svelte";
   import HubConflictModal from "./HubConflictModal.svelte";
+  import ThemePicker from "./ThemePicker.svelte";
 
   let statusBarItems = $state<StatusBarItem[]>(registry.statusBarItems);
-  let currentTheme = $state(themeManager.current);
-  let availableThemes = $state(themeManager.getAvailableThemes());
+  let themeName = $state("");
+  let choosingTheme = $state(false);
 
   $effect(() => {
     return registry.subscribe(() => {
@@ -16,26 +17,13 @@
   });
 
   $effect(() => {
-    return themeManager.subscribe((themeId) => {
-      currentTheme = themeId;
-      // Refresh available themes in case they changed
-      availableThemes = themeManager.getAvailableThemes();
+    return themeManager.subscribe((id) => {
+      themeName = themeManager.getAvailableThemes().find((t) => t.id === id)?.name ?? id;
     });
   });
 
   let leftItems = $derived(statusBarItems.filter((i) => i.position === "left"));
   let rightItems = $derived(statusBarItems.filter((i) => i.position === "right"));
-
-  let currentThemeName = $derived(
-    availableThemes.find((t) => t.id === currentTheme)?.name ?? currentTheme
-  );
-
-  function cycleTheme() {
-    const themeIds = availableThemes.map((t) => t.id);
-    const currentIndex = themeIds.indexOf(currentTheme);
-    const nextIndex = (currentIndex + 1) % themeIds.length;
-    themeManager.setTheme(themeIds[nextIndex]);
-  }
 
   let conflictModalOpen = $state(false);
 
@@ -62,13 +50,22 @@
       <item.component />
     {/each}
 
-    <!-- Built-in theme toggle -->
-    <button class="statusbar-item" onclick={cycleTheme} title="Change theme">
+    <button
+      class="statusbar-item"
+      onclick={() => (choosingTheme = !choosingTheme)}
+      title="Change theme"
+      aria-haspopup="listbox"
+      aria-expanded={choosingTheme}
+    >
       <span class="item-icon">◐</span>
-      <span class="item-text">{currentThemeName}</span>
+      <span class="item-text">{themeName}</span>
     </button>
   </div>
 </footer>
+
+{#if choosingTheme}
+  <ThemePicker onclose={() => (choosingTheme = false)} />
+{/if}
 
 <HubConflictModal isOpen={conflictModalOpen} onClose={() => (conflictModalOpen = false)} />
 

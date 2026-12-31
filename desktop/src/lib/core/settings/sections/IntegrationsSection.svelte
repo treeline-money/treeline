@@ -771,7 +771,7 @@
   }
 
   .institution-status.warning {
-    color: #efb444;
+    color: var(--accent-warning);
   }
 
   .institution-accounts {
@@ -784,7 +784,7 @@
   }
 
   .institution-group.has-warning .institution-accounts {
-    border-left-color: #efb444;
+    border-left-color: var(--accent-warning);
   }
 
   .account-item {
@@ -823,7 +823,7 @@
   .account-currency {
     font-size: 10px;
     color: var(--accent-primary);
-    background: rgba(59, 130, 246, 0.1);
+    background: color-mix(in srgb, var(--accent-primary) 10%, transparent);
     padding: 2px 5px;
     border-radius: 3px;
     flex-shrink: 0;
@@ -858,17 +858,17 @@
 
   .segmented-toggle .toggle-option.active {
     background: var(--accent-primary);
-    color: white;
+    color: var(--on-accent, white);
   }
 
   .segmented-toggle .toggle-option.active:last-child {
     background: var(--text-muted);
-    color: white;
+    color: var(--bg-primary);
   }
 
   .connection-warnings {
-    background: rgba(239, 180, 68, 0.1);
-    border: 1px solid rgba(239, 180, 68, 0.3);
+    background: color-mix(in srgb, var(--accent-warning) 10%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent-warning) 30%, transparent);
     border-radius: 4px;
     padding: var(--spacing-sm);
     margin-top: var(--spacing-sm);
@@ -882,7 +882,7 @@
   }
 
   .warning-icon {
-    color: #efb444;
+    color: var(--accent-warning);
     font-weight: bold;
     flex-shrink: 0;
   }

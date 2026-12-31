@@ -602,7 +602,7 @@
     font-size: 13px;
     margin: 0 0 var(--spacing-md) 0;
     padding: var(--spacing-sm) var(--spacing-md);
-    background: rgba(245, 158, 11, 0.1);
+    background: color-mix(in srgb, var(--accent-warning) 10%, transparent);
     border-radius: 4px;
   }
 
@@ -610,7 +610,7 @@
     color: var(--accent-danger, #ef4444);
     font-size: 12px;
     padding: var(--spacing-sm) var(--spacing-md);
-    background: rgba(239, 68, 68, 0.1);
+    background: color-mix(in srgb, var(--accent-danger) 10%, transparent);
     border: 1px solid var(--accent-danger, #ef4444);
     border-radius: 4px;
     margin-bottom: var(--spacing-md);

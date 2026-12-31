@@ -221,7 +221,7 @@
   }
 
   .split-summary.error {
-    background: rgba(239, 68, 68, 0.1);
+    background: color-mix(in srgb, var(--accent-danger) 10%, transparent);
     color: var(--accent-danger, #ef4444);
   }
 </style>
