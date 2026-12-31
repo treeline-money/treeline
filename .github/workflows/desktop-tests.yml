@@ -119,6 +119,11 @@ jobs:
         working-directory: desktop
         run: npm run check
 
+      - name: Test themes
+        if: ${{ !inputs.live }}
+        working-directory: desktop
+        run: npm test
+
       - name: Build frontend
         working-directory: desktop
         run: npm run build

@@ -29,6 +29,7 @@ import http.server
 import json
 import os
 import random
+import re
 import secrets
 import shutil
 import signal
@@ -225,14 +226,14 @@ STATE = """SELECT
  (SELECT coalesce(list(a), []) FROM (SELECT account_id AS id, name, nickname, account_type AS type, classification,
     institution_name AS institution, currency, coalesce(is_manual, false) AS manual, coalesce(lf_id, sf_id) AS lf_id FROM sys_accounts) a)::JSON::VARCHAR,
  (SELECT coalesce(list(b), []) FROM (SELECT snapshot_id AS id, account_id AS account, balance::VARCHAR AS balance,
-    snapshot_time::VARCHAR AS time, source FROM sys_balance_snapshots) b)::JSON::VARCHAR,
+    snapshot_time::VARCHAR AS time, source, created_at::VARCHAR AS created FROM sys_balance_snapshots) b)::JSON::VARCHAR,
  (SELECT coalesce(list(r), []) FROM (SELECT rule_id AS id, name, sql_condition AS condition, tags, enabled
     FROM sys_transactions_rules) r)::JSON::VARCHAR,
  (SELECT coalesce(list(i), []) FROM (SELECT integration_name AS id, integration_settings->'accountSettings' AS accounts
     FROM sys_integrations) i)::JSON::VARCHAR"""
 TABLES = ["transactions", "accounts", "balances", "rules", "banks"]
 # Read, but not compared: when exactly, and whether a rule did it
-LOOSE = {"transactions": {"deleted", "auto", "fingerprint"}, "balances": {"time"}}
+LOOSE = {"transactions": {"deleted", "auto", "fingerprint"}, "balances": {"time", "created"}}
 
 
 def empty():
@@ -756,8 +757,17 @@ class Family:
             place.knows_files = not old or "--preview" in place.tl("query", "--help")
             # Versions before that made everything dollars.
             place.knows_currencies = not old or "--currency " in place.tl("import", "--help")
+            # Until 26.12.3002, every sync saved the balance, also when it was the same.
+            place.saves_again = bool(old) and self.release(old) <= (26, 12, 3002)
         self.last_import = None
         self.home = False  # At the end, when nothing gets interrupted anymore
+
+    def release(self, tl):
+        said = subprocess.run([tl, "--version"], capture_output=True, text=True).stdout
+        number = re.search(r"\b(\d+)\.(\d+)\.(\d+)\b(?!-dev)", said)
+        if not number:
+            raise Wrong(f"--old needs a `tl` that knows its version, this one says {said.strip()!r}")
+        return tuple(map(int, number.groups()))
 
     def note(self, line):
         self.diary.append(f"{self.bank.today} {line}")
@@ -819,7 +829,7 @@ class Family:
     @staticmethod
     def in_order(rows):
         """By what they say. Their ids are different every time."""
-        chance = {"id", "account", "parent", "batch", "fingerprint", "deleted", "time"}
+        chance = {"id", "account", "parent", "batch", "fingerprint", "deleted", "time", "created"}
         return sorted(rows, key=lambda row: json.dumps({k: v for k, v in row.items() if k not in chance}, sort_keys=True))
 
     def by_rules(self, state, row):
@@ -836,7 +846,17 @@ class Family:
                 "date": str(day), "posted": str(day), "tags": [], "deleted": None, "parent": None, "lf_id": None,
                 "batch": None, "fingerprint": None, "auto": False, **more}
 
-    def after_bank_sync(self, state, knows_currencies=True):
+    def says_nothing_new(self, state, account, number):
+        """SimpleFIN says from when a balance is. The same one again isn't saved twice, unless
+        there's another one from that moment by now. Lunch Flow only knows it from now."""
+        if self.bank.provider != "simplefin":
+            return False
+        same_moment = [b for b in state["balances"].values()
+                       if b["account"] == account and b["time"] == f"{self.bank.known_until(number)} 12:00:00"]
+        last = max(same_moment, key=lambda b: b["created"], default=None)
+        return last is not None and last["balance"] == self.bank.balance(number)
+
+    def after_bank_sync(self, state, knows_currencies=True, saves_again=False):
         state = copy.deepcopy(state)
         modes = state["banks"][self.bank.provider]["accounts"]
         numbers = {a["lf_id"]: i for i, a in state["accounts"].items() if a["lf_id"]}
@@ -857,8 +877,9 @@ class Family:
                               currency=self.bank.known_currency(number, before["currency"] if knows_currencies else "USD"))
             if self.bank.is_down(number) and self.bank.provider == "lunchflow":
                 continue
-            state["balances"][f"?{number}"] = {"id": f"?{number}", "account": numbers[number], "source": "sync",
-                                               "balance": self.bank.balance(number), "time": "?"}
+            if saves_again or not self.says_nothing_new(state, numbers[number], number):
+                state["balances"][f"?{number}"] = {"id": f"?{number}", "account": numbers[number], "source": "sync",
+                                                   "balance": self.bank.balance(number), "time": "?"}
             if mode.get("balancesOnly"):
                 continue
             for i, t in self.bank.settled(number).items():
@@ -870,7 +891,7 @@ class Family:
     def bank_sync(self, place):
         if self.bank.provider not in place.books["banks"]:
             return
-        expected = self.after_bank_sync(place.books, place.knows_currencies)
+        expected = self.after_bank_sync(place.books, place.knows_currencies, place.saves_again)
         # An account that's new while its bank has a problem: if this sync is stopped before it
         # has the transactions, SimpleFIN is only asked for them once the bank works again.
         there = {a["lf_id"] for a in place.books["accounts"].values()}
@@ -1464,6 +1485,7 @@ class Family:
     def update(self, place):
         self.note(f"{place.name}: updates to the new version")
         place.old, place.knows_files, place.knows_currencies, place.tl_path = False, True, True, self.tl
+        place.saves_again = False
         if place is self.hub:
             place.server.terminate()
             place.server.wait(30)
