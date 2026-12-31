@@ -2046,6 +2046,27 @@ impl DuckDbRepository {
         })
     }
 
+    /// Those of these balances that say something new. A bank sends the same balance with
+    /// the same time until it has another one, which can take months.
+    pub fn new_balances(&self, snapshots: Vec<BalanceSnapshot>) -> Result<Vec<BalanceSnapshot>> {
+        self.with_connection(|conn| {
+            let mut is_known = conn.prepare(
+                "SELECT coalesce(arg_max(balance, created_at) = ?::DOUBLE::DECIMAL(15, 2), false)
+                 FROM sys_balance_snapshots WHERE account_id = ? AND snapshot_time = ?::TIMESTAMP",
+            )?;
+            let mut new = Vec::new();
+            for snapshot in snapshots {
+                let balance = snapshot.balance.to_string().parse::<f64>()?;
+                let (account, time) = (snapshot.account_id.to_string(), snapshot.snapshot_time);
+                let values = params![balance, account, time.to_string()];
+                if !is_known.query_row(values, |row| row.get::<_, bool>(0))? {
+                    new.push(snapshot);
+                }
+            }
+            Ok(new)
+        })
+    }
+
     pub fn get_balance_snapshots(&self, account_id: Option<&str>) -> Result<Vec<BalanceSnapshot>> {
         self.with_connection(|conn| {
             let mut stmt = conn.prepare(

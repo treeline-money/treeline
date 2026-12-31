@@ -618,6 +618,11 @@ impl SimpleFINClient {
                 "connect",
                 "Unable to connect to SimpleFIN servers; try again later",
             )
+        } else if error.is_redirect() {
+            RequestFailure::network(
+                "redirect",
+                "SimpleFIN is having problems (it only sends Treeline in circles); try again later",
+            )
         } else {
             anyhow::anyhow!("SimpleFIN request failed: {}", error)
         }
