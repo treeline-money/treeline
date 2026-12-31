@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+/// <reference types="node" />
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import { BUILT_IN_THEMES, contrast } from "./themes";
 import { allThemes, themeManager } from "./theme";
 
@@ -35,50 +37,59 @@ function difference(a: string, b: string, seen: Rgb[]): number {
 
 const added = BUILT_IN_THEMES.filter((t) => !["dark", "light"].includes(t.id));
 
-describe.each(added.map((t) => [t.name, t.variables] as const))("%s", (_, v) => {
-  const backs = ["--bg-primary", "--bg-secondary", "--sidebar-bg", "--input-bg"];
+const isAtLeast = (value: number, enough: number, what: string) =>
+  assert.ok(value >= enough, `${what}: ${value.toFixed(2)} instead of at least ${enough}`);
 
-  it.each([
-    ["--text-primary", 7, [...backs, "--bg-tertiary", "--bg-hover"]],
-    ["--text-secondary", 4.5, [...backs, "--bg-tertiary", "--bg-hover"]],
-    ["--text-muted", 4.5, backs],
-    ["--text-link", 4.5, backs],
-    ["--color-positive", 4.5, [...backs, "--bg-tertiary"]],
-    ["--color-negative", 4.5, [...backs, "--bg-tertiary"]],
-    ["--accent-warning", 4.5, backs],
-  ])("%s can be read", (text, enough, on) => {
-    for (const back of on) {
-      expect(contrast(v[text], v[back]), `${text} ${v[text]} on ${back} ${v[back]}`).toBeGreaterThanOrEqual(enough);
+for (const { name, variables: v } of added) {
+  describe(name, () => {
+    const backs = ["--bg-primary", "--bg-secondary", "--sidebar-bg", "--input-bg"];
+    const texts: [string, number, string[]][] = [
+      ["--text-primary", 7, [...backs, "--bg-tertiary", "--bg-hover"]],
+      ["--text-secondary", 4.5, [...backs, "--bg-tertiary", "--bg-hover"]],
+      ["--text-muted", 4.5, backs],
+      ["--text-link", 4.5, backs],
+      ["--color-positive", 4.5, [...backs, "--bg-tertiary"]],
+      ["--color-negative", 4.5, [...backs, "--bg-tertiary"]],
+      ["--accent-warning", 4.5, backs],
+    ];
+    for (const [text, enough, on] of texts) {
+      it(`${text} can be read`, () => {
+        for (const back of on) {
+          isAtLeast(contrast(v[text], v[back]), enough, `${text} ${v[text]} on ${back} ${v[back]}`);
+        }
+      });
+    }
+
+    it("buttons can be read", () => {
+      const fills = { accent: "--accent-primary", success: "--accent-success", warning: "--accent-warning", danger: "--accent-danger" };
+      for (const [button, fill] of Object.entries(fills)) {
+        isAtLeast(contrast(v[`--on-${button}`], v[fill]), 4.5, button);
+      }
+    });
+
+    for (const [who, seen] of Object.entries(COLOR_BLIND)) {
+      it(`income isn't like expenses (${who})`, () => {
+        isAtLeast(difference(v["--color-income"], v["--color-expense"], seen), 8, "difference");
+      });
     }
   });
-
-  it("buttons can be read", () => {
-    const fills = { accent: "--accent-primary", success: "--accent-success", warning: "--accent-warning", danger: "--accent-danger" };
-    for (const [name, fill] of Object.entries(fills)) {
-      expect(contrast(v[`--on-${name}`], v[fill]), name).toBeGreaterThanOrEqual(4.5);
-    }
-  });
-
-  it.each(Object.entries(COLOR_BLIND))("income isn't like expenses (%s)", (_, seen) => {
-    expect(difference(v["--color-income"], v["--color-expense"], seen)).toBeGreaterThanOrEqual(8);
-  });
-});
+}
 
 it("each theme has an id and a name of its own", () => {
   for (const key of ["id", "name"] as const) {
-    expect(new Set(BUILT_IN_THEMES.map((t) => t[key])).size).toBe(BUILT_IN_THEMES.length);
+    assert.equal(new Set(BUILT_IN_THEMES.map((t) => t[key])).size, BUILT_IN_THEMES.length);
   }
 });
 
 it("own themes come after ours, and one with the same id instead of it", () => {
   const own = { id: "mine", name: "Mine", variables: {} };
   const dark = { ...BUILT_IN_THEMES[0], name: "My dark" };
-  const [first, ...others] = allThemes([own, dark, BUILT_IN_THEMES[1]]);
-  expect(first).toBe(dark);
-  expect(others).toEqual([...BUILT_IN_THEMES.slice(1), own]);
+  assert.deepEqual(allThemes([own, dark, BUILT_IN_THEMES[1]]), [dark, ...BUILT_IN_THEMES.slice(1), own]);
 });
 
 it("every theme is light or dark, for plugins and the editor", () => {
-  const modes = Object.fromEntries(BUILT_IN_THEMES.map((t) => [t.id, themeManager.modeOf(t.id)]));
-  expect(modes).toMatchObject({ dark: "dark", light: "light", blueprint: "dark", blackboard: "dark", citrus: "light" });
+  const modes = Object.entries({ dark: "dark", light: "light", blueprint: "dark", blackboard: "dark", citrus: "light" });
+  for (const [id, mode] of modes) {
+    assert.equal(themeManager.modeOf(id), mode, id);
+  }
 });

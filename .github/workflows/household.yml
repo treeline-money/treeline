@@ -31,6 +31,7 @@ on:
       - 'core/src/services/merge.rs'
       - 'core/src/services/merge/**'
       - 'core/src/services/replace_database.rs'
+      - 'core/src/services/sync.rs'
       - 'core/examples/as_the_app.rs'
 
 concurrency:
@@ -92,7 +93,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: old-tl
-          key: released-tl-debug-linux-x64-${{ steps.released.outputs.version }}
+          key: released-tl-debug-linux-x64-numbered-${{ steps.released.outputs.version }}
       - name: Build the released version
         if: steps.old.outputs.cache-hit != 'true'
         env:
@@ -100,6 +101,8 @@ jobs:
         run: |
           git fetch --depth 1 origin "refs/tags/$VERSION:refs/tags/$VERSION"
           git worktree add ../released "$VERSION"
+          # What's expected of it depends on which one it is.
+          sed -i 's/^version = .*/version = "'"$VERSION"'"/' ../released/Cargo.toml
           cargo build -p treeline-cli --manifest-path ../released/Cargo.toml --target-dir target
           cp target/debug/tl old-tl
 
