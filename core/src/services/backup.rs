@@ -351,6 +351,7 @@ impl BackupService {
         if !demo {
             follow_note(&self.treeline_dir)?;
         }
+        let _changing = crate::files::changing_settings();
         for (name, contents) in files.iter().filter(|(name, _)| name != ENCRYPTION) {
             crate::files::save(&self.treeline_dir.join(name), contents)?;
         }

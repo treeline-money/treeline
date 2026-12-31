@@ -543,17 +543,17 @@ fn is_denylisted(path: &str) -> bool {
 ///   already have the key.
 fn merge_settings_into_local(bundle_bytes: &[u8], treeline_dir: &Path) -> Result<()> {
     let local_path = treeline_dir.join("settings.json");
+    let _changing = crate::files::changing_settings();
 
-    if !local_path.exists() {
+    let Some(local_text) = crate::files::read(&local_path)? else {
         atomic_write(&local_path, bundle_bytes)
             .context("Failed to bootstrap settings.json from bundle")?;
         return Ok(());
-    }
+    };
 
     let bundle_json: serde_json::Value = serde_json::from_slice(bundle_bytes)
         .context("settings.json in bundle is not valid JSON")?;
 
-    let local_text = fs::read_to_string(&local_path)?;
     // One with a mistake in it stays as it is, for its owner to fix. That's no
     // reason to stop syncing.
     let Ok(mut local_json) = serde_json::from_str::<serde_json::Value>(&local_text) else {

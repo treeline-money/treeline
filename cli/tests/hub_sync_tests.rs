@@ -557,7 +557,7 @@ fn an_ai_on_the_hub_can_settle_it() {
     assert!(!waits());
     assert_eq!(ai("status", json!({}))["devices_not_syncing"], Value::Null);
 
-    let _watch = watch(desktop);
+    let watching = watch(desktop);
     wait_until("the hub knows", waits);
     let status = ai("status", json!({}));
     assert_eq!(status["devices_not_syncing"]["devices"], json!(["desktop"]));
@@ -574,7 +574,10 @@ fn an_ai_on_the_hub_can_settle_it() {
     assert_eq!(Clash::rows(&clash.laptop), "desktop 2026-05-01");
 
     // Changed at the hub after that: whoever decided didn't know about it.
+    // Both change before either one syncs, however slow this computer is.
+    drop(watching);
     clash.add("2026-05-02");
+    let watching = watch(desktop);
     wait_until("it's stuck again", waits);
     ai("hub_resolve", json!({"keep": "device", "replace": true}));
     let new = "INSERT INTO days VALUES ('hub 2026-06-01', '2026-06-01')";
@@ -593,9 +596,11 @@ fn an_ai_on_the_hub_can_settle_it() {
     assert_eq!(tags(&clash.laptop, "Whole Foods Market"), "");
 
     // The usual kind
+    drop(watching);
     tag(&clash.laptop, "Netflix Subscription", "fun");
     clash.laptop.tl(&["hub", "push"]);
     tag(desktop, "Netflix Subscription", "movies");
+    let _watch = watch(desktop);
     wait_until("it's stuck once more", waits);
     ai("hub_resolve", json!({"keep": "device"}));
     wait_until("the device did it", || !waits());

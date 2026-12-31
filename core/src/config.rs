@@ -16,7 +16,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::files::{change_settings, object};
+use crate::files::{change_settings, object, read};
 
 /// Hub configuration for remote sync.
 ///
@@ -127,8 +127,9 @@ impl Config {
     /// 1. Settings file (tl demo on)
     /// 2. Environment variable TREELINE_DEMO_MODE (for CI/testing)
     pub fn load(treeline_dir: &Path) -> Result<Self> {
-        let settings: Value = std::fs::read_to_string(treeline_dir.join("settings.json"))
+        let settings: Value = read(&treeline_dir.join("settings.json"))
             .ok()
+            .flatten()
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
         // One by one, so that a profile that can't be read doesn't take the
