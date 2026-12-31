@@ -562,26 +562,26 @@ where
 fn read_settings() -> Result<String, String> {
     let treeline_dir = get_treeline_dir()?;
     let settings_path = treeline_dir.join("settings.json");
+    let settings = treeline_core::files::read(&settings_path).map_err(|e| format!("{:#}", e))?;
 
-    if !settings_path.exists() {
+    Ok(settings.unwrap_or_else(|| {
         // Return default settings structure
-        let default_settings = serde_json::json!({
+        serde_json::json!({
             "app": {
                 "theme": "dark",
                 "lastSyncDate": null,
                 "autoSyncOnStartup": true
             },
             "plugins": {}
-        });
-        return Ok(default_settings.to_string());
-    }
-
-    fs::read_to_string(&settings_path).map_err(|e| format!("Failed to read settings: {}", e))
+        })
+        .to_string()
+    }))
 }
 
-/// Write the unified settings.json file
+/// Write the unified settings.json file, unless it isn't what `was` read from
+/// it anymore: something else changed it since. Says whether it's written.
 #[tauri::command]
-fn write_settings(content: String) -> Result<(), String> {
+fn write_settings(content: String, was: String) -> Result<bool, String> {
     let treeline_dir = get_treeline_dir()?;
 
     // Ensure treeline directory exists
@@ -595,7 +595,12 @@ fn write_settings(content: String) -> Result<(), String> {
     // Validate JSON before writing
     serde_json::from_str::<JsonValue>(&content).map_err(|e| format!("Invalid JSON: {}", e))?;
 
-    treeline_core::files::save(&settings_path, content).map_err(|e| format!("{:#}", e))
+    let _changing = treeline_core::files::changing_settings();
+    if read_settings()? != was {
+        return Ok(false);
+    }
+    treeline_core::files::save(&settings_path, content).map_err(|e| format!("{:#}", e))?;
+    Ok(true)
 }
 
 // ============================================================================
@@ -854,12 +859,8 @@ fn get_demo_mode() -> bool {
         Err(_) => return false,
     };
 
-    if !settings_path.exists() {
-        return false;
-    }
-
-    match fs::read_to_string(&settings_path) {
-        Ok(content) => {
+    match treeline_core::files::read(&settings_path) {
+        Ok(Some(content)) => {
             if let Ok(settings) = serde_json::from_str::<JsonValue>(&content) {
                 settings
                     .get("app")
@@ -870,7 +871,7 @@ fn get_demo_mode() -> bool {
                 false
             }
         }
-        Err(_) => false,
+        _ => false,
     }
 }
 

@@ -74,3 +74,22 @@ def test_switching_a_plugin_off_and_on_needs_no_restart(app):
     close_settings(driver)
     navigate_to(driver, "query")
     wait_text(driver, "body", "SQL Query")
+
+
+def test_settings_that_change_at_the_same_time_are_all_kept(app):
+    """Like entering the demo while the app saves which tabs are open."""
+    driver, path = app.driver, app.dir / "settings.json"
+    settings = lambda: json.loads(path.read_text())["app"]
+    for i in range(20):
+        collapsed = i % 2 == 0
+        path.write_text(json.dumps({"app": {**settings(), "demoMode": True}}))
+        failed = driver.execute_async_script(
+            """
+            const done = arguments[arguments.length - 1];
+            document.querySelector('.collapse-btn, .expand-btn').click();
+            window.__TAURI_INTERNALS__.invoke('disable_demo').then(() => done(null), done);
+            """
+        )
+        assert failed is None
+        wait_until("the sidebar is saved", lambda: settings().get("sidebarCollapsed") == collapsed)
+        assert settings()["demoMode"] is False, f"back on, attempt {i + 1}"

@@ -77,18 +77,20 @@ export function invalidateSettingsCache(): void {
  * Read all settings from disk
  */
 export async function readSettings(): Promise<Settings> {
-  const jsonString = await invoke<string>("read_settings");
-  const parsed = JSON.parse(jsonString);
+  settingsCache = parseSettings(await invoke<string>("read_settings"));
+  return settingsCache;
+}
+
+function parseSettings(text: string): Settings {
+  const parsed = JSON.parse(text);
 
   // Merge with defaults to ensure all fields exist
-  settingsCache = {
+  return {
     ...parsed,
     app: { ...DEFAULT_SETTINGS.app, ...parsed.app },
     plugins: { ...DEFAULT_SETTINGS.plugins, ...parsed.plugins },
     disabledPlugins: parsed.disabledPlugins || [],
   };
-
-  return settingsCache!;
 }
 
 /** Changes wait for each other, so that none starts from outdated settings. */
@@ -96,15 +98,22 @@ let lastChange: Promise<unknown> = Promise.resolve();
 
 /**
  * Change settings. Starts from what's in the file now, because `tl` and other
- * computers, through a hub, change it too.
+ * computers, through a hub, change it too. If one of them does so in the
+ * meantime, nothing is written, and this starts again from what they left.
  */
 function changeSettings<T>(change: (settings: Settings) => T): Promise<T> {
   const next = lastChange.then(async () => {
-    const settings = await readSettings();
-    const result = change(settings);
-    await invoke("write_settings", { content: JSON.stringify(settings, null, 2) });
-    notifySubscribers();
-    return result;
+    while (true) {
+      const was = await invoke<string>("read_settings");
+      const settings = parseSettings(was);
+      const result = change(settings);
+      const content = JSON.stringify(settings, null, 2);
+      if (await invoke<boolean>("write_settings", { content, was })) {
+        settingsCache = settings;
+        notifySubscribers();
+        return result;
+      }
+    }
   });
   lastChange = next.catch(() => {});
   return next;
