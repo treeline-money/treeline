@@ -503,6 +503,7 @@ impl SyncService {
                     }
                 }
             }
+            let snapshots_to_insert = self.repository.new_balances(snapshots_to_insert)?;
             // One connection for all snapshots. Snapshot failures have always
             // been non-fatal and independent of each other, so if the batch
             // fails, retry one by one and let the others land (rows that

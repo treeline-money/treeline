@@ -298,3 +298,33 @@ fn a_short_lookback_doesnt_hide_what_came_before_it() {
     let until = treeline.value("SELECT last_synced_at::DATE::VARCHAR FROM sys_account_syncs");
     assert_eq!(until, day(0).to_string());
 }
+
+/// Many banks only have something new now and then. Until then they send the same again.
+#[test]
+fn the_same_balance_is_saved_once() {
+    let mut checking = account("Checking", &[]);
+    checking.updated = 2;
+    let treeline = Treeline::new(vec![checking]);
+    let balances = "SELECT count(*) FROM sys_balance_snapshots";
+    for _ in 0..3 {
+        treeline.sync(None);
+    }
+    assert_eq!(treeline.value(balances), 1);
+
+    // Something else is the latest now, for the same time. So the bank's counts again.
+    treeline.sql(
+        "INSERT INTO sys_balance_snapshots (snapshot_id, account_id, balance, snapshot_time, source, created_at)
+         SELECT 'other', account_id, 7, snapshot_time, 'sync', now()::TIMESTAMP + INTERVAL 1 DAY FROM sys_balance_snapshots",
+    );
+    treeline.sync(None);
+    assert_eq!(treeline.value(balances), 3);
+
+    treeline.sql("DELETE FROM sys_balance_snapshots WHERE snapshot_id = 'other'");
+    treeline.change(0, |checking| checking.updated = 1);
+    treeline.sync(None);
+    assert_eq!(
+        treeline.value(balances),
+        3,
+        "The same amount a day later is new"
+    );
+}
