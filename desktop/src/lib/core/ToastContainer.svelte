@@ -160,22 +160,22 @@
 
   .toast-success .toast-icon {
     background: var(--accent-success, #22c55e);
-    color: white;
+    color: var(--on-success, white);
   }
 
   .toast-error .toast-icon {
     background: var(--accent-danger, #ef4444);
-    color: white;
+    color: var(--on-danger, white);
   }
 
   .toast-warning .toast-icon {
     background: var(--accent-warning, #f59e0b);
-    color: white;
+    color: var(--on-warning, white);
   }
 
   .toast-info .toast-icon {
     background: var(--accent-primary, #3b82f6);
-    color: white;
+    color: var(--on-accent, white);
   }
 
   .toast-content {
@@ -219,13 +219,13 @@
 
   .toast-action-btn:hover {
     background: var(--accent-primary, #3b82f6);
-    color: white;
+    color: var(--on-accent, white);
   }
 
   .toast-action-btn:hover .shortcut-hint {
     background: rgba(255, 255, 255, 0.2);
     border-color: rgba(255, 255, 255, 0.3);
-    color: white;
+    color: inherit;
   }
 
   .shortcut-hint {

@@ -184,7 +184,7 @@
   .update-btn.primary {
     background: rgba(255, 255, 255, 0.95);
     border: none;
-    color: #2563eb;
+    color: var(--accent-primary);
   }
 
   .update-btn.primary:hover:not(:disabled) {

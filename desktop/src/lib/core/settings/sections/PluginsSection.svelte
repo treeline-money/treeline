@@ -744,8 +744,8 @@
     align-items: center;
     justify-content: space-between;
     padding: var(--spacing-sm) var(--spacing-md);
-    background: rgba(59, 130, 246, 0.1);
-    border: 1px solid rgba(59, 130, 246, 0.25);
+    background: color-mix(in srgb, var(--accent-primary) 10%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent-primary) 25%, transparent);
     border-radius: 6px;
     margin-bottom: var(--spacing-sm);
   }
@@ -912,7 +912,7 @@
 
   .plugin-detail-badge.installed {
     background: var(--accent-success);
-    color: white;
+    color: var(--on-success, white);
   }
 
   .plugin-detail-desc {
@@ -1097,8 +1097,8 @@
   }
 
   .dependency-warning {
-    background: rgba(239, 68, 68, 0.1);
-    border: 1px solid rgba(239, 68, 68, 0.3);
+    background: color-mix(in srgb, var(--accent-danger) 10%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent-danger) 30%, transparent);
     border-radius: 6px;
     padding: var(--spacing-md);
     margin-top: var(--spacing-md);

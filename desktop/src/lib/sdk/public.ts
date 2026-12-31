@@ -143,8 +143,9 @@ export function createPluginSDK(pluginId: string, permissions: PluginTablePermis
 
     // Theme
     theme: {
-      current: () => themeManager.current as "light" | "dark",
-      subscribe: (callback: (theme: string) => void) => themeManager.subscribe(callback),
+      // Plugins only know these two, whatever the theme is called.
+      current: () => themeManager.mode,
+      subscribe: (callback: (theme: string) => void) => themeManager.subscribe(() => callback(themeManager.mode)),
     },
 
     // Platform

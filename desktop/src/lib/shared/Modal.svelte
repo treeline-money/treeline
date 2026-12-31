@@ -195,6 +195,6 @@
 
   .modal-actions :global(.btn.danger) {
     background: var(--accent-danger, #ef4444);
-    color: white;
+    color: var(--on-danger, white);
   }
 </style>

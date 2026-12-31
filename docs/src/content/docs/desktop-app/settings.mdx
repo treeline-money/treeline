@@ -5,6 +5,28 @@ description: Configure integrations, encryption, and preferences.
 
 Open Settings with `Cmd+,` (Mac) or `Ctrl+,` (Windows/Linux).
 
+## Appearance
+
+Treeline comes with 20 themes, from Midnight to Spreadsheet 97. Pick one here, or click the theme's name at the bottom right of the window: the app shows each one as you move over it. **Like the system** switches between Treeline Light and Treeline Dark when the app starts.
+
+### Your own theme
+
+A theme is a JSON file in `~/.treeline/themes/`. It only needs what's different from the theme it extends:
+
+```json
+{
+  "id": "pumpkin",
+  "name": "Pumpkin",
+  "extends": "campfire",
+  "variables": {
+    "--accent-primary": "#ff7518",
+    "--on-accent": "#111111"
+  }
+}
+```
+
+Restart Treeline, and it's in the list. All variables are in [dark.json](https://github.com/treeline-money/treeline/blob/main/desktop/src/lib/sdk/themes/dark.json).
+
 ## Integrations
 
 ### SimpleFIN

@@ -8,7 +8,8 @@
   import { EditorState, Prec, Compartment } from "@codemirror/state";
   import { basicSetup } from "codemirror";
   import { sql } from "@codemirror/lang-sql";
-  import { oneDark } from "@codemirror/theme-one-dark";
+  import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+  import { tags } from "@lezer/highlight";
   import { themeManager } from "../../sdk";
   import { errorText } from "../../shared/errors";
 
@@ -385,9 +386,19 @@
   const editorThemeCompartment = new Compartment();
   const sqlCompartment = new Compartment();
 
+  // In the theme's own colors
+  const sqlColors = HighlightStyle.define([
+    { tag: [tags.keyword, tags.operatorKeyword, tags.modifier], color: "var(--accent-primary)", fontWeight: "600" },
+    { tag: [tags.string, tags.special(tags.string)], color: "var(--color-positive)" },
+    { tag: [tags.number, tags.bool, tags.null], color: "var(--accent-warning)" },
+    { tag: [tags.typeName, tags.standard(tags.name)], color: "var(--accent-warning)" },
+    { tag: tags.comment, color: "var(--text-muted)", fontStyle: "italic" },
+    { tag: [tags.operator, tags.punctuation, tags.bracket], color: "var(--text-secondary)" },
+  ]);
+
+  // The list with suggestions only knows light and dark.
   function getEditorThemeExtension() {
-    const isDark = themeManager.current === "dark";
-    return isDark ? oneDark : [];
+    return EditorView.darkTheme.of(themeManager.mode === "dark");
   }
 
   function getSqlExtension(schemaData: TableSchema[]) {
@@ -451,7 +462,7 @@
       borderLeftColor: "var(--text-primary)",
     },
     "&.cm-focused .cm-selectionBackground, .cm-selectionBackground": {
-      backgroundColor: "rgba(255, 255, 255, 0.1)",
+      backgroundColor: "color-mix(in srgb, var(--accent-primary) 25%, transparent)",
     },
     ".cm-activeLine": {
       backgroundColor: "transparent",
@@ -485,6 +496,7 @@
         basicSetup,
         sqlCompartment.of(getSqlExtension(schema)),
         editorThemeCompartment.of(getEditorThemeExtension()),
+        syntaxHighlighting(sqlColors),
         customTheme,
         // High-precedence keymap for query execution - runs before default Enter handling
         Prec.high(keymap.of([
@@ -1599,11 +1611,11 @@
   }
 
   .results-table td.copied {
-    background: rgba(152, 195, 121, 0.2);
+    background: color-mix(in srgb, var(--accent-success) 20%, transparent);
   }
 
   .copied-indicator {
-    color: #98c379;
+    color: var(--accent-success);
     font-size: 11px;
     font-weight: 500;
   }
@@ -2107,7 +2119,7 @@
   .btn.primary {
     background: var(--accent-primary);
     border: none;
-    color: white;
+    color: var(--on-accent, white);
   }
 
   .btn.primary:hover {

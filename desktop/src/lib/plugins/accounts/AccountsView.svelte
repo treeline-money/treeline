@@ -758,7 +758,7 @@
     background: var(--accent-primary);
     border: none;
     border-radius: 4px;
-    color: white;
+    color: var(--on-accent, white);
     font-size: 12px;
     font-weight: 500;
     cursor: pointer;
@@ -822,7 +822,7 @@
     background: var(--accent-primary);
     border: none;
     border-radius: 6px;
-    color: white;
+    color: var(--on-accent, white);
     font-size: 14px;
     font-weight: 500;
     cursor: pointer;
@@ -950,7 +950,7 @@
     padding: 1px 5px;
     border-radius: 3px;
     color: var(--accent-danger, #ef4444);
-    background: rgba(239, 68, 68, 0.1);
+    background: color-mix(in srgb, var(--accent-danger) 10%, transparent);
   }
 
   .row-balance {

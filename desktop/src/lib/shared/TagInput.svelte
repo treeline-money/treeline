@@ -231,6 +231,6 @@
   .autocomplete-item:hover,
   .autocomplete-item.selected {
     background: var(--accent-primary);
-    color: white;
+    color: var(--on-accent, white);
   }
 </style>

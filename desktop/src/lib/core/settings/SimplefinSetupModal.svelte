@@ -209,8 +209,8 @@
   .simplefin-intro {
     margin-bottom: var(--spacing-md);
     padding: var(--spacing-sm) var(--spacing-md);
-    background: rgba(59, 130, 246, 0.1);
-    border: 1px solid rgba(59, 130, 246, 0.2);
+    background: color-mix(in srgb, var(--accent-primary) 10%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent-primary) 20%, transparent);
     border-radius: 6px;
   }
 
@@ -223,8 +223,8 @@
 
   /* Setup error */
   .setup-error {
-    background: rgba(239, 68, 68, 0.15);
-    border: 1px solid rgba(239, 68, 68, 0.3);
+    background: color-mix(in srgb, var(--accent-danger) 15%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent-danger) 30%, transparent);
     border-radius: 6px;
     padding: var(--spacing-sm) var(--spacing-md);
     margin-bottom: var(--spacing-md);
@@ -343,7 +343,7 @@
     width: 48px;
     height: 48px;
     background: var(--accent-success, #22c55e);
-    color: white;
+    color: var(--on-success, white);
     border-radius: 50%;
     display: flex;
     align-items: center;
@@ -457,7 +457,7 @@
 
   .setup-account-toggle .toggle-option.active {
     background: var(--accent-primary);
-    color: white;
+    color: var(--on-accent, white);
   }
 
   .setup-accounts-hint {
