@@ -69,6 +69,11 @@ jobs:
         with:
           repository: treeline-money/plugin-net-worth
           path: plugin-net-worth
+      - name: Checkout plugin-plan
+        uses: actions/checkout@v4
+        with:
+          repository: treeline-money/plugin-plan
+          path: plugin-plan
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
