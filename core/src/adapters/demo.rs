@@ -218,6 +218,7 @@ pub fn generate_demo_transactions() -> Vec<Transaction> {
     let now = Utc::now();
     let today = now.date_naive();
     let checking_id = "11111111-1111-1111-1111-111111111111";
+    let savings_id = "22222222-2222-2222-2222-222222222222";
     let credit_chase_id = "33333333-3333-3333-3333-333333333333";
     let credit_citi_id = "44444444-4444-4444-4444-444444444444";
 
@@ -274,7 +275,7 @@ pub fn generate_demo_transactions() -> Vec<Transaction> {
             ));
         }
 
-        // Savings transfer on 16th (from checking)
+        // Savings transfer on 16th, in both accounts
         if day_of_month == 16 {
             transactions.push(create_transaction(
                 checking_id,
@@ -282,6 +283,15 @@ pub fn generate_demo_transactions() -> Vec<Transaction> {
                 Decimal::new(-75000, 2), // -$750.00
                 "TRANSFER TO SAVINGS",
                 vec!["transfer".to_string(), "savings".to_string()],
+                now,
+            ));
+            transactions.push(create_transaction(
+                savings_id,
+                date,
+                Decimal::new(75000, 2), // $750.00
+                "TRANSFER FROM CHECKING",
+                // Without "savings": the budget has that, and both sides together are nothing.
+                vec!["transfer".to_string()],
                 now,
             ));
         }
@@ -298,13 +308,21 @@ pub fn generate_demo_transactions() -> Vec<Transaction> {
             ));
         }
 
-        // Credit card payments on 25th (Chase) and 20th (Citi)
+        // Credit card payments on 25th (Chase) and 20th (Citi), also in both accounts
         if day_of_month == 25 {
             transactions.push(create_transaction(
                 checking_id,
                 date,
                 Decimal::new(-250000, 2), // -$2,500.00
                 "CHASE CREDIT CARD PAYMENT",
+                vec!["payment".to_string()],
+                now,
+            ));
+            transactions.push(create_transaction(
+                credit_chase_id,
+                date,
+                Decimal::new(250000, 2), // $2,500.00
+                "PAYMENT RECEIVED - THANK YOU",
                 vec!["payment".to_string()],
                 now,
             ));
@@ -315,6 +333,14 @@ pub fn generate_demo_transactions() -> Vec<Transaction> {
                 date,
                 Decimal::new(-100000, 2), // -$1,000.00
                 "CITI CREDIT CARD PAYMENT",
+                vec!["payment".to_string()],
+                now,
+            ));
+            transactions.push(create_transaction(
+                credit_citi_id,
+                date,
+                Decimal::new(100000, 2), // $1,000.00
+                "ONLINE PAYMENT, THANK YOU",
                 vec!["payment".to_string()],
                 now,
             ));
