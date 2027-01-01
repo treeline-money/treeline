@@ -44,7 +44,7 @@
     {
       "id": "net-worth",
       "name": "Net Worth",
-      "description": "Track net worth over time: trend chart, period movers, and by-account or portfolio-asset-class breakdowns.",
+      "description": "Track net worth over time, with what moved it and a breakdown by account.",
       "author": "Treeline",
       "repo": "https://github.com/treeline-money/plugin-net-worth",
       "featured": true
