@@ -33,6 +33,7 @@ PLUGIN_DIRS = {
     "cashflow": PLUGINS_PARENT_DIR / "plugin-cashflow",
     "emergency-fund": PLUGINS_PARENT_DIR / "plugin-emergency-fund",
     "net-worth": PLUGINS_PARENT_DIR / "plugin-net-worth",
+    "plan": PLUGINS_PARENT_DIR / "plugin-plan",
 }
 
 IS_WINDOWS = sys.platform == "win32"
