@@ -745,6 +745,57 @@ fn pulling_goes_on_if_nothing_is_lost() {
     assert_eq!(transactions(&own_data), 1);
 }
 
+/// The files of a plugin, as installing it puts them there
+fn install(device: &Treeline, version: &str) {
+    let dir = device.path().join("plugins/demo");
+    std::fs::create_dir_all(&dir).unwrap();
+    let manifest = json!({"id": "demo", "name": "Demo", "version": version});
+    std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+    std::fs::write(dir.join("index.js"), version).unwrap();
+}
+
+/// A device syncs all its plugins, also those it hasn't updated yet.
+#[test]
+fn an_old_plugin_doesnt_replace_a_newer_one() {
+    let (hub, laptop, desktop) = hub_with_two_devices();
+    let versions = || {
+        [&laptop, &desktop, &hub._data].map(|place| {
+            let file = place.path().join("plugins/demo/index.js");
+            std::fs::read_to_string(file).unwrap_or_default()
+        })
+    };
+    install(&laptop, "0.9.0");
+    tag(&laptop, "Whole Foods Market", "first");
+    laptop.tl(&["hub", "push"]);
+    desktop.tl(&["hub", "pull"]);
+    assert_eq!(versions(), ["0.9.0", "0.9.0", "0.9.0"]);
+
+    // Updated on the desktop. Then something changes on the hub, which still has the old one.
+    install(&desktop, "0.10.0");
+    tag(&laptop, "Whole Foods Market", "second");
+    laptop.tl(&["hub", "push"]);
+    let watching = watch(&desktop);
+    wait_until("the change arrives", || {
+        tags(&desktop, "Whole Foods Market").contains("second")
+    });
+    drop(watching);
+    assert_eq!(versions(), ["0.9.0", "0.10.0", "0.9.0"]);
+
+    // The hub gets the new one, and after that changes from the laptop.
+    tag(&desktop, "Netflix Subscription", "streaming");
+    desktop.tl(&["hub", "push"]);
+    tag(&laptop, "Payroll Deposit", "pay");
+    laptop.tl(&["hub", "push"]);
+    assert_eq!(versions(), ["0.9.0", "0.10.0", "0.10.0"]);
+    desktop.tl(&["hub", "pull"]);
+
+    // And the laptop gets it with the next change.
+    tag(&desktop, "Netflix Subscription", "shows");
+    desktop.tl(&["hub", "push"]);
+    laptop.tl(&["hub", "pull"]);
+    assert_eq!(versions(), ["0.10.0", "0.10.0", "0.10.0"]);
+}
+
 #[test]
 fn pulling_asks_for_the_password_only_to_look_for_changes() {
     let (_hub, laptop, _desktop) = hub_with_two_devices();

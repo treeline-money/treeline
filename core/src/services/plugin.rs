@@ -736,7 +736,8 @@ impl Default for PluginResult {
     }
 }
 
-fn version_compare(v1: &str, v2: &str) -> i32 {
+/// Above 0 if the first one is newer, below if the second one is
+pub(crate) fn version_compare(v1: &str, v2: &str) -> i32 {
     fn parse_version(v: &str) -> Vec<u32> {
         v.trim_start_matches('v')
             .split('-')

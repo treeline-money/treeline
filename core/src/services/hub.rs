@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 
+use super::plugin::{version_compare, PluginManifest};
 use super::replace_database::{self, finish_replacing, follow_note, replace_database, DATABASE};
 use crate::adapters::duckdb::{has_unfinished_changes, lock_database, lock_database_shared};
 use crate::services::BackupService;
@@ -208,7 +209,8 @@ impl SyncBundle {
     ///   plugin directories that aren't in the bundle are left alone —
     ///   uninstalls do NOT propagate. The reasoning: plugins are software
     ///   that may legitimately differ across devices (one spouse uses Goals,
-    ///   the other doesn't).
+    ///   the other doesn't). A newer version than the bundle's stays too: a
+    ///   device that hasn't been updated yet doesn't undo an update.
     ///
     /// Acquires the DuckDB filesystem lock (`treeline.duckdb.lock`) for the
     /// duration of the extraction. This prevents `treeline.duckdb` from
@@ -266,14 +268,13 @@ impl SyncBundle {
         }
 
         // Pre-extract cleanup: per-plugin replace.
-        // Skip plugins whose bundle content is byte-identical to disk: a
-        // rewrite would only churn mtimes, and file watchers (desktop plugin
-        // hot-reload) treat that as a real change. Most pulls carry data
-        // changes, not plugin changes, so this keeps them quiet.
-        let unchanged_plugins =
-            unchanged_plugin_dirs(&mut archive, treeline_dir, &bundle_plugin_ids)?;
+        // Skip plugins that are newer here, and those whose bundle content is
+        // byte-identical to disk: a rewrite would only churn mtimes, and file
+        // watchers (desktop plugin hot-reload) treat that as a real change. Most
+        // pulls carry data changes, not plugin changes, so this keeps them quiet.
+        let plugins_to_keep = plugins_to_keep(&mut archive, treeline_dir, &bundle_plugin_ids)?;
         for plugin_id in &bundle_plugin_ids {
-            if unchanged_plugins.contains(plugin_id) {
+            if plugins_to_keep.contains(plugin_id) {
                 continue;
             }
             let plugin_dir = treeline_dir.join("plugins").join(plugin_id);
@@ -311,7 +312,7 @@ impl SyncBundle {
 
             if let Some(rest) = name.strip_prefix("plugins/") {
                 if let Some(slash) = rest.find('/') {
-                    if unchanged_plugins.contains(&rest[..slash]) {
+                    if plugins_to_keep.contains(&rest[..slash]) {
                         continue;
                     }
                 }
@@ -425,10 +426,11 @@ fn cleanup_orphan_incoming(treeline_dir: &Path) {
 /// Reject paths that would escape the destination directory (zip slip) or
 /// that are absolute. The receiver trusts the producer's contents but never
 /// the structure of the paths inside the zip.
-/// Which of `plugin_ids` have on-disk `plugins/<id>/` content byte-identical
-/// to the bundle's — same recursive file set, same bytes. Any read error on
-/// either side counts as "changed" so the pull falls back to a full rewrite.
-fn unchanged_plugin_dirs<R: Read + std::io::Seek>(
+/// Which of `plugin_ids` are newer on disk than in the bundle, or have
+/// `plugins/<id>/` content byte-identical to the bundle's — same recursive file
+/// set, same bytes. Any read error on either side counts as "changed" so the
+/// pull falls back to a full rewrite.
+fn plugins_to_keep<R: Read + std::io::Seek>(
     archive: &mut zip::ZipArchive<R>,
     treeline_dir: &Path,
     plugin_ids: &std::collections::HashSet<String>,
@@ -460,11 +462,23 @@ fn unchanged_plugin_dirs<R: Read + std::io::Seek>(
             .insert(rel.to_string(), buf);
     }
 
-    let mut unchanged = HashSet::new();
+    let version = |manifest: &[u8]| {
+        let manifest: PluginManifest = serde_json::from_slice(manifest).ok()?;
+        Some(manifest.version).filter(|v| !v.is_empty())
+    };
+    let mut keep = HashSet::new();
     for (id, files) in &bundle_files {
         let plugin_dir = treeline_dir.join("plugins").join(id);
         if !plugin_dir.is_dir() {
             continue;
+        }
+        let here = fs::read(plugin_dir.join("manifest.json")).ok();
+        let versions = [here.as_ref(), files.get("manifest.json")].map(|m| version(m?));
+        if let [Some(here), Some(incoming)] = versions {
+            if version_compare(&here, &incoming) > 0 {
+                keep.insert(id.clone());
+                continue;
+            }
         }
         let mut disk_paths = BTreeSet::new();
         if collect_rel_file_paths(&plugin_dir, "", &mut disk_paths).is_err() {
@@ -477,10 +491,10 @@ fn unchanged_plugin_dirs<R: Read + std::io::Seek>(
             .iter()
             .all(|(rel, bytes)| fs::read(plugin_dir.join(rel)).is_ok_and(|d| d == *bytes));
         if all_equal {
-            unchanged.insert(id.clone());
+            keep.insert(id.clone());
         }
     }
-    Ok(unchanged)
+    Ok(keep)
 }
 
 fn collect_rel_file_paths(
