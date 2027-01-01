@@ -213,6 +213,12 @@ pub fn generate_demo_accounts() -> Vec<Account> {
     ]
 }
 
+/// Nobody pays the same twice for groceries or gas. If they did, it would look like a
+/// subscription. It's the same every time for the same day.
+fn varied(cents: i64, day: usize) -> i64 {
+    cents + cents * ((day * 7919 % 241) as i64 - 120) / 1000
+}
+
 /// Generate demo transactions (180 days of realistic data)
 pub fn generate_demo_transactions() -> Vec<Transaction> {
     let now = Utc::now();
@@ -353,7 +359,7 @@ pub fn generate_demo_transactions() -> Vec<Transaction> {
             transactions.push(create_transaction(
                 credit_chase_id,
                 date,
-                Decimal::new(amount, 2),
+                Decimal::new(varied(amount, day), 2),
                 "WHOLE FOODS MARKET",
                 vec!["groceries".to_string(), "food".to_string()],
                 now,
@@ -385,7 +391,7 @@ pub fn generate_demo_transactions() -> Vec<Transaction> {
             transactions.push(create_transaction(
                 credit_chase_id,
                 date,
-                Decimal::new(amount, 2),
+                Decimal::new(varied(amount, day), 2),
                 name,
                 vec!["dining".to_string(), "food".to_string()],
                 now,
@@ -397,7 +403,7 @@ pub fn generate_demo_transactions() -> Vec<Transaction> {
             transactions.push(create_transaction(
                 credit_citi_id,
                 date,
-                Decimal::new(-5500, 2), // -$55.00
+                Decimal::new(varied(-5500, day), 2), // about -$55
                 "SHELL OIL",
                 vec!["gas".to_string(), "transportation".to_string()],
                 now,
@@ -459,7 +465,7 @@ pub fn generate_demo_transactions() -> Vec<Transaction> {
             transactions.push(create_transaction(
                 credit_chase_id,
                 date,
-                Decimal::new(amount, 2),
+                Decimal::new(varied(amount, day), 2),
                 name,
                 vec!["shopping".to_string()],
                 now,
