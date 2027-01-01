@@ -35,10 +35,11 @@ ACCOUNTS = [
 def money():
     """Accounts and transactions in euros and reais. Some look the same in both."""
     chance = random.Random(4)
+    # Something was spent in both on the 1st: that's also this month's data if today is one.
     monthly = [
         ("chk", -900, "Rent", 1, ["rent"]), ("chk", 2600, "Salary", 2, ["income"]),
         ("card", -10.99, "Spotify", 5, ["music"]), ("card", -12.49, "NETFLIX.COM", 7, ["tv"]),
-        ("nub", 3100, "Salário", 3, ["income"]), ("nub", -650, "Aluguel", 4, ["rent"]),
+        ("nub", 3100, "Salário", 3, ["income"]), ("nub", -650, "Aluguel", 1, ["rent"]),
         ("nub", -10.99, "Spotify", 5, ["music"]),
     ]
     balances, transactions = [], []
