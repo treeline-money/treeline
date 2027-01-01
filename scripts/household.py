@@ -1393,7 +1393,17 @@ class Family:
     def start_over(self, place):
         self.check(place, place.books, "not being able to sync")
         self.check(self.hub, self.hub.books, "somebody not being able to sync")
-        place.tl("hub", "pull", "--json")
+        # Not by accident: what the hub hasn't got would be gone.
+        would_lose = place.common is not None and differences(place.common, place.books) and differences(self.hub.books, place.books)
+        try:
+            place.tl("hub", "pull", "--json")
+            if would_lose:
+                raise Wrong("pulling replaced changes that the hub hasn't got:\n  " + "\n  ".join(would_lose[:5]))
+        except Wrong as e:
+            if "unsynced_changes" not in str(e):
+                raise
+            self.check(place, place.books, "pulling with changes that the hub hasn't got")
+            place.tl("hub", "pull", "--force", "--json")
         self.check(place, self.hub.books, "starting over from the hub's data")
         place.common, place.restored, place.asked = self.hub.books, False, False
         place.books = self.hub.books
