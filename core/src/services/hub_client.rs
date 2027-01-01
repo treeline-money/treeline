@@ -676,6 +676,66 @@ impl HubClient {
         Ok(Some(path))
     }
 
+    /// Pull the hub's data, unless something here isn't on the hub yet: that would be gone.
+    /// Then nothing happens, and it returns None. `open` is only called if this device's
+    /// database has to be looked at, because that can take a password.
+    pub fn pull_if_synced(
+        &self,
+        open: impl FnOnce() -> Result<TreelineContext>,
+    ) -> Result<Option<PullOutcome>> {
+        let hub = HubConfig::load(&self.treeline_dir)?
+            .ok_or_else(|| anyhow::anyhow!("Not linked to a hub. Run 'tl hub link' first."))?;
+        let db_path = self.treeline_dir.join("treeline.duckdb");
+        if !db_path.exists() {
+            return self.pull().map(Some);
+        }
+        let mut hash = local_db_hash(&self.treeline_dir)?;
+        let unfinished = has_unfinished_changes(&db_path);
+        // The second one: the last pull was stopped before it noted that it was done.
+        if unfinished
+            || hub.base_hash.as_ref() != Some(&hash)
+                && self.poll_hub()?.hash.as_ref() != Some(&hash)
+        {
+            let ctx = open()?;
+            ctx.repository.checkpoint()?;
+            let local = self.snapshot_local_db()?;
+            if !self.is_as_last_synced(&hub, &local, ctx.repository.encryption_key())? {
+                return Ok(None);
+            }
+            hash = local.hash;
+        }
+        self.pull_if_still(Some(&hash))
+    }
+
+    /// Whether this device's database has the same in it as after the last sync. The file can
+    /// be another one all the same, for example because Treeline was updated. If it has never
+    /// synced: whether it's empty.
+    fn is_as_last_synced(
+        &self,
+        hub: &HubConfig,
+        local: &LocalSnapshot,
+        key: Option<&str>,
+    ) -> Result<bool> {
+        let Some(common) = self.base_snapshot(hub, key)? else {
+            return Ok(Contents::read(&local.db_path, key).is_some_and(|c| c.is_empty()));
+        };
+        let temp = tempfile::TempDir::new()?;
+        let copy = temp.path().join("common.duckdb");
+        std::fs::copy(common, &copy)?;
+        let read = |path: &Path| -> Result<_> {
+            let setup = {
+                let key = key.filter(|_| is_encrypted_file(path));
+                let repo = crate::adapters::duckdb::DuckDbRepository::new(path, key)?;
+                // One can come from an older version, with other columns.
+                repo.ensure_schema()?;
+                repo.execute_query(SETUP)?.rows
+            };
+            let contents = Contents::read(path, key).context("Failed to read the database")?;
+            Ok((setup, contents))
+        };
+        Ok(read(&local.db_path)? == read(&copy)?)
+    }
+
     /// Pull the hub's DB to local. Backs up current local state first.
     pub fn pull(&self) -> Result<PullOutcome> {
         let pulled = self.pull_if_still(None)?;
@@ -1465,6 +1525,15 @@ impl HubClient {
         })
     }
 }
+
+/// Each table, view, index and function that somebody made, and how
+const SETUP: &str = "
+    SELECT schema_name, table_name, sql FROM duckdb_tables() WHERE NOT internal
+    UNION ALL SELECT schema_name, view_name, sql FROM duckdb_views() WHERE NOT internal
+    UNION ALL SELECT schema_name, index_name, sql FROM duckdb_indexes()
+    UNION ALL SELECT schema_name, function_name, parameters::VARCHAR || macro_definition
+        FROM duckdb_functions() WHERE NOT internal AND macro_definition IS NOT NULL
+    ORDER BY ALL";
 
 /// What a database holds: each table that has rows, with how many and a hash of
 /// them. Two databases with equal contents have the same data. Records of which
