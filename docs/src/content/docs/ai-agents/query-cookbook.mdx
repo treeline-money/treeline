@@ -432,6 +432,89 @@ WHERE month = (SELECT max(month) FROM plugin_budget.categories
 
 This is a write, so it needs `tl query --allow-writes` or the MCP `query_write` tool; the `NOT EXISTS` guard makes it safe to run repeatedly. The copied `expected` amounts are last month's plan, not this month's — review them with the user afterward rather than assuming they still apply.
 
+## Retirement scenarios (Plan plugin)
+
+The Plan plugin answers when someone can retire, how much they can spend then, and from when a lower income would do. **Never calculate or estimate these results yourself.** Treeline does, from the user's accounts, transactions and scenarios, and the Plan page shows the same numbers. To answer a what-if question, add a scenario and read its results. If `plugin_plan.results` doesn't exist, the user doesn't have the plugin, and if it has no rows, they haven't started a plan on the Plan page yet. Say so instead of making one up.
+
+```sql title="Plan plugin"
+SELECT * FROM plugin_plan.results;
+```
+
+There's one row per scenario, and everything is in today's money. `NULL` means it can't be reached.
+
+- `success_rate` is the share of 1,000 simulated markets in which the savings last. `target_success_rate` is what the user wants it to be.
+- `savings_at_retirement` is with average returns. `savings_needed_at_retirement` is what it takes for the target.
+- `earliest_retirement_age`, `most_retirement_spending` and `coast_from_age` each change one thing, keep the rest, and meet the target. `coast_from_age` is the first age from which `coasting_income` a year is enough until retirement.
+- `problems` names what the results leave out. **Read it after every change**, and fix what it says before you report any numbers.
+
+For more detail, and for questions that don't need a scenario:
+
+```sql title="Plan plugin"
+-- The success rate of every retirement age
+SELECT * FROM plugin_plan.success_by_age;
+-- Savings, income and expenses of every year
+SELECT * FROM plugin_plan.years;
+-- From which age is 60,000 a year after tax enough?
+SELECT * FROM plugin_plan.coasting(60000);
+-- How likely do savings last with 80,000 a year in retirement?
+SELECT * FROM plugin_plan.spending(80000);
+```
+
+### Adding a scenario
+
+The scenario `main` is the baseline. Every other scenario only has rows for what it changes, and follows the baseline for everything else. Don't change `main`, unless the user wants to correct the baseline itself.
+
+Ask for what you don't know, such as pay after tax, ages or one-time costs, and say which assumptions you used. Then write one statement at a time. This one retires at 60, makes a down payment at 45, and has a new job from age 45:
+
+```sql title="Plan plugin (writes)"
+INSERT INTO plugin_plan.scenarios (scenario_id, name, position)
+VALUES ('move', 'Move and work less', 1);
+
+INSERT INTO plugin_plan.settings (scenario_id, key, value)
+VALUES ('move', 'retirement_age', 60);
+
+INSERT INTO plugin_plan.amounts (scenario_id, amount_id, name, per_year, starts, ends)
+VALUES ('move', 'down-payment', 'Down payment', -100000, '45', '45');
+
+INSERT INTO plugin_plan.amounts (scenario_id, amount_id, name, per_year, starts, ends, from_work)
+VALUES ('move', 'new-pay', 'New job', 60000, '45', 'retirement', true);
+
+-- The pay from the baseline ends before that.
+INSERT INTO plugin_plan.amounts
+SELECT * REPLACE ('move' AS scenario_id, '44' AS ends)
+FROM plugin_plan.amounts
+WHERE scenario_id = 'main' AND from_work;
+```
+
+Use a new `scenario_id`, and a short name that says what's different. To delete a scenario, delete its rows in `amounts`, `settings` and `scenarios`.
+
+**`plugin_plan.settings`** has one row per setting. Rates are parts of 1, so 7% is `0.07`, and returns are before inflation. Without a row, a setting follows the user's accounts and holdings, or a default.
+
+| Key | Allowed | What it is |
+|---|---|---|
+| `birth_year` | 1900 to 2100 | |
+| `retirement_age` | 18 to 110 | |
+| `plan_through_age` | 40 to 120 | How long savings have to last |
+| `social_security_monthly` | 0 to 100000 | In today's money, before tax |
+| `social_security_age` | 62 to 70 | When it starts |
+| `tax_rate` | 0 to 0.6 | On withdrawals and Social Security |
+| `withdrawals_taxed` | 0 to 1 | The part of withdrawals that's taxed |
+| `social_security_taxed` | 0 to 1 | The part of Social Security that's taxed |
+| `annual_return` | -0.05 to 0.2 | Of what's invested |
+| `volatility` | 0 to 0.4 | How much that varies from year to year |
+| `cash_return` | 0 to 0.2 | |
+| `inflation` | 0 to 0.2 | |
+| `success_target` | 0.01 to 0.99 | |
+| `coast_pay` | 0 to 100000000 | The income for `coast_from_age`. Only on `main`. 0 is whatever covers the expenses |
+
+**`plugin_plan.amounts`** has one row per income or expense:
+
+- `per_year` is above 0 for income, after tax, and below 0 for expenses.
+- `starts` is `now`, `retirement` or an age. `ends` is `retirement`, `life` or the last age that still counts. Both are text. Something that happens once starts and ends at the same age.
+- `from_work` is true for pay. It ends with retiring, if not before.
+- `rises` is `NULL` for what goes up with inflation, 0 for what never does, like a fixed mortgage payment, or a yearly rate like `0.04`.
+- To change something from the baseline, copy its row with the same `amount_id`, as above. Set `linked` to false if you change `per_year`: with `linked`, the amount follows the user's transactions. To leave it out, copy it with `left_out` set to true.
+
 ## Investment holdings
 
 Holdings are **off by default**. They're turned on per account (Lunch Flow accounts only) with the MCP `holdings_settings` tool or `tl holdings enable "<account>"`, and saved on each sync after that. Older hubs without the `holdings_settings` tool have no holdings.
