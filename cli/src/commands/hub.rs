@@ -56,6 +56,10 @@ pub enum HubCommands {
         /// Output as JSON
         #[arg(long)]
         json: bool,
+        /// Also if this device has changes that aren't on the hub. They're dropped, after a
+        /// backup.
+        #[arg(long)]
+        force: bool,
     },
 
     /// Show hub connection status
@@ -135,7 +139,7 @@ pub fn run(command: HubCommands) -> Result<()> {
         HubCommands::Link { url, name } => run_link(&url, name.as_deref()),
         HubCommands::Unlink => run_unlink(),
         HubCommands::Push { json, force } => run_push(json, force),
-        HubCommands::Pull { json } => run_pull(json),
+        HubCommands::Pull { json, force } => run_pull(json, force),
         HubCommands::Status { json } => run_status(json),
         HubCommands::Conflicts { json } => run_conflicts(json),
         HubCommands::Resolve {
@@ -663,7 +667,7 @@ fn run_push(json: bool, force: bool) -> Result<()> {
     Ok(())
 }
 
-fn run_pull(json: bool) -> Result<()> {
+fn run_pull(json: bool, force: bool) -> Result<()> {
     let treeline_dir = get_treeline_dir();
     let client = HubClient::new(treeline_dir.clone());
 
@@ -671,7 +675,25 @@ fn run_pull(json: bool) -> Result<()> {
         eprintln!("Pulling from hub...");
     }
 
-    let PullOutcome { bytes, .. } = client.pull()?;
+    let pulled = match force {
+        true => Some(client.pull()?),
+        false => client.pull_if_synced(get_context)?,
+    };
+    let Some(PullOutcome { bytes, .. }) = pulled else {
+        if json {
+            println!("{}", serde_json::json!({ "status": "unsynced_changes" }));
+        } else {
+            eprintln!(
+                "{} This device has changes that aren't on the hub yet.",
+                "Nothing was pulled.".yellow().bold()
+            );
+            eprintln!("  tl hub push           (combine them with what's on the hub)");
+            eprintln!(
+                "  tl hub pull --force   (drop them, after a backup, and use the hub's data)"
+            );
+        }
+        std::process::exit(1);
+    };
     let hub_url = HubConfig::load(&treeline_dir)?
         .map(|h| h.url)
         .unwrap_or_default();

@@ -47,6 +47,8 @@ tl hub status    # check the connection
 tl hub unlink    # disconnect this device (local data is kept)
 ```
 
+If this device and the Hub both have something new, `push` combines them, here and on the Hub. `pull` stops if this device has changes that aren't on the Hub yet, because it would replace them. To drop them on purpose, use `tl hub pull --force`. It makes a backup first.
+
 Or run `tl hub watch` to push and pull automatically as data changes — see [Run Watch as a Service](/remote-access/watch-service/) to keep it running in the background.
 
 ## Connect AI apps

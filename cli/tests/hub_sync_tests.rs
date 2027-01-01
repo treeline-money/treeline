@@ -646,6 +646,140 @@ fn a_new_computer_never_replaces_the_hubs_data() {
     assert_eq!(transactions(&own_data), 1);
 }
 
+/// Pulling replaces everything. What isn't on the hub yet would be gone.
+#[test]
+fn pulling_doesnt_drop_what_the_hub_hasnt_got() {
+    let (_hub, laptop, desktop) = hub_with_two_devices();
+    tag(&desktop, "Netflix Subscription", "streaming");
+    desktop.tl(&["hub", "push"]);
+    let backups = || {
+        json(&laptop.tl(&["backup", "list", "--json"]))
+            .as_array()
+            .map_or(0, Vec::len)
+    };
+    let before = backups();
+
+    tag(&laptop, "Whole Foods Market", "groceries");
+    let out = laptop.try_tl(&["hub", "pull", "--json"]);
+    assert!(!out.status.success());
+    let said = json(&String::from_utf8_lossy(&out.stdout));
+    assert_eq!(said["status"], "unsynced_changes");
+    let out = laptop.try_tl(&["hub", "pull"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("tl hub push"), "{said}");
+    assert_eq!(tags(&laptop, "Whole Foods Market"), "groceries");
+    assert_eq!(tags(&laptop, "Netflix Subscription"), "");
+    // Only the last 20 are kept, so trying again and again would push out the others.
+    assert_eq!(backups(), before);
+
+    // Dropping them on purpose
+    laptop.tl(&["hub", "pull", "--force"]);
+    assert_eq!(backups(), before + 1);
+    assert_eq!(tags(&laptop, "Whole Foods Market"), "");
+    assert_eq!(tags(&laptop, "Netflix Subscription"), "streaming");
+
+    // And keeping them
+    tag(&laptop, "Whole Foods Market", "groceries");
+    tag(&desktop, "Payroll Deposit", "pay");
+    desktop.tl(&["hub", "push"]);
+    laptop.tl(&["hub", "push"]);
+    assert_eq!(tags(&laptop, "Whole Foods Market"), "groceries");
+    assert_eq!(tags(&laptop, "Payroll Deposit"), "pay");
+    laptop.tl(&["hub", "pull"]);
+
+    // Something without any rows is a change too.
+    for made in [
+        "CREATE VIEW mine AS SELECT 1 AS one",
+        "CREATE TABLE notes (note VARCHAR)",
+    ] {
+        laptop.tl(&["query", "--allow-writes", made]);
+        let out = laptop.try_tl(&["hub", "pull", "--json"]);
+        assert!(String::from_utf8_lossy(&out.stdout).contains("unsynced_changes"));
+        laptop.tl(&["hub", "push"]);
+    }
+}
+
+/// Treeline rewrites the file itself, and a pull can be stopped halfway.
+#[test]
+fn pulling_goes_on_if_nothing_is_lost() {
+    let (_hub, laptop, desktop) = hub_with_two_devices();
+    let link = desktop.path().join("hub.json");
+    let linked = || std::fs::read(&link).unwrap();
+    let file = || std::fs::read(desktop.path().join("treeline.duckdb")).unwrap();
+    for (n, tagged) in ["first", "second"].into_iter().enumerate() {
+        tag(&laptop, "Whole Foods Market", tagged);
+        laptop.tl(&["hub", "push"]);
+
+        let as_it_came = file();
+        desktop.tl(&[
+            "query",
+            "--allow-writes",
+            "CREATE TABLE gone AS SELECT 1 AS one",
+        ]);
+        desktop.tl(&["query", "--allow-writes", "DROP TABLE gone"]);
+        desktop.tl(&["compact"]);
+        assert!(
+            file() != as_it_came,
+            "it's the same file, so this tests nothing"
+        );
+
+        let before = linked();
+        desktop.tl(&["hub", "pull"]);
+        assert!(tags(&desktop, "Whole Foods Market").contains(tagged));
+        if n == 0 {
+            std::fs::write(&link, before).unwrap();
+            desktop.tl(&["hub", "pull"]);
+        }
+    }
+
+    // Nothing to lose either: a database without anything in it that has never synced
+    let (hub, _, _) = hub_with_two_devices();
+    let empty = Treeline::new();
+    empty.tl(&["status"]);
+    hub.link(&empty, "empty");
+    empty.tl(&["hub", "pull"]);
+    assert_eq!(transactions(&empty), 3);
+
+    let own_data = linked_with_own_data(&hub);
+    assert!(!own_data.try_tl(&["hub", "pull"]).status.success());
+    assert_eq!(transactions(&own_data), 1);
+}
+
+#[test]
+fn pulling_asks_for_the_password_only_to_look_for_changes() {
+    let (_hub, laptop, _desktop) = hub_with_two_devices();
+    let database = laptop.path().join("treeline.duckdb");
+    let backups = BackupService::new(laptop.path().into(), "treeline.duckdb".into());
+    let encryption = EncryptionService::new(laptop.path().into(), database);
+    encryption.encrypt("the password", &backups).unwrap();
+    let with_password = |args: &[&str]| {
+        let out = laptop
+            .command(args)
+            .env("TL_DB_PASSWORD", "the password")
+            .output();
+        let out = out.unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.success(), said)
+    };
+    assert!(with_password(&["hub", "push"]).0);
+    laptop.tl(&["hub", "pull"]);
+
+    let rename = "UPDATE sys_accounts SET name = 'Joint'";
+    assert!(with_password(&["query", "--allow-writes", rename]).0);
+    let nobody_there = laptop
+        .command(&["hub", "pull"])
+        .stdin(Stdio::null())
+        .output();
+    assert!(!nobody_there.unwrap().status.success());
+    let (pulled, said) = with_password(&["hub", "pull"]);
+    assert!(!pulled && said.contains("aren't on the hub yet"), "{said}");
+
+    assert!(with_password(&["hub", "push"]).0);
+    assert!(with_password(&["compact"]).0);
+    let (pulled, said) = with_password(&["hub", "pull"]);
+    assert!(pulled, "{said}");
+}
+
 #[test]
 fn a_new_computer_with_data_picks_a_side() {
     let (hub, laptop, _desktop) = hub_with_two_devices();

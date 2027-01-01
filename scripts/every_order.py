@@ -339,11 +339,24 @@ class World(Family):
             place.common, place.agreed = was[0] if cut == "unsaved" else place.common, was[1]
         place.remember_base()
 
+    def pull_instead(self, place):
+        """Somebody types that, although it would replace what changed here."""
+        try:
+            place.tl("hub", "pull", "--json")
+        except Wrong as e:
+            if "unsynced_changes" not in str(e):
+                raise
+            self.check(place, place.books, "pulling with changes that the hub hasn't got")
+        else:
+            raise Wrong("pulling replaced changes that the hub hasn't got")
+
     def do_sync(self, place, *how):
         answer = how[0] if how and how[0] in ("local", "hub") else None
         cut = how[-1] if how and how[-1] in ("lost", "unanswered", "unsaved") else None
         as_it_is, merged, questions = self.expect(place)
         hub_had, before = self.hub.books, (place.common, place.agreed)
+        if not cut and differences(place.common, place.books) and differences(hub_had, place.books):
+            self.pull_instead(place)
         if questions and not cut and answer == "local":
             if json.loads(place.tl("hub", "push", "--json"))["status"] != "conflict":
                 raise Wrong(f"it wasn't asked, although {questions}")
