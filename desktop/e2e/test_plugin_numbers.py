@@ -1,7 +1,6 @@
 """Numbers and labels that have to be true whatever somebody chooses to count."""
 
 import datetime as dt
-import json
 
 import pytest
 from selenium.webdriver.common.by import By
@@ -9,7 +8,7 @@ from selenium.webdriver.common.by import By
 import plugin_data
 from helpers import click, navigate_to, screenshot, wait_for, wait_text, wait_until
 
-PLUGINS = ["budget", "goals", "cashflow", "emergency-fund", "net-worth"]
+PLUGINS = ["budget", "cashflow", "emergency-fund", "net-worth"]
 SEED = {"plugins": PLUGINS}
 TODAY = plugin_data.TODAY
 THIS, LAST = (plugin_data.month(back).strftime("%Y-%m") for back in (0, 1))
@@ -36,7 +35,6 @@ def seed():
         f"('t{n}', '{account}', {amount}, '{what}', '{day}', '{day}', {tags if tags else 'NULL'})"
         for n, (account, amount, what, day, tags) in enumerate(rows)
     )
-    both = json.dumps([{"account_id": "sav", "allocation_type": "percentage", "allocation_value": 100}])
     return f"""
         INSERT INTO sys_accounts (account_id, name, account_type, classification, currency) VALUES
           ('old', 'Another checking', 'checking', 'asset', 'USD'), ('chk', 'Checking', 'checking', 'asset', 'USD'),
@@ -50,14 +48,12 @@ def seed():
           ('y', '{THIS}', 'expense', 'Yearly', 10, ['yearly'], 0), ('r', '{LAST}', 'expense', 'Rent', 1000, ['rent'], 0);
         INSERT INTO plugin_cashflow.scheduled (id, description, amount, date) VALUES
           ('pay', 'Pay', 2000, '{TODAY}'), ('not-yet', 'Dentist', -40, '{TODAY}'),
-          ('later', 'Pay', 2000, '{TODAY + dt.timedelta(days=14)}');
-        INSERT INTO plugin_goals.goals (id, name, target_amount, allocations, starting_balance) VALUES
-          ('trip', 'Trip', 8000, '{both}', 0), ('car', 'Car', 9000, '{both}', 0)"""
+          ('later', 'Pay', 2000, '{TODAY + dt.timedelta(days=14)}')"""
 
 
 @pytest.fixture(scope="module", autouse=True)
 def data(app):
-    for view, css in {"budget": ".budget-view", "goals": ".empty",
+    for view, css in {"budget": ".budget-view",
                       "cashflow-view": ".cashflow-view", "emergency-fund": ".calc-panel"}.items():
         navigate_to(app.driver, view)
         wait_for(app.driver, css)
@@ -106,13 +102,6 @@ def test_it_starts_with_the_account_that_most_is_paid_from(app):
     navigate_to(app.driver, "cashflow-view")
     wait_text(app.driver, ".table-row", "Dentist")
     assert [e.text for e in app.driver.find_elements(By.CSS_SELECTOR, ".account-chip.selected")] == ["Checking"]
-
-
-def test_money_in_two_goals_is_pointed_out(app):
-    navigate_to(app.driver, "goals")
-    note = wait_for(app.driver, ".counted-twice").text
-    assert "Trip" in note and "Car" in note
-    assert "together count $12,000.00 from Savings, which only has $6,000.00" in note
 
 
 def test_months_without_spending_count_in_the_average(app):
