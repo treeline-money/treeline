@@ -10,6 +10,7 @@ pub mod hub;
 pub mod import;
 pub mod mcp;
 pub mod plugin;
+pub mod plugin_run;
 pub mod query;
 pub mod schema;
 pub mod serve;

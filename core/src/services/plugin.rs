@@ -11,6 +11,80 @@ use anyhow::{Context, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use super::plugin_parts::{self, PluginParts};
+
+/// The release file with the folders of a plugin. The manifest and the page are next to it, for
+/// earlier versions of Treeline.
+const ALL_FILES: &str = "plugin.zip";
+
+fn github_api() -> String {
+    #[cfg(debug_assertions)] // For tests
+    if let Ok(address) = std::env::var("TREELINE_GITHUB_API") {
+        return address;
+    }
+    "https://api.github.com".to_string()
+}
+
+/// A plugin's folders and instructions. Nothing else from the file is used.
+fn unpack(zip: &[u8], to: &Path) -> Result<()> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip))?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i)?;
+        let name = entry.name().to_string();
+        let known = match name.split_once('/') {
+            Some((folder, file)) => {
+                plugin_parts::FOLDERS.contains(&folder)
+                    && file.ends_with(".sql")
+                    && !file.contains(['/', '\\'])
+            }
+            None => name == plugin_parts::INSTRUCTIONS,
+        };
+        if known {
+            let path = to.join(&name);
+            fs::create_dir_all(path.parent().unwrap_or(to))?;
+            std::io::copy(&mut entry, &mut fs::File::create(path)?)?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_plugin(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    for file in ["index.js", plugin_parts::INSTRUCTIONS] {
+        fs::remove_file(to.join(file)).ok();
+        if from.join(file).is_file() {
+            fs::copy(from.join(file), to.join(file))?;
+        }
+    }
+    for folder in plugin_parts::FOLDERS {
+        replace_folder(&from.join(folder), &to.join(folder))?;
+    }
+    // Last, because it says that the rest is there
+    fs::copy(from.join("manifest.json"), to.join("manifest.json"))?;
+    Ok(())
+}
+
+/// Only the SQL files in it. Without any, there's no folder either.
+fn replace_folder(from: &Path, to: &Path) -> Result<()> {
+    if to.is_dir() {
+        fs::remove_dir_all(to)?;
+    }
+    if !from.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let path = entry?.path();
+        if let (true, Some(name)) = (
+            path.extension().is_some_and(|e| e == "sql"),
+            path.file_name(),
+        ) {
+            fs::copy(&path, to.join(name))?;
+        }
+    }
+    Ok(())
+}
+
 // Embed plugin template files at compile time
 // These point to the actual template directory, so there's no duplication
 mod embedded_template {
@@ -58,6 +132,9 @@ pub struct PluginManifest {
     pub source: String,
     #[serde(default)]
     pub permissions: serde_json::Value,
+    /// Whether all of it is here. Earlier versions of Treeline only download the page.
+    #[serde(default)]
+    pub complete: bool,
 }
 
 impl PluginManifest {
@@ -321,11 +398,13 @@ impl PluginService {
             });
         }
 
+        PluginParts::read(&source_dir)?;
+
         // Install to plugins directory
-        let install_dir = self.plugins_dir.join(&manifest.id);
+        let install_dir = self.folder_of(&manifest.id)?;
         fs::create_dir_all(&install_dir)?;
 
-        fs::copy(&manifest_path, install_dir.join("manifest.json"))?;
+        copy_plugin(&source_dir, &install_dir)?;
         fs::copy(&dist_file, install_dir.join("index.js"))?;
 
         Ok(PluginResult {
@@ -345,14 +424,14 @@ impl PluginService {
         // Get release info from GitHub API
         let api_url = if let Some(v) = version {
             format!(
-                "https://api.github.com/repos/{}/{}/releases/tags/{}",
-                owner, repo, v
+                "{}/repos/{}/{}/releases/tags/{}",
+                github_api(),
+                owner,
+                repo,
+                v
             )
         } else {
-            format!(
-                "https://api.github.com/repos/{}/{}/releases/latest",
-                owner, repo
-            )
+            format!("{}/repos/{}/{}/releases/latest", github_api(), owner, repo)
         };
 
         let client = reqwest::blocking::Client::new();
@@ -420,18 +499,32 @@ impl PluginService {
         let manifest_content = client.get(&assets["manifest.json"]).send()?.bytes()?;
         let index_content = client.get(&assets["index.js"]).send()?.bytes()?;
 
-        let mut manifest: PluginManifest = serde_json::from_slice(&manifest_content)?;
-        manifest.source = format!("https://github.com/{}/{}", owner, repo);
+        // What this version of Treeline doesn't know stays in the manifest.
+        let mut written: serde_json::Value = serde_json::from_slice(&manifest_content)?;
+        written["source"] = serde_json::json!(format!("https://github.com/{}/{}", owner, repo));
+        written["complete"] = serde_json::json!(true);
+        let manifest: PluginManifest = serde_json::from_value(written.clone())?;
+        let files = match assets.get(ALL_FILES) {
+            Some(url) => Some(client.get(url).send()?.error_for_status()?.bytes()?),
+            None => None, // It only has a page.
+        };
 
         // Install to plugins directory
-        let install_dir = self.plugins_dir.join(&manifest.id);
+        let install_dir = self.folder_of(&manifest.id)?;
         fs::create_dir_all(&install_dir)?;
 
+        // All of it or nothing: it's put together somewhere else, and checked.
+        let new = tempfile::TempDir::new()?;
         fs::write(
-            install_dir.join("manifest.json"),
-            serde_json::to_string_pretty(&manifest)?,
+            new.path().join("manifest.json"),
+            serde_json::to_string_pretty(&written)?,
         )?;
-        fs::write(install_dir.join("index.js"), &index_content)?;
+        fs::write(new.path().join("index.js"), &index_content)?;
+        if let Some(files) = files {
+            unpack(&files, new.path())?;
+        }
+        PluginParts::read(new.path())?;
+        copy_plugin(new.path(), &install_dir)?;
 
         let version = release_data["tag_name"]
             .as_str()
@@ -537,6 +630,45 @@ impl PluginService {
         })
     }
 
+    /// Where a plugin is, or goes. Its ID is the name of the folder, so it can't be a path.
+    fn folder_of(&self, id: &str) -> Result<PathBuf> {
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        anyhow::ensure!(
+            !id.is_empty() && id.chars().all(plain),
+            "\"{id}\" can't be the ID of a plugin: only letters, numbers and -"
+        );
+        Ok(self.plugins_dir.join(id))
+    }
+
+    /// Download what an earlier version of Treeline left out, in the version that's installed.
+    /// Says for which plugins that didn't work, for example without internet.
+    pub fn complete(&self, only: Option<&str>) -> Vec<(String, anyhow::Error)> {
+        let manifests = self.list_manifests().unwrap_or_default().into_iter();
+        let missing = manifests
+            .filter(|m| !m.complete && !m.source.is_empty() && only.is_none_or(|id| id == m.id));
+        let failed = missing.filter_map(|m| {
+            let result = self
+                .install_from_github(&m.source, Some(&format!("v{}", m.version)))
+                .and_then(|r| r.error.map_or(Ok(()), |e| Err(anyhow::anyhow!(e))));
+            result.err().map(|e| (m.id, e))
+        });
+        failed.collect()
+    }
+
+    /// What the installed plugins bring besides a page. One that's broken is left out, and
+    /// comes with the reason.
+    pub fn parts(&self) -> (Vec<PluginParts>, Vec<(String, anyhow::Error)>) {
+        let (mut parts, mut broken) = (Vec::new(), Vec::new());
+        for manifest in self.list_manifests().unwrap_or_default() {
+            match PluginParts::read(&self.plugins_dir.join(&manifest.id)) {
+                Ok(found) => parts.extend(found),
+                Err(e) => broken.push((manifest.id, e)),
+            }
+        }
+        parts.sort_by(|a, b| a.id.cmp(&b.id));
+        (parts, broken)
+    }
+
     /// Read the manifest of every installed plugin.
     ///
     /// Unreadable or malformed manifests are skipped rather than failing the
@@ -597,14 +729,14 @@ impl PluginService {
 
         let api_url = if let Some(v) = version {
             format!(
-                "https://api.github.com/repos/{}/{}/releases/tags/{}",
-                owner, repo, v
+                "{}/repos/{}/{}/releases/tags/{}",
+                github_api(),
+                owner,
+                repo,
+                v
             )
         } else {
-            format!(
-                "https://api.github.com/repos/{}/{}/releases/latest",
-                owner, repo
-            )
+            format!("{}/repos/{}/{}/releases/latest", github_api(), owner, repo)
         };
 
         let client = reqwest::blocking::Client::new();

@@ -4,14 +4,14 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::Result;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
 mod commands;
 mod output;
 
 use commands::{
-    backup, compact, demo, doctor, encrypt, holdings, hub, import, mcp, plugin, query, schema,
-    serve, setup, status, sync, tag, update,
+    backup, compact, demo, doctor, encrypt, holdings, hub, import, mcp, plugin, plugin_run, query,
+    schema, serve, setup, status, sync, tag, update,
 };
 
 /// Treeline - personal finance in your terminal
@@ -275,10 +275,17 @@ enum Commands {
         #[arg(long, default_value = "4242")]
         port: u16,
     },
+
+    /// What an installed plugin brings, such as `tl goals progress`
+    #[command(external_subcommand)]
+    OfPlugin(Vec<String>),
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    // The plugins are only known here, so their commands are added to the help.
+    let command = Cli::command().before_help(plugin_run::list().unwrap_or_default());
+    let matches = command.get_matches();
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
 
     // Check if this is a command that shouldn't show update notifications
     let is_update_command = matches!(
@@ -401,5 +408,13 @@ fn run(cli: Cli) -> Result<()> {
         Commands::Mcp => mcp::run(),
         Commands::Hub { command } => hub::run(command),
         Commands::Serve { host, port } => serve::run(&host, port),
+        Commands::OfPlugin(args) => match plugin_run::run(&args)? {
+            true => Ok(()),
+            false => {
+                let message = format!("unrecognized subcommand '{}'", args[0]);
+                let kind = clap::error::ErrorKind::InvalidSubcommand;
+                Cli::command().error(kind, message).exit()
+            }
+        },
     }
 }

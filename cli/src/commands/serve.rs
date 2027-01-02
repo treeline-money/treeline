@@ -537,7 +537,11 @@ async fn handle_mcp(
         }
     };
 
-    let is_write = is_write_request(&req);
+    // What a plugin's tool does is in the plugin.
+    let of_plugin = requested_tool(&req)
+        .filter(|name| !WRITE_TOOLS.contains(name) && !TOOLS_REQUIRING_DB.contains(name))
+        .and_then(mcp::plugin_tool_changes);
+    let is_write = is_write_request(&req) || of_plugin == Some(true);
 
     if is_write && !has_scope(&validated.scopes, SCOPE_WRITE) {
         return insufficient_scope_response(SCOPE_WRITE);
@@ -550,7 +554,8 @@ async fn handle_mcp(
     // `tools/list`, and tools that don't need DuckDB (`version`,
     // `encryption_status`, `demo`) still work, so thin clients can
     // connect and discover capabilities before the user has pushed a database.
-    if requires_database(&req) && !state.hub_service.has_database() {
+    let needs_database = requires_database(&req) || of_plugin.is_some();
+    if needs_database && !state.hub_service.has_database() {
         return no_database_response(&req);
     }
 
@@ -575,7 +580,8 @@ async fn handle_mcp(
         };
         mcp::handle_request(req, caller)
     };
-    let response = if is_write {
+    // Also a plugin's query: before the first one, its tables are created.
+    let response = if is_write || of_plugin.is_some() {
         let _lock = state.db_lock.write().await;
         let state = state.clone();
         tokio::task::spawn_blocking(move || {
@@ -604,34 +610,24 @@ async fn handle_mcp(
     }
 }
 
-/// Name of the tool a `tools/call` request invokes. Only the name is logged,
-/// never arguments: they can contain SQL over the user's financial data.
-fn tool_name(req: &mcp::JsonRpcRequest) -> Option<String> {
+/// The tool a `tools/call` request invokes
+fn requested_tool(req: &mcp::JsonRpcRequest) -> Option<&str> {
     if req.method != "tools/call" {
         return None;
     }
-    req.params
-        .as_ref()
-        .and_then(|p| p.get("name"))
-        .and_then(|n| n.as_str())
-        .map(|name| {
-            name.chars()
-                .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .take(40)
-                .collect()
-        })
+    req.params.as_ref()?.get("name")?.as_str()
+}
+
+/// For the log: only the name, never arguments. They can contain SQL over the user's
+/// financial data.
+fn tool_name(req: &mcp::JsonRpcRequest) -> Option<String> {
+    let name = requested_tool(req)?.chars();
+    let name = name.filter(|c| c.is_ascii_alphanumeric() || *c == '_');
+    Some(name.take(40).collect())
 }
 
 fn requires_database(req: &mcp::JsonRpcRequest) -> bool {
-    if req.method != "tools/call" {
-        return false;
-    }
-    req.params
-        .as_ref()
-        .and_then(|p| p.get("name"))
-        .and_then(|n| n.as_str())
-        .map(|name| TOOLS_REQUIRING_DB.contains(&name))
-        .unwrap_or(false)
+    requested_tool(req).is_some_and(|name| TOOLS_REQUIRING_DB.contains(&name))
 }
 
 fn no_database_response(req: &mcp::JsonRpcRequest) -> axum::response::Response {
@@ -650,15 +646,7 @@ fn no_database_response(req: &mcp::JsonRpcRequest) -> axum::response::Response {
 }
 
 fn is_write_request(req: &mcp::JsonRpcRequest) -> bool {
-    if req.method != "tools/call" {
-        return false;
-    }
-    req.params
-        .as_ref()
-        .and_then(|p| p.get("name"))
-        .and_then(|n| n.as_str())
-        .map(|name| WRITE_TOOLS.contains(&name))
-        .unwrap_or(false)
+    requested_tool(req).is_some_and(|name| WRITE_TOOLS.contains(&name))
 }
 
 async fn handle_mcp_get(

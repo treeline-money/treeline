@@ -506,6 +506,94 @@ const migrations: PluginMigration[] = [
 - **Migrations run once** - Treeline tracks which versions have run in `plugin_<id>.schema_migrations`
 - **Use your schema name** - All tables should be in `plugin_<id>.*`
 
+## Queries and Commands
+
+A plugin can also work in the terminal and for AIs, also where the app never runs, such as on a hub. Add SQL files next to your page:
+
+```
+my-plugin/
+├── manifest.json            # Describes the queries and commands
+├── INSTRUCTIONS.md          # What an AI should know about your plugin
+├── migrations/
+│   └── 001_create_items.sql
+├── queries/
+│   └── all.sql              # Only reads
+└── commands/
+    └── add.sql              # Changes your plugin's own tables
+```
+
+```sql title="queries/all.sql"
+SELECT name, amount FROM plugin_my_plugin.items ORDER BY name
+```
+
+```sql title="commands/add.sql"
+INSERT INTO plugin_my_plugin.items (id, name, amount)
+VALUES (uuid()::VARCHAR, $name, $amount)
+```
+
+`manifest.json` says what they do and what can be given:
+
+```json
+{
+  "queries": {
+    "all": { "description": "Every item" }
+  },
+  "commands": {
+    "add": {
+      "description": "Add an item",
+      "then": "all",
+      "params": {
+        "name": { "type": "text" },
+        "amount": { "type": "number", "min": 0, "optional": true, "description": "In dollars" }
+      }
+    }
+  }
+}
+```
+
+That's all. People get `tl my-plugin add --name Coffee --amount 4`, and AIs get the tools `my_plugin_add` and `my_plugin_all`. Everything is optional: a plugin can have only a page, only commands, or both.
+
+Keep the list short. An AI gets all of them in every conversation, so one command that saves a whole item works better than one for each button on your page.
+
+### Parameters
+
+`$name` in the SQL is the parameter `name`. Treeline checks the values before the SQL runs, and explains what's wrong.
+
+| Field | Description |
+|-------|-------------|
+| `type` | `text`, `number`, `date`, `boolean`, `list` or `json` |
+| `description` | For `tl my-plugin add --help` and for AIs |
+| `optional` | If it isn't given, it's `NULL` in the SQL |
+| `min`, `max` | For a number |
+| `choices` | For a text: nothing else is allowed |
+| `fields` | For a list: what each entry can have, described like parameters |
+
+A `list` is a `VARCHAR[]` in the SQL. With `fields`, it's JSON with a list of objects. `$today` and `$currency` are always there: today's date, and the currency from Settings.
+
+### Commands
+
+- **Several statements** in one file, separated by semicolons, either all happen or none
+- **`error('…')`** in the SQL stops a command, and people read the text
+- **`then`** names the query that a command answers with, so that nobody has to ask for the result
+- **Nothing changed** is an error too. Use it for things like a name that doesn't exist
+- **Names instead of IDs**: people and AIs know what something is called
+
+### Migrations in Files
+
+With queries or commands, your migrations have to be files too, because the app may never run. The name has the version and the name of the migration. Import the same files in `index.ts`:
+
+```typescript
+import createItems from "../migrations/001_create_items.sql?raw";
+
+const migrations: PluginMigration[] = [
+  { version: 1, name: "create_items", up: createItems },
+];
+```
+
+Both run each version only once, whichever comes first. Use a semicolon only at the end of a statement, not in comments or texts.
+
+`tl plugin install .` checks all files, and says what doesn't fit. To add queries and commands to a plugin that you've already published, see [Publishing](/plugins/publishing/#queries-and-commands).
+
 ## Doctor Checks
 
 Your plugin's UI only runs inside the desktop app. Its schema, on the other hand,

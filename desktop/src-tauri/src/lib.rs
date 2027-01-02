@@ -26,8 +26,7 @@ use treeline_core::services::{
 };
 use treeline_core::{DuckDbRepository, Transaction, TreelineContext};
 
-mod permissions;
-use permissions::PluginContext;
+use treeline_core::services::plugin_permissions::{self as permissions, PluginContext};
 
 /// Compare CalVer versions (YY.M.DDRR format)
 ///

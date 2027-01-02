@@ -434,7 +434,7 @@ This is a write, so it needs `tl query --allow-writes` or the MCP `query_write` 
 
 ## Retirement scenarios (Plan plugin)
 
-The Plan plugin answers when someone can retire, how much they can spend then, and from when a lower income would do. **Never calculate or estimate these results yourself.** Treeline does, from the user's accounts, transactions and scenarios, and the Plan page shows the same numbers. To answer a what-if question, add a scenario and read its results. If `plugin_plan.results` doesn't exist, the user doesn't have the plugin, and if it has no rows, they haven't started a plan on the Plan page yet. Say so instead of making one up.
+The Plan plugin answers when someone can retire, how much they can spend then, and from when a lower income would do. **Never calculate or estimate these results yourself.** Treeline does, from the user's accounts, transactions and scenarios, and the Plan page shows the same numbers. To answer a what-if question, add a scenario and read its results. If you have the `plan_*` tools, use those to save scenarios and get results: they check what you send. You only need the SQL here for more detail, or if the tools aren't there. If `plugin_plan.results` doesn't exist, the user doesn't have the plugin, and if it has no rows, they haven't started a plan on the Plan page yet. Say so instead of making one up.
 
 ```sql title="Plan plugin"
 SELECT * FROM plugin_plan.results;
@@ -512,6 +512,7 @@ Use a new `scenario_id`, and a short name that says what's different. To delete 
 - `per_year` is above 0 for income, after tax, and below 0 for expenses.
 - `starts` is `now`, `retirement` or an age. `ends` is `retirement`, `life` or the last age that still counts. Both are text. Something that happens once starts and ends at the same age.
 - `from_work` is true for pay. It ends with retiring, if not before.
+- `tags` is the transactions that it's about, as JSON: `["food + groceries", "gas"]`. Each entry is all tags of a transaction, in alphabetical order. With `linked`, `per_year` follows them. For a cost that's about to rise, such as school, don't set `linked` to false for all expenses. Take its entry out of the row that has it, and add a row with only that entry, the new `per_year`, and `linked` set to false.
 - `rises` is `NULL` for what goes up with inflation, 0 for what never does, like a fixed mortgage payment, or a yearly rate like `0.04`.
 - To change something from the baseline, copy its row with the same `amount_id`, as above. Set `linked` to false if you change `per_year`: with `linked`, the amount follows the user's transactions. To leave it out, copy it with `left_out` set to true.
 
