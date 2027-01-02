@@ -177,12 +177,12 @@ fn halves(before: &[u8], after: &[u8], random: &mut impl FnMut() -> u64) -> Vec<
 
 #[test]
 fn a_save_that_was_cut_off_halfway_is_undone() {
-    let mut state = 1u64;
-    let mut random = || {
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
-        state >> 40
-    };
-    for key in [None, Some(KEY)] {
+    let cut_off_with = |key: Option<&'static str>| {
+        let mut state = 1u64;
+        let mut random = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            state >> 40
+        };
         let treeline = Treeline::new(key);
         let (mut cut_off, mut unreadable) = (0, 0);
         for save in saves() {
@@ -214,7 +214,11 @@ fn a_save_that_was_cut_off_halfway_is_undone() {
         }
         println!("password: {}, {cut_off} cut off", key.is_some());
         assert_eq!(unreadable, 30, "this doesn't test anything anymore");
-    }
+    };
+    std::thread::scope(|threads| {
+        threads.spawn(|| cut_off_with(None));
+        threads.spawn(|| cut_off_with(Some(KEY)));
+    });
 }
 
 /// What it was going to save was already safe, in the `.wal` file.
