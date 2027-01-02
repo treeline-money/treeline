@@ -48,7 +48,10 @@ def seed():
         INSERT INTO sys_transactions (transaction_id, account_id, amount, description, transaction_date, posted_date, tags)
           VALUES {values};
         INSERT INTO plugin_budget.categories (category_id, month, type, name, expected, tags, sort_order) VALUES
-          ('y', '{THIS}', 'expense', 'Yearly', 10, ['yearly'], 0), ('r', '{LAST}', 'expense', 'Rent', 1000, ['rent'], 0);
+          ('y', '{THIS}', 'expense', 'Yearly', 10, ['yearly'], 0), ('r', '{LAST}', 'expense', 'Rent', 1000, ['rent'], 0),
+          ('i', '{THIS}', 'income', 'Income', 3000, ['pay'], 1);
+        INSERT INTO plugin_budget.rollovers (rollover_id, source_month, from_category, to_category, to_month, amount)
+          VALUES ('ro', '{LAST}', 'Rent', 'Yearly', '{THIS}', 25);
         INSERT INTO plugin_cashflow.scheduled (id, description, amount, date) VALUES
           ('pay', 'Pay', 2000, '{TODAY}'), ('not-yet', 'Dentist', -40, '{TODAY}'),
           ('later', 'Pay', 2000, '{TODAY + dt.timedelta(days=14)}');
@@ -117,6 +120,13 @@ def test_savings_that_dont_grow_have_no_date(app):
     pace = lambda card: card.split("AT CURRENT PACE")[1].split()[0]
     assert pace(boat) == "–"
     assert pace(trip) in "JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split()
+
+
+def test_the_balance_is_whats_left(app):
+    """2,000 came in, nothing went out, and 25 are from last month. 3,000 and 10 were planned."""
+    navigate_to(app.driver, "budget")
+    balance = wait_text(app.driver, ".metric-card", "income + expenses")
+    wait_until("the balance", lambda: "$2,025.00" in balance.text)
 
 
 def test_months_without_spending_count_in_the_average(app):
