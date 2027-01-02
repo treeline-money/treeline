@@ -9,11 +9,14 @@ import time
 from pathlib import Path
 
 import pytest
+from filelock import FileLock
 from selenium import webdriver
 from selenium.common.exceptions import NoSuchWindowException
 from selenium.webdriver.remote.webdriver import WebDriver
 
-WEBDRIVER_PORT = int(os.environ.get("TAURI_WEBDRIVER_PORT", "4445"))
+# With `pytest -n 3`, each worker has its own app, on its own port.
+WORKER = int(os.environ.get("PYTEST_XDIST_WORKER", "gw0")[2:])
+WEBDRIVER_PORT = int(os.environ.get("TAURI_WEBDRIVER_PORT", "4445")) + WORKER
 WEBDRIVER_URL = f"http://127.0.0.1:{WEBDRIVER_PORT}"
 DESKTOP_DIR = Path(__file__).resolve().parent.parent
 E2E_DIR = Path(__file__).resolve().parent
@@ -37,7 +40,7 @@ PLUGIN_DIRS = {
 }
 
 IS_WINDOWS = sys.platform == "win32"
-CLI_KEYCHAIN = "treeline-e2e-cli"
+CLI_KEYCHAIN = f"treeline-e2e-cli-{WORKER}"
 
 # Find the tl CLI binary
 TL_BINARY = os.environ.get(
@@ -114,6 +117,21 @@ def run_tl(treeline_dir: str, *args, env: dict | None = None):
     return result.stdout
 
 
+def build_plugin(plugin_dir: Path):
+    """Only once in each run, also if several workers need it at the same time"""
+    run = os.environ.get("PYTEST_XDIST_TESTRUNUID", str(os.getpid()))
+    built = Path(tempfile.gettempdir()) / f"treeline-e2e-{run}-{plugin_dir.name}"
+    with FileLock(f"{built}.lock"):
+        if built.exists():
+            return
+        if not (plugin_dir / "node_modules").exists():
+            print(f"  Installing deps for {plugin_dir.name}...")
+            subprocess.run([NPM, "install"], cwd=plugin_dir, check=True, capture_output=True)
+        print(f"  Building {plugin_dir.name}...")
+        subprocess.run([NPM, "run", "build"], cwd=plugin_dir, check=True, capture_output=True)
+        built.touch()
+
+
 def seed_from_config(treeline_dir: str, seed: dict):
     """Seed a treeline directory based on a SEED config dict.
 
@@ -173,16 +191,7 @@ def seed_from_config(treeline_dir: str, seed: dict):
                 f"Clone treeline-money/plugin-{plugin_name} alongside the treeline repo."
             )
 
-        if not (plugin_dir / "node_modules").exists():
-            print(f"  Installing deps for {plugin_name}...")
-            subprocess.run(
-                [NPM, "install"], cwd=plugin_dir, check=True, capture_output=True
-            )
-
-        print(f"  Building {plugin_name}...")
-        subprocess.run(
-            [NPM, "run", "build"], cwd=plugin_dir, check=True, capture_output=True
-        )
+        build_plugin(plugin_dir)
         run_tl(treeline_dir, "plugin", "install", str(plugin_dir))
         print(f"  Installed {plugin_name} from {plugin_dir.name}")
 
@@ -202,6 +211,7 @@ class App:
             "TREELINE_DIR": str(self.dir),
             "TREELINE_DISABLE_UPDATE_CHECKS": "1",
             "TL_KEYCHAIN_SERVICE": self.keychain,
+            "TAURI_WEBDRIVER_PORT": str(WEBDRIVER_PORT),
         }
         binary = os.environ.get("TAURI_E2E_BINARY")
         if binary:
