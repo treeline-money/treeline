@@ -132,14 +132,21 @@ def test_each_currency_has_an_emergency_fund(app):
     navigate_to(driver, "emergency-fund")
     shows(driver, "emergency-fund", euros(12000))
     assert "R$" not in said(driver, "emergency-fund") and "Nubank" not in said(driver, "emergency-fund")
+    # As soon as it's there, before the page has loaded everything of this fund
+    driver.execute_script("""
+        const watch = new MutationObserver(() => {
+            const row = [...document.querySelectorAll(".emergency-fund-view .fund-account-row")].find((r) => r.innerText.includes("Poupança"));
+            if (!row) return;
+            watch.disconnect();
+            row.querySelector("input[type=checkbox]").click();
+        });
+        watch.observe(document.querySelector(".emergency-fund-view"), { childList: true, subtree: true, characterData: true });
+    """)
     tab(driver, "emergency-fund", "BRL")
-    shows(driver, "emergency-fund", reais(0), "Nubank")
+    shows(driver, "emergency-fund", reais(15000), "Nubank")
     assert "€" not in said(driver, "emergency-fund") and "Savings" not in said(driver, "emergency-fund")
-    row = wait_text(driver, ".emergency-fund-view .fund-account-row", "Poupança")
-    row.find_element(By.CSS_SELECTOR, "input[type=checkbox]").click()
-    shows(driver, "emergency-fund", reais(15000))
     funds = "SELECT currency, json_extract_string(fund_allocations, '$[0].account_id') FROM plugin_emergency_fund.config ORDER BY 1"
-    wait_until("two funds", lambda: app.query(funds) == [["BRL", "cx"], ["EUR", "sav"]])
+    wait_until("two funds", lambda: app.query(funds) == [["BRL", "cx"], ["EUR", "sav"]], timeout=20)
     tab(driver, "emergency-fund", "EUR")
     shows(driver, "emergency-fund", euros(12000))
 

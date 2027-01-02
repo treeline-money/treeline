@@ -81,6 +81,20 @@ pub(crate) fn base_config() -> Result<duckdb::Config> {
     Ok(config)
 }
 
+/// How much memory there is, in bytes: of the container, if it has a limit. DuckDB knows that
+/// on every system, because it takes 80% of it if it isn't told otherwise.
+pub fn memory_of_this_computer() -> Result<u64> {
+    let conn = Connection::open_in_memory()?;
+    let most: String =
+        conn.query_row("SELECT current_setting('memory_limit')", [], |r| r.get(0))?;
+    let (number, unit) = most.split_once(' ').context("No size")?;
+    let unit = ["bytes", "KiB", "MiB", "GiB", "TiB"]
+        .iter()
+        .position(|u| *u == unit)
+        .with_context(|| format!("Unknown size: {most}"))?;
+    Ok((number.parse::<f64>()? * 1024f64.powi(unit as i32) / 0.8) as u64)
+}
+
 /// Take a database's filesystem lock, waiting for whoever holds it. Released
 /// when the returned file is dropped.
 ///

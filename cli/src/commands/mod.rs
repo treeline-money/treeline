@@ -9,6 +9,7 @@ pub mod holdings;
 pub mod hub;
 pub mod import;
 pub mod mcp;
+pub mod own_process;
 pub mod plugin;
 pub mod plugin_run;
 pub mod query;
@@ -66,6 +67,13 @@ fn derive_key_cached(
 }
 
 /// Get or create treeline context
+pub fn get_context() -> Result<TreelineContext> {
+    let encryption_key = database_key()?;
+    TreelineContext::new(&get_treeline_dir(), encryption_key.as_deref())
+        .map_err(|e| anyhow::anyhow!("Failed to open the database: {e:#}"))
+}
+
+/// The key for this computer's database, if it has a password.
 ///
 /// Key resolution priority:
 /// 1. TL_DB_KEY env var (pre-derived hex key, for automation/CI)
@@ -73,7 +81,7 @@ fn derive_key_cached(
 /// 3. OS keychain lookup (with validation)
 /// 4. Interactive prompt (CLI only — not available for MCP)
 /// 5. Error with clear message offering choices
-pub fn get_context() -> Result<TreelineContext> {
+pub fn database_key() -> Result<Option<String>> {
     let treeline_dir = get_treeline_dir();
 
     // Create directory if it doesn't exist
@@ -81,7 +89,7 @@ pub fn get_context() -> Result<TreelineContext> {
         .with_context(|| format!("Failed to create treeline directory: {:?}", treeline_dir))?;
 
     // Determine encryption key
-    let encryption_key = if let Ok(key) = std::env::var("TL_DB_KEY") {
+    Ok(if let Ok(key) = std::env::var("TL_DB_KEY") {
         // Priority 1: Already derived key (used by Tauri app)
         Some(key)
     } else if let Ok(password) = std::env::var("TL_DB_PASSWORD") {
@@ -131,10 +139,7 @@ pub fn get_context() -> Result<TreelineContext> {
         } else {
             None
         }
-    };
-
-    TreelineContext::new(&treeline_dir, encryption_key.as_deref())
-        .map_err(|e| anyhow::anyhow!("Failed to open the database: {e:#}"))
+    })
 }
 
 /// Try to get the encryption key via interactive prompt, or error if not a TTY.
