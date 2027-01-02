@@ -224,9 +224,9 @@ class App:
             "TREELINE_DISABLE_UPDATE_CHECKS": "1",
             "TL_KEYCHAIN_SERVICE": self.keychain,
             "TAURI_WEBDRIVER_PORT": str(WEBDRIVER_PORT),
-            # Apps that share this folder on Windows also share a browser process. If one of
-            # them is closed, the others can lose their window.
-            "WEBVIEW2_USER_DATA_FOLDER": str(self.dir.parent / "webview"),
+            # On Windows, the browser process of an app that was just killed keeps this folder
+            # a little longer. An app that gets the same one then never has a window.
+            "WEBVIEW2_USER_DATA_FOLDER": tempfile.mkdtemp(prefix="webview-", dir=self.dir.parent),
         }
         binary = os.environ.get("TAURI_E2E_BINARY")
         if binary:
