@@ -126,13 +126,13 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           printf 'Image tags:\n%s' "$(printf '  %s\n' "${TAGS[@]}")"
 
-      # Mirror ci.yml's `build-cli` job: bump the workspace version in
-      # Cargo.toml before the Rust build so `tl --version` in the image
-      # reflects what was built, not the 0.0.0-dev placeholder. Build-time
-      # mutation only — not committed. Release builds get the release
+      # `tl --version` in the image says what was built, not the 0.0.0-dev
+      # placeholder. Dockerfile.hub sets it after it has compiled the
+      # dependencies, so that those stay cached. Release builds get the release
       # version; other builds get `<last release>-dev.g<short sha>`, so the
       # hub's `version` tool can say which release it was built after.
-      - name: Set version in Cargo.toml
+      - name: Choose the version
+        id: version
         shell: bash
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
@@ -151,8 +151,8 @@ jobs:
               echo "::error::No release tag found to stamp the version (is fetch-depth 0?)"; exit 1; }
             VERSION="${BASE#v}-dev.g$(git rev-parse --short=7 HEAD)"
           fi
-          echo "Setting workspace version to $VERSION"
-          sed -i 's/^version = .*/version = "'"$VERSION"'"/' Cargo.toml
+          echo "Version: $VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Build and push
         uses: docker/build-push-action@v6
@@ -160,6 +160,7 @@ jobs:
           context: .
           file: Dockerfile.hub
           platforms: linux/amd64
+          build-args: VERSION=${{ steps.version.outputs.version }}
           push: true
           tags: ${{ steps.tags.outputs.tags }}
           # GHA cache for Docker layers — Rust compiles dominate the build,
