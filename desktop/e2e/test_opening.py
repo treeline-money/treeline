@@ -3,7 +3,6 @@
 import json
 
 from selenium.webdriver.common.by import By
-from selenium.webdriver.support.ui import WebDriverWait
 
 from helpers import (
     close_settings,
@@ -13,6 +12,7 @@ from helpers import (
     wait_gone,
     wait_text,
     wait_until,
+    waiting,
 )
 
 SEED = {"accounts": [{"file": "checking.csv", "name": "Checking"}], "plugins": ["budget", "goals"]}
@@ -70,7 +70,7 @@ def test_switching_a_plugin_off_and_on_needs_no_restart(app):
     assert "query" not in tabs(driver)
 
     driver.find_element(By.XPATH, toggle).click()
-    WebDriverWait(driver, 10).until(lambda d: d.find_elements(By.CSS_SELECTOR, query))
+    waiting(driver, 10).until(lambda d: d.find_elements(By.CSS_SELECTOR, query))
     close_settings(driver)
     navigate_to(driver, "query")
     wait_text(driver, "body", "SQL Query")

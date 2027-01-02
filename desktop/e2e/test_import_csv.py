@@ -3,9 +3,8 @@
 The other way in, picking a file, opens a native dialog that WebDriver can't drive.
 """
 
-from selenium.webdriver.support.ui import WebDriverWait
 
-from helpers import click, click_button, fill, navigate_to, screenshot, wait_text
+from helpers import click, click_button, fill, navigate_to, screenshot, wait_text, waiting
 
 SEED = {"imports": ["checking.csv"]}
 
@@ -39,7 +38,7 @@ def test_import_from_the_imports_folder(app):
 def test_imported_file_leaves_the_imports_folder(app):
     """Otherwise the app offers the same file again every time it's opened."""
     imports = app.dir / "imports"
-    WebDriverWait(app.driver, 10).until(
+    waiting(app.driver, 10).until(
         lambda _: (imports / "imported" / "checking.csv").exists(),
         f"left behind: {[p.name for p in imports.iterdir()]}",
     )

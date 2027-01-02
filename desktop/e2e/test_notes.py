@@ -4,9 +4,8 @@ from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support import expected_conditions as EC
-from selenium.webdriver.support.ui import WebDriverWait
 
-from helpers import dismiss_modals, navigate_to, screenshot
+from helpers import dismiss_modals, navigate_to, screenshot, waiting
 
 SEED = {
     "accounts": [
@@ -20,13 +19,13 @@ NOTE_TEXT = "Tried a new burger spot\nOrdered the special"
 def test_notes_round_trip(driver):
     # CI runners (especially headed WebKit on Linux) can be noticeably slower
     # than local dev.
-    WebDriverWait(driver, 30).until(
+    waiting(driver, 30).until(
         EC.presence_of_element_located((By.CSS_SELECTOR, "aside.sidebar"))
     )
     dismiss_modals(driver)
     navigate_to(driver, "transactions")
 
-    wait = WebDriverWait(driver, 20)
+    wait = waiting(driver, 20)
     row = wait.until(
         EC.element_to_be_clickable((By.CSS_SELECTOR, '[role="option"]'))
     )

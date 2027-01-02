@@ -199,6 +199,8 @@ def seed_from_config(treeline_dir: str, seed: dict):
 class App:
     """The running app and the Treeline folder it uses."""
 
+    running: "App | None" = None
+
     def __init__(self, treeline_dir: str):
         self.dir = Path(treeline_dir)
         self.keychain = f"treeline-e2e-{os.getpid()}"
@@ -215,12 +217,16 @@ class App:
         raise TimeoutError("settings.json can't be read")
 
     def start(self):
+        App.running = self
         env = {
             **os.environ,
             "TREELINE_DIR": str(self.dir),
             "TREELINE_DISABLE_UPDATE_CHECKS": "1",
             "TL_KEYCHAIN_SERVICE": self.keychain,
             "TAURI_WEBDRIVER_PORT": str(WEBDRIVER_PORT),
+            # Apps that share this folder on Windows also share a browser process. If one of
+            # them is closed, the others can lose their window.
+            "WEBVIEW2_USER_DATA_FOLDER": str(self.dir.parent / "webview"),
         }
         binary = os.environ.get("TAURI_E2E_BINARY")
         if binary:
@@ -307,19 +313,17 @@ def driver(app) -> WebDriver:
     return app.driver
 
 
-@pytest.fixture(autouse=True)
-def _screenshot_on_failure(request, app):
-    """Automatically save a screenshot when a test fails."""
-    yield
-    if hasattr(request.node, "rep_call") and request.node.rep_call.failed:
-        SCREENSHOT_DIR.mkdir(exist_ok=True)
-        name = request.node.name.replace("[", "_").replace("]", "")
-        app.driver.save_screenshot(str(SCREENSHOT_DIR / f"FAILED_{name}.png"))
-
-
-@pytest.hookimpl(tryfirst=True, hookwrapper=True)
+@pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
-    """Attach test result to the request node for screenshot-on-failure."""
-    outcome = yield
-    rep = outcome.get_result()
-    setattr(item, f"rep_{rep.when}", rep)
+    """What the app shows when a test fails, also if that's while it's being set up"""
+    rep = (yield).get_result()
+    if not rep.failed or rep.when == "teardown" or not App.running or not App.running.driver:
+        return
+    name = item.name.replace("[", "_").replace("]", "")
+    try:
+        SCREENSHOT_DIR.mkdir(exist_ok=True)
+        App.running.driver.save_screenshot(str(SCREENSHOT_DIR / f"FAILED_{name}.png"))
+        text = App.running.driver.execute_script("return document.body.innerText")
+        rep.sections.append(("What the app shows", text[:3000]))
+    except Exception as e:
+        rep.sections.append(("What the app shows", f"Nothing: {e}"))
