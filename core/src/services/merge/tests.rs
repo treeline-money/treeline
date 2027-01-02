@@ -1104,6 +1104,28 @@ fn a_backup_from_before_the_first_setting_is_no_question() {
     assert_eq!(merged(&base, &local, &hub).rows(saved).len(), 1);
 }
 
+/// The first start of a newer version does that, and not on all of them at the same time.
+#[test]
+fn accounts_that_got_the_currency_from_settings_are_no_question() {
+    let base = Device::new(None);
+    base.sql("INSERT INTO sys_accounts (account_id, name) VALUES ('giro', 'Giro')");
+    for (here, on_hub) in [(true, false), (false, true), (true, true)] {
+        let (local, hub) = (base.copy(), base.copy());
+        for (device, updated) in [(&local, here), (&hub, on_hub)] {
+            if updated {
+                device.repo.ensure_schema_with("EUR").unwrap();
+            }
+        }
+        hub.sql("UPDATE sys_accounts SET name = 'Girokonto'");
+        assert_eq!(compare(&base, &local, &hub).conflicts(), 0);
+        let result = merged(&base, &local, &hub);
+        // And it isn't done again in what comes out.
+        result.repo.ensure_schema_with("BRL").unwrap();
+        let accounts = result.rows("SELECT name, currency FROM sys_accounts");
+        assert_eq!(accounts, ["Girokonto EUR"]);
+    }
+}
+
 #[test]
 fn an_account_removed_and_found_again_is_there_once() {
     let base = start().0;

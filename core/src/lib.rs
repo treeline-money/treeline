@@ -82,8 +82,11 @@ impl TreelineContext {
         let db_path = treeline_dir.join(db_filename);
         let repository = Arc::new(DuckDbRepository::new(&db_path, password)?);
 
-        // Initialize schema
-        repository.ensure_schema()?;
+        // Initialize schema. The accounts in demo mode are in US dollars.
+        match config.demo_mode {
+            true => repository.ensure_schema()?,
+            false => repository.ensure_schema_with(&config.currency)?,
+        }
 
         // Create services
         let status_service = StatusService::new(Arc::clone(&repository));
