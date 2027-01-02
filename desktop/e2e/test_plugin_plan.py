@@ -78,10 +78,12 @@ def test_starting_a_plan(app):
     assert [e.is_enabled() for e in driver.find_elements(By.CSS_SELECTOR, '[data-testid="plan-start"]')] == [False]
     for account, kind in [("401(k)", "pretax"), ("Brokerage", "taxable")]:
         change(driver, f'[aria-label="Type of {account}"]', kind)
-    # Paying the card isn't spending.
+    # It says that paying the card is a transfer. What counts is theirs to choose.
     picked = {row.find_element(By.CSS_SELECTOR, ".label").text: row.find_element(By.TAG_NAME, "input").is_selected()
               for row in driver.find_elements(By.CSS_SELECTOR, ".groups label")}
-    assert picked == {"pay": True, "home": True, "life": True, "card": False}
+    assert picked == {"pay": True, "home": True, "life": True, "card": True}
+    wait_text(driver, ".groups label", "mostly transfers")
+    click(driver, ".groups label", "card")
     screenshot(driver, "plan-setup")
     click(driver, '[data-testid="plan-start"]')
     wait_for(driver, '[data-testid="plan-success"]')
