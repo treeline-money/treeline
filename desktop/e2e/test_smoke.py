@@ -2,9 +2,8 @@
 
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
-from selenium.webdriver.support.ui import WebDriverWait
 
-from helpers import dismiss_modals, navigate_to, screenshot
+from helpers import dismiss_modals, navigate_to, screenshot, waiting
 
 SEED = {
     "accounts": [
@@ -17,7 +16,7 @@ SEED = {
 
 def test_app_loads(driver):
     # Wait for app to fully load (plugins may take time to initialize)
-    wait = WebDriverWait(driver, 30)
+    wait = waiting(driver, 30)
     dismiss_modals(driver)
     sidebar = wait.until(
         EC.presence_of_element_located((By.CSS_SELECTOR, "aside.sidebar"))
@@ -32,7 +31,7 @@ def test_app_loads(driver):
 def test_transactions_page(driver):
     navigate_to(driver, "transactions")
     # Verify transactions are rendered (seeded data should show rows)
-    wait = WebDriverWait(driver, 10)
+    wait = waiting(driver, 10)
     wait.until(
         EC.presence_of_element_located((By.CSS_SELECTOR, ".tab-content.active"))
     )
@@ -41,7 +40,7 @@ def test_transactions_page(driver):
 
 def test_accounts_page(driver):
     navigate_to(driver, "accounts")
-    wait = WebDriverWait(driver, 10)
+    wait = waiting(driver, 10)
     wait.until(
         EC.presence_of_element_located((By.CSS_SELECTOR, ".tab-content.active"))
     )
@@ -50,7 +49,7 @@ def test_accounts_page(driver):
 
 def test_query_page(driver):
     navigate_to(driver, "query")
-    wait = WebDriverWait(driver, 10)
+    wait = waiting(driver, 10)
     wait.until(
         EC.presence_of_element_located((By.CSS_SELECTOR, ".tab-content.active"))
     )

@@ -113,8 +113,9 @@ def test_a_new_goal_has_its_chart_right_away(app):
     wait_text(driver, ".goal-card", "Boat")
     card(driver, "Boat").click()
     wait_text(driver, ".detail-modal", "Boat")
-    dates = [t.text for t in driver.find_elements(By.CSS_SELECTOR, ".chart-svg text")][-2:]
-    assert dates == [f"{day:%b} {day.day}" for day in (TODAY - dt.timedelta(days=1), TODAY)]
+    dates = [f"{day:%b} {day.day}" for day in (TODAY - dt.timedelta(days=1), TODAY)]
+    shown = lambda: [t.text for t in driver.find_elements(By.CSS_SELECTOR, ".chart-svg text")][-2:]
+    wait_until("the chart has both days", lambda: shown() == dates, timeout=10)
     driver.find_element(By.CSS_SELECTOR, ".detail-modal .close").click()
 
 

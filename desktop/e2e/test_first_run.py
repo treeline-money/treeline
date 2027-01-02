@@ -3,7 +3,6 @@
 import time
 
 from selenium.webdriver.common.by import By
-from selenium.webdriver.support.ui import WebDriverWait
 
 from helpers import (
     click_button,
@@ -13,6 +12,7 @@ from helpers import (
     wait_for,
     wait_gone,
     wait_text,
+    waiting,
 )
 
 # The demo opens with these two, and downloads them if they aren't there.
@@ -32,7 +32,7 @@ def test_the_demo_opens_with_something_to_see(app):
     screenshot(app.driver, "first-run-02-demo", delay_seconds=0.5)
 
     navigate_to(app.driver, "transactions")
-    WebDriverWait(app.driver, 30).until(
+    waiting(app.driver, 30).until(
         lambda d: len(d.find_elements(By.CSS_SELECTOR, '[role="option"]')) > 5,
         "demo transactions didn't show up",
     )
