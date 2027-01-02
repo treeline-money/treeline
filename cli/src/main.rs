@@ -274,6 +274,9 @@ enum Commands {
         /// Port to bind to (0 picks a free one)
         #[arg(long, default_value = "4242")]
         port: u16,
+        /// How much memory one question of an AI can use, like 500MB (default: 70% of what there is)
+        #[arg(long, env = "TL_HUB_MEMORY_LIMIT")]
+        memory_limit: Option<String>,
     },
 
     /// What an installed plugin brings, such as `tl goals progress`
@@ -407,7 +410,11 @@ fn run(cli: Cli) -> Result<()> {
         Commands::Update { yes, check } => update::run(yes, check),
         Commands::Mcp => mcp::run(),
         Commands::Hub { command } => hub::run(command),
-        Commands::Serve { host, port } => serve::run(&host, port),
+        Commands::Serve {
+            host,
+            port,
+            memory_limit,
+        } => serve::run(&host, port, memory_limit.as_deref()),
         Commands::OfPlugin(args) => match plugin_run::run(&args)? {
             true => Ok(()),
             false => {

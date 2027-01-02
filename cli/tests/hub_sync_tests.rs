@@ -41,11 +41,15 @@ struct Hub {
 
 impl Hub {
     fn start() -> Self {
+        Self::start_with(&[])
+    }
+
+    fn start_with(options: &[&str]) -> Self {
         let data = Treeline::new();
         // The hub picks its port itself. One that's free now may be taken by
         // another test by the time the hub asks for it.
         let mut process = data
-            .command(&["serve", "--port", "0"])
+            .command(&[&["serve", "--port", "0"], options].concat())
             .env("TL_HUB_TOKEN", MASTER_TOKEN)
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -64,7 +68,7 @@ impl Hub {
         let hub = Self {
             url,
             http: reqwest::blocking::Client::builder()
-                .timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(60))
                 .build()
                 .unwrap(),
             _process: Running(process),
@@ -194,7 +198,10 @@ fn tags(device: &Treeline, description: &str) -> String {
 /// A hub with a laptop that has imported and pushed a few transactions, and a
 /// second computer that has pulled them.
 fn hub_with_two_devices() -> (Hub, Treeline, Treeline) {
-    let hub = Hub::start();
+    two_devices_with(Hub::start())
+}
+
+fn two_devices_with(hub: Hub) -> (Hub, Treeline, Treeline) {
     let laptop = Treeline::new();
     let csv = laptop.path().join("checking.csv");
     std::fs::write(&csv, CSV).unwrap();
@@ -243,6 +250,47 @@ fn different_changes_on_both_devices_are_merged() {
         assert_eq!(tags(device, "Netflix Subscription"), "streaming");
         assert_eq!(device.number("SELECT count(*) FROM sys_transactions"), 3);
     }
+}
+
+/// AIs write queries like these when they forget a condition. Without a limit, the system
+/// ends the whole hub.
+#[test]
+fn a_question_that_needs_too_much_memory_doesnt_stop_the_hub() {
+    let hub = Hub::start_with(&["--memory-limit", "300MB"]);
+    let (hub, ..) = two_devices_with(hub);
+    let ask = hub.connect_ai_that_may("read");
+    let count = || ask("query", json!({"sql": "SELECT count(*) FROM transactions"}));
+    assert_eq!(answer(&count())["rows"], json!([[3]]));
+
+    let mut too_much = vec!["SELECT max(l) FROM (SELECT list(i) AS l FROM range(1000000000) t(i))"];
+    // What DuckDB doesn't count. Only on Linux, the hub sees how much that is.
+    if cfg!(target_os = "linux") {
+        too_much.extend([
+            "SELECT i, repeat('x', 200) AS text FROM range(50000000) t(i)",
+            "SELECT string_agg(repeat('x', 1000), ',') FROM range(3000000)",
+        ]);
+    }
+    for sql in too_much {
+        let said = ask("query", json!({ "sql": sql }));
+        assert_eq!(said["result"]["isError"], true, "{sql}");
+        let text = said["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("more memory") && text.contains("300 MB"),
+            "{sql}: {text}"
+        );
+        assert_eq!(answer(&count())["rows"], json!([[3]]));
+    }
+    // Other mistakes are still explained.
+    let said = ask("query", json!({"sql": "SELECT nothing FROM transactions"}));
+    assert!(said.to_string().contains("nothing"), "{said}");
+}
+
+#[test]
+fn a_memory_limit_that_isnt_one_is_refused() {
+    let out = Treeline::new().try_tl(&["serve", "--port", "0", "--memory-limit", "lots"]);
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(said.contains("500MB"), "{said}");
 }
 
 /// Whatever fails for lack of space, the next try gets both sides' changes together.

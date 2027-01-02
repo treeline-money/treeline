@@ -40,6 +40,7 @@ use treeline_core::services::replace_database::finish_replacing;
 
 use super::get_treeline_dir;
 use super::mcp;
+use super::own_process::OwnProcess;
 use super::waiting::WaitingDevices;
 
 // ============================================================================
@@ -165,6 +166,8 @@ pub struct AppState {
     pub db_lock: RwLock<()>,
     pub oauth_store: Arc<OAuthStore>,
     pub waiting: WaitingDevices,
+    /// For what can need a lot of memory. Without it, the hub does that itself.
+    pub own_process: Option<OwnProcess>,
     /// Overridable so tests can exercise window expiry without sleeping 15m.
     pub auth_rate_window: std::time::Duration,
     /// Per-IP failed credential attempts: ip -> (count, window start).
@@ -183,6 +186,7 @@ impl AppState {
             db_lock: RwLock::new(()),
             oauth_store,
             waiting: WaitingDevices::default(),
+            own_process: None,
             auth_rate_window: AUTH_RATE_WINDOW,
             auth_failures: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
@@ -292,8 +296,9 @@ pub fn build_app(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
-pub fn run(host: &str, port: u16) -> Result<()> {
+pub fn run(host: &str, port: u16, memory_limit: Option<&str>) -> Result<()> {
     init_tracing();
+    let own_process = OwnProcess::new(memory_limit)?;
 
     // First, so that nothing is set up if another program has the port. Port 0
     // lets the system pick a free one.
@@ -348,7 +353,10 @@ pub fn run(host: &str, port: u16) -> Result<()> {
     }
     let oauth_store = Arc::new(OAuthStore::new(treeline_dir.clone()));
 
-    let state = Arc::new(AppState::new(treeline_dir, hub_service, oauth_store));
+    let mut state = AppState::new(treeline_dir, hub_service, oauth_store);
+    let memory_limit = own_process.limit();
+    state.own_process = Some(own_process);
+    let state = Arc::new(state);
 
     eprintln!("Treeline hub starting on http://{}", addr);
     // Print the token's value only on the run that generated it. Hub logs are
@@ -368,6 +376,7 @@ pub fn run(host: &str, port: u16) -> Result<()> {
         }
     }
     eprintln!("(only used at the /authorize page when linking a new device or app)");
+    eprintln!("Memory for one question: {memory_limit} (--memory-limit or TL_HUB_MEMORY_LIMIT)");
     if !has_db {
         eprintln!();
         eprintln!("No database yet. Waiting for first push.");
@@ -572,7 +581,12 @@ async fn handle_mcp(
         let linked = clients.into_iter().map(|client| client.client_id);
         state.waiting.keep(&linked.collect());
     }
-    let answer = |state: &AppState, req: &mcp::JsonRpcRequest| {
+    // What they ask for is up to them. Everything else is about as big as the data.
+    let can_be_big = requested_tool(&req) == Some("query") || of_plugin == Some(false);
+    let answer = move |state: &AppState, req: &mcp::JsonRpcRequest| {
+        if let Some(own_process) = state.own_process.as_ref().filter(|_| can_be_big) {
+            return own_process.answer(req);
+        }
         let hash = state.hub_service.current_hash().unwrap_or(None);
         let caller = mcp::Caller::Hub {
             waiting: &state.waiting,

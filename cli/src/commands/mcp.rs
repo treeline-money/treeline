@@ -30,7 +30,7 @@ use treeline_core::services::{
 // JSON-RPC 2.0 types
 // =============================================================================
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[allow(dead_code)]
 pub struct JsonRpcRequest {
     pub jsonrpc: String,
@@ -40,7 +40,7 @@ pub struct JsonRpcRequest {
     pub params: Option<Value>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct JsonRpcResponse {
     jsonrpc: String,
     id: Value,
@@ -50,7 +50,7 @@ pub struct JsonRpcResponse {
     error: Option<JsonRpcError>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct JsonRpcError {
     code: i64,
     message: String,
@@ -66,6 +66,19 @@ impl JsonRpcResponse {
             result: Some(result),
             error: None,
         }
+    }
+
+    /// The tool didn't work. That's for the AI to read, so it isn't an error of the protocol.
+    pub fn tool_error(id: Value, text: String) -> Self {
+        let content = json!([{ "type": "text", "text": text }]);
+        Self::success(id, json!({ "content": content, "isError": true }))
+    }
+
+    /// What a tool said about why it didn't work
+    pub fn said_error(&self) -> Option<&str> {
+        let result = self.result.as_ref()?;
+        let failed = result["isError"].as_bool().unwrap_or(false);
+        result["content"][0]["text"].as_str().filter(|_| failed)
     }
 
     pub fn error(id: Value, code: i64, message: String) -> Self {
@@ -1355,16 +1368,7 @@ pub fn handle_request(req: &JsonRpcRequest, caller: Caller) -> Option<JsonRpcRes
                         }]
                     }),
                 )),
-                Err(err) => Some(JsonRpcResponse::success(
-                    id,
-                    json!({
-                        "content": [{
-                            "type": "text",
-                            "text": err
-                        }],
-                        "isError": true
-                    }),
-                )),
+                Err(err) => Some(JsonRpcResponse::tool_error(id, err)),
             }
         }
 

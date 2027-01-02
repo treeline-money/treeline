@@ -96,4 +96,22 @@ docker compose up -d
 
 Exposing it to the internet — for mobile or cloud AI — is your standard hosting setup: front it with a reverse proxy and TLS, a tunnel, or keep it LAN-only.
 
+## Memory
+
+An AI can ask for something that needs a lot of memory, for example when a query forgets a condition. To keep the Hub running, one question can use at most 70% of the memory there is. If it needs more, the AI gets an explanation instead of an answer, and can ask for less at once. The Hub prints the limit when it starts.
+
+To change it, set `TL_HUB_MEMORY_LIMIT` to a size like `500MB` or `2GB`:
+
+- **Fly.io:** add this to your `fly.toml` and deploy again:
+
+  ```toml
+  [env]
+    TL_HUB_MEMORY_LIMIT = "500MB"
+  ```
+
+- **Docker Compose:** add `TL_HUB_MEMORY_LIMIT: "500MB"` under `environment`, then run `docker compose up -d`.
+- **On your own machine:** start the Hub with `tl serve --memory-limit 500MB`.
+
+If your AI often hits the limit, give the Hub more memory first, for example with `fly scale memory 1024 -a your-hub-name`. Without a limit of your own, 70% of that is more too. A limit close to all the memory there is doesn't help, because the Hub and the system need some of it.
+
 Next: [connect your devices and agents](/remote-access/connect/).
