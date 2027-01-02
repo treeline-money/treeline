@@ -1,6 +1,7 @@
 """Numbers and labels that have to be true whatever somebody chooses to count."""
 
 import datetime as dt
+import json
 
 import pytest
 from selenium.webdriver.common.by import By
@@ -8,7 +9,7 @@ from selenium.webdriver.common.by import By
 import plugin_data
 from helpers import click, navigate_to, screenshot, wait_for, wait_text, wait_until
 
-PLUGINS = ["budget", "cashflow", "emergency-fund", "net-worth"]
+PLUGINS = ["budget", "goals", "cashflow", "emergency-fund", "net-worth"]
 SEED = {"plugins": PLUGINS}
 TODAY = plugin_data.TODAY
 THIS, LAST = (plugin_data.month(back).strftime("%Y-%m") for back in (0, 1))
@@ -35,6 +36,7 @@ def seed():
         f"('t{n}', '{account}', {amount}, '{what}', '{day}', '{day}', {tags if tags else 'NULL'})"
         for n, (account, amount, what, day, tags) in enumerate(rows)
     )
+    linked = lambda account: json.dumps([{"account_id": account, "allocation_type": "percentage", "allocation_value": 100}])
     return f"""
         INSERT INTO sys_accounts (account_id, name, account_type, classification, currency) VALUES
           ('old', 'Another checking', 'checking', 'asset', 'USD'), ('chk', 'Checking', 'checking', 'asset', 'USD'),
@@ -42,18 +44,22 @@ def seed():
         INSERT INTO sys_balance_snapshots (snapshot_id, account_id, balance, snapshot_time, source)
           SELECT uuid(), a, b, d, 'sync' FROM (VALUES ('chk', 5000), ('sav', 6000), ('card', -100), ('old', 10)) AS v(a, b),
             (VALUES ('{FIRST_BALANCE} 12:00:00'::TIMESTAMP), ('{TODAY} 23:00:00'::TIMESTAMP)) AS w(d);
+        UPDATE sys_balance_snapshots SET balance = 500 WHERE account_id = 'old' AND snapshot_time::DATE = '{TODAY}';
         INSERT INTO sys_transactions (transaction_id, account_id, amount, description, transaction_date, posted_date, tags)
           VALUES {values};
         INSERT INTO plugin_budget.categories (category_id, month, type, name, expected, tags, sort_order) VALUES
           ('y', '{THIS}', 'expense', 'Yearly', 10, ['yearly'], 0), ('r', '{LAST}', 'expense', 'Rent', 1000, ['rent'], 0);
         INSERT INTO plugin_cashflow.scheduled (id, description, amount, date) VALUES
           ('pay', 'Pay', 2000, '{TODAY}'), ('not-yet', 'Dentist', -40, '{TODAY}'),
-          ('later', 'Pay', 2000, '{TODAY + dt.timedelta(days=14)}')"""
+          ('later', 'Pay', 2000, '{TODAY + dt.timedelta(days=14)}');
+        INSERT INTO plugin_goals.goals (id, name, target_amount, target_date, allocations, starting_balance, created_at) VALUES
+          ('same', 'Boat', 9000, '{TODAY + dt.timedelta(days=60)}', '{linked("sav")}', 0, '{TODAY - dt.timedelta(days=50)}'),
+          ('more', 'Trip', 900, '{TODAY + dt.timedelta(days=60)}', '{linked("old")}', 0, '{TODAY - dt.timedelta(days=50)}')"""
 
 
 @pytest.fixture(scope="module", autouse=True)
 def data(app):
-    for view, css in {"budget": ".budget-view",
+    for view, css in {"budget": ".budget-view", "goals": ".empty",
                       "cashflow-view": ".cashflow-view", "emergency-fund": ".calc-panel"}.items():
         navigate_to(app.driver, view)
         wait_for(app.driver, css)
@@ -102,6 +108,15 @@ def test_it_starts_with_the_account_that_most_is_paid_from(app):
     navigate_to(app.driver, "cashflow-view")
     wait_text(app.driver, ".table-row", "Dentist")
     assert [e.text for e in app.driver.find_elements(By.CSS_SELECTOR, ".account-chip.selected")] == ["Checking"]
+
+
+def test_savings_that_dont_grow_have_no_date(app):
+    """6,000 for months isn't 6,000 since there's a goal. The other account went from 10 to 500."""
+    navigate_to(app.driver, "goals")
+    boat, trip = (wait_text(app.driver, ".goal-card", name).text.upper() for name in ("Boat", "Trip"))
+    pace = lambda card: card.split("AT CURRENT PACE")[1].split()[0]
+    assert pace(boat) == "–"
+    assert pace(trip) in "JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split()
 
 
 def test_months_without_spending_count_in_the_average(app):
