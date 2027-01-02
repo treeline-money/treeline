@@ -24,7 +24,7 @@ def tabs(driver):
 
 
 def remembered(app):
-    settings = json.loads((app.dir / "settings.json").read_text())
+    settings = app.settings()
     return settings["app"].get("openTabs", {})
 
 

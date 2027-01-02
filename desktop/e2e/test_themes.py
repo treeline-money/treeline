@@ -24,7 +24,7 @@ def open_picker(app):
 
 
 def saved(app):
-    return json.loads((app.dir / "settings.json").read_text())["app"]["theme"]
+    return app.settings()["app"]["theme"]
 
 
 def test_old_copies_dont_hide_the_new_ones(app):

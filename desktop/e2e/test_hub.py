@@ -233,18 +233,15 @@ def test_settings_from_another_computer_stay(app, world):
     laptop.tag("Netflix Subscription", "shows")
     laptop.tl("hub", "push")
 
-    def in_app():
-        return json.loads((app.dir / "settings.json").read_text())
-
-    wait_until("the settings arrive", lambda: in_app()["plugins"].get("budget") == favorite)
+    wait_until("the settings arrive", lambda: app.settings()["plugins"].get("budget") == favorite)
     wait_text(app.driver, ".row-tags .tag", "shows", timeout=60)
     # Any setting that's changed in the app now
     open_settings(app.driver, "General")
-    before = in_app()["app"].get("autoSyncOnStartup", True)
+    before = app.settings()["app"].get("autoSyncOnStartup", True)
     click(app.driver, ".settings-main label", "Auto-sync on startup")
-    wait_until("it's saved", lambda: in_app()["app"].get("autoSyncOnStartup", True) != before)
+    wait_until("it's saved", lambda: app.settings()["app"].get("autoSyncOnStartup", True) != before)
     close_settings(app.driver)
-    assert in_app()["plugins"]["budget"] == favorite
+    assert app.settings()["plugins"]["budget"] == favorite
 
 
 def test_conflicting_changes_are_settled_in_the_app(app, world):

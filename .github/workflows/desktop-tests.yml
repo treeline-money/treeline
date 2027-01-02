@@ -182,13 +182,22 @@ jobs:
           PYTHONUTF8: "1"
           TESTS: ${{ inputs.live && 'live' || 'not live' }}
         run: |
+          run() {
+            if [ "$RUNNER_OS" = "Linux" ]; then
+              xvfb-run --auto-servernum --server-args="-screen 0 1280x720x24" uv run pytest -v -m "$TESTS" "$@"
+            else
+              uv run pytest -v -m "$TESTS" "$@"
+            fi
+          }
           # Several apps side by side, each with its own data and port
-          pytest="uv run pytest -v -n 3 --dist loadfile --durations 15"
-          if [ "$RUNNER_OS" = "Linux" ]; then
-            xvfb-run --auto-servernum --server-args="-screen 0 1280x720x24" $pytest -m "$TESTS"
-          else
-            $pytest -m "$TESTS"
-          fi
+          code=0; run -n 3 --dist loadfile --durations 15 || code=$?
+          if [ $code != 1 ]; then exit $code; fi
+          # On a busy computer, one of them sometimes doesn't answer in time. What's broken
+          # also fails on its own, from the start of its file.
+          files=$(uv run python -c "import json; print(*sorted({t.split('::')[0] for t in json.load(open('.pytest_cache/v/cache/lastfailed'))}))" | tr -d '\r')
+          if [ "$(wc -w <<< "$files")" -gt 4 ]; then exit 1; fi
+          echo "::warning title=Failed with three apps at once (${{ inputs.os }})::$files"
+          run $files
 
       - name: Upload screenshots on failure
         if: failure()

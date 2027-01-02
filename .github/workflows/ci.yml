@@ -270,7 +270,10 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-        run: npm run build && npx tauri build
+        # Making the disk image fails now and then, for example because it's "busy".
+        run: |
+          npm run build
+          npx tauri build || { echo "::warning::Building the app again"; sleep 15; npx tauri build; }
 
       - name: Notarize app (macOS)
         if: runner.os == 'macOS'

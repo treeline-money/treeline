@@ -205,6 +205,15 @@ class App:
         self.proc = None
         self.driver: WebDriver | None = None
 
+    def settings(self) -> dict:
+        """What's in settings.json. On Windows, it can't be read while the app replaces it."""
+        for _ in range(50):
+            try:
+                return json.loads((self.dir / "settings.json").read_text())
+            except PermissionError:
+                time.sleep(0.1)
+        raise TimeoutError("settings.json can't be read")
+
     def start(self):
         env = {
             **os.environ,
