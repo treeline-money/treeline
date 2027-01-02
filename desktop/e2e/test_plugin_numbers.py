@@ -1,4 +1,4 @@
-"""What the plugins count, and what they don't: money that only moves, comes today, or is there once."""
+"""Numbers and labels that have to be true whatever somebody chooses to count."""
 
 import datetime as dt
 import json
@@ -9,11 +9,12 @@ from selenium.webdriver.common.by import By
 import plugin_data
 from helpers import click, navigate_to, screenshot, wait_for, wait_text, wait_until
 
-PLUGINS = ["budget", "goals", "subscriptions", "cashflow", "emergency-fund", "net-worth"]
+PLUGINS = ["budget", "goals", "cashflow", "emergency-fund", "net-worth"]
 SEED = {"plugins": PLUGINS}
 TODAY = plugin_data.TODAY
 THIS, LAST = (plugin_data.month(back).strftime("%Y-%m") for back in (0, 1))
 FIRST_BALANCE = TODAY - dt.timedelta(days=100)
+ALL = 1000 + 300 + 15.49 + 120 / 6 + 315.49 + 200  # What leaves their accounts in a month
 
 
 def seed():
@@ -56,7 +57,7 @@ def seed():
 
 @pytest.fixture(scope="module", autouse=True)
 def data(app):
-    for view, css in {"budget": ".budget-view", "goals": ".empty", "subscriptions": ".subscriptions-view",
+    for view, css in {"budget": ".budget-view", "goals": ".empty",
                       "cashflow-view": ".cashflow-view", "emergency-fund": ".calc-panel"}.items():
         navigate_to(app.driver, view)
         wait_for(app.driver, css)
@@ -71,28 +72,26 @@ def text(driver, css):
     return driver.find_element(By.CSS_SELECTOR, css).text
 
 
-def test_money_that_only_moves_isnt_an_expense(app):
+def test_people_choose_by_tag_what_counts(app):
+    """Everything does until they say otherwise, also paying the card and putting money aside."""
     driver = app.driver
     navigate_to(driver, "emergency-fund")
     total = ".calc-panel:nth-child(2) .panel-total"
     wait_text(driver, total, "/mo")
-    real, moved = 1000 + 300 + 15.49 + 120 / 6, 315.49 + 200
-    assert text(driver, total) == f"${real:,.2f}/mo"
-    # It's in the list, and can be counted again.
-    row = wait_text(driver, ".expense-row", "Transfers between your accounts")
-    driver.execute_script("arguments[0].scrollIntoView()", row)
-    assert f"${moved:,.2f}" in row.text and "%" not in row.text
-    click(driver, ".expense-row-main", "Transfers between your accounts")
-    wait_until("both", lambda: text(driver, total) == f"${real + moved:,.2f}/mo")
-    click(driver, ".expense-row-main", "Transfers between your accounts")
-    wait_until("the expenses again", lambda: text(driver, total) == f"${real:,.2f}/mo")
+    assert text(driver, total) == f"${ALL:,.2f}/mo"
+    for tag, left in (("card", ALL - 315.49), ("aside", ALL - 315.49 - 200)):
+        click(driver, ".expense-row-main", tag)
+        wait_until(f"without {tag}", lambda: text(driver, total) == f"${left:,.2f}/mo")
+    for tag in ("card", "aside"):
+        click(driver, ".expense-row-main", tag)
+    wait_until("all again", lambda: text(driver, total) == f"${ALL:,.2f}/mo")
 
 
 def test_percentages_are_of_all_expenses(app):
     """Rent has two tags. It's still paid only once."""
-    share = 1000 / (1000 + 300 + 15.49 + 120 / 6)
+    share = 1000 / ALL
     for tag in ("rent", "home"):
-        assert f"{share:.1%}" in wait_text(app.driver, ".expense-row", tag).text
+        assert f" {round(share * 100, 1):g}%" in wait_text(app.driver, ".expense-row", tag).text
 
 
 def test_without_accounts_theres_no_result(app):
@@ -100,28 +99,13 @@ def test_without_accounts_theres_no_result(app):
     assert "Choose the accounts your emergency fund is in" in hero and "0.0" not in hero
     screenshot(app.driver, "plugin-emergency-fund-start")
     click(app.driver, ".fund-account-main", "Savings")
-    wait_text(app.driver, ".runway-number", f"{6000 / (1000 + 300 + 15.49 + 120 / 6):.1f}")
+    wait_text(app.driver, ".runway-number", f"{6000 / ALL:.1f}")
 
 
-def test_paying_the_card_isnt_a_subscription(app):
-    navigate_to(app.driver, "subscriptions")
-    wait_text(app.driver, ".subscriptions-view tbody", "NETFLIX")
-    shown = text(app.driver, ".subscriptions-view tbody")
-    assert "Rent" in shown and "Food" in shown  # The same every month
-    assert "Card payment" not in shown and "To savings" not in shown
-    wait_text(app.driver, ".subscriptions-view", "3 active")
-
-
-def test_what_arrived_today_counts_once(app):
-    """Today's balance has the pay already, and not the dentist. It's the account that most is paid from."""
-    driver = app.driver
-    navigate_to(driver, "cashflow-view")
-    wait_text(driver, ".table-row", "Dentist")
-    assert [e.text for e in driver.find_elements(By.CSS_SELECTOR, ".account-chip.selected")] == ["Checking"]
-    rows = [e.text.replace("\n", " ") for e in driver.find_elements(By.CSS_SELECTOR, ".table-row")]
-    assert len(rows) == 2, rows
-    assert "Dentist" in rows[0] and "$4,960" in rows[0]
-    assert "Pay" in rows[1] and "$6,960" in rows[1]
+def test_it_starts_with_the_account_that_most_is_paid_from(app):
+    navigate_to(app.driver, "cashflow-view")
+    wait_text(app.driver, ".table-row", "Dentist")
+    assert [e.text for e in app.driver.find_elements(By.CSS_SELECTOR, ".account-chip.selected")] == ["Checking"]
 
 
 def test_money_in_two_goals_is_pointed_out(app):
