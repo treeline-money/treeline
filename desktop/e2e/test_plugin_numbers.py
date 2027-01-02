@@ -145,6 +145,13 @@ def test_a_bill_paid_as_planned_isnt_a_warning(app):
     assert "accent-success" in row.find_elements(By.TAG_NAME, "td")[2].get_attribute("style")
 
 
+def test_without_income_the_balance_is_whats_left_of_the_plan(app):
+    """Last month only has rent: 1,000 planned and 1,000 paid."""
+    wait_text(app.driver, ".current-month", plugin_data.month(1).strftime("%b"))
+    balance = lambda: wait_text(app.driver, ".metric-card", "income + expenses").text
+    wait_until(f"the balance, not {balance()!r}", lambda: "$0.00" in balance(), timeout=20)
+
+
 def test_a_year_that_isnt_one_says_since_when(app):
     navigate_to(app.driver, "net-worth")
     label = wait_for(app.driver, ".nw-delta-label")
