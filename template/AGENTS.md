@@ -142,6 +142,15 @@ FROM transactions GROUP BY tag ORDER BY cnt DESC
 - **Write to own schema**: Plugins automatically have write access to `plugin_{id}.*`
 - **Schema naming**: Each plugin gets a schema like `plugin_hello_world`
 
+## Queries and Commands for `tl` and AIs
+
+A plugin can also work without the app: `queries/<name>.sql` only reads, `commands/<name>.sql`
+changes the plugin's own tables, and `manifest.json` describes them under `queries` and `commands`,
+with their `params`. They become `tl <plugin> <name>` and tools for AIs. `INSTRUCTIONS.md` is what
+an AI should know about the plugin. Migrations are then files too: `migrations/001_create_items.sql`,
+imported in `src/index.ts` with `?raw`. Prefer a few that do a whole thing over one for each button.
+Details: https://docs.treeline.money/plugins/creating-plugins/#queries-and-commands
+
 ## Doctor Checks
 
 Create a view `plugin_{id}.doctor` in a migration and `tl doctor` (and the MCP

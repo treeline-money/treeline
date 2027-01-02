@@ -7,6 +7,7 @@
 //! Protocol: JSON-RPC 2.0 over STDIO (newline-delimited)
 //! Spec: https://modelcontextprotocol.io/specification
 
+use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
@@ -19,8 +20,10 @@ use tempfile::NamedTempFile;
 use super::waiting::{self, WaitingDevices};
 use super::{get_context, get_treeline_dir};
 use treeline_core::services::import::{TransactionPreview, UndoImport};
+use treeline_core::services::plugin_parts::{Ability, Kind, Param, PluginParts};
 use treeline_core::services::{
     DemoService, EncryptionService, HowToRead, Imported, IntoAccount, KeychainService,
+    PluginService,
 };
 
 // =============================================================================
@@ -83,10 +86,30 @@ impl JsonRpcResponse {
 // MCP server instructions (sent during initialize)
 // =============================================================================
 
+const BASE_INSTRUCTIONS: &str = "You are connected to Treeline, a local-first personal finance app backed by DuckDB. Use the query tool for financial analysis. Before computing net worth, spending, income, or other aggregates, or using a plugin's tables (plugin_*), consult the query cookbook at https://docs.treeline.money/ai-agents/query-cookbook/ — it has tested canonical queries and the conventions (sign handling, transfer exclusion, snapshot semantics) that make naive queries return wrong numbers.";
+
 /// Build instructions that include encryption status so the client knows
 /// immediately if the database is locked.
 fn build_instructions() -> String {
-    let base = "You are connected to Treeline, a local-first personal finance app backed by DuckDB. Use the query tool for financial analysis. Before computing net worth, spending, income, or other aggregates, or using a plugin's tables (plugin_*), consult the query cookbook at https://docs.treeline.money/ai-agents/query-cookbook/ — it has tested canonical queries and the conventions (sign handling, transfer exclusion, snapshot semantics) that make naive queries return wrong numbers.";
+    let service = PluginService::new(&get_treeline_dir());
+    // A device with an earlier version of Treeline only has the page of a plugin. Without
+    // internet, nobody has to wait for the rest of it.
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        PluginService::new(&get_treeline_dir()).complete(None);
+        done.send(()).ok();
+    });
+    wait.recv_timeout(std::time::Duration::from_secs(5)).ok();
+    let (plugins, _) = service.parts();
+    let of_plugins = plugins.into_iter().filter_map(|p| {
+        let id = p.id.replace('-', "_");
+        Some(format!(
+            "\n\nPlugin {} (tools {id}_*): {}",
+            p.name,
+            p.instructions?.trim()
+        ))
+    });
+    let base = &format!("{BASE_INSTRUCTIONS}{}", of_plugins.collect::<String>());
 
     let treeline_dir = get_treeline_dir();
     let db_path = treeline_dir.join("treeline.duckdb");
@@ -573,7 +596,107 @@ pub fn tool_definitions(caller: Caller) -> Value {
             "description": "Where the file is on this computer. Use this instead of csv whenever you know it."
         });
     }
+    tools.extend(plugin_tools().into_iter().map(|t| t.definition()));
     definitions
+}
+
+/// A query or command of an installed plugin, as a tool
+struct PluginTool {
+    name: String,
+    plugin: PluginParts,
+    ability: Ability,
+}
+
+fn plugin_tools() -> Vec<PluginTool> {
+    let (plugins, _) = PluginService::new(&get_treeline_dir()).parts();
+    let tools = plugins.into_iter().flat_map(|plugin| {
+        let abilities = plugin.abilities.clone();
+        abilities
+            .into_iter()
+            .map(move |(name, ability)| PluginTool {
+                name: format!("{}_{}", plugin.id, name).replace('-', "_"),
+                plugin: plugin.clone(),
+                ability,
+            })
+    });
+    tools.collect()
+}
+
+/// Whether a plugin's tool changes something. `None` if no plugin has one with this name.
+pub fn plugin_tool_changes(name: &str) -> Option<bool> {
+    let tools = plugin_tools();
+    let tool = tools.iter().find(|tool| tool.name == name);
+    tool.map(|tool| tool.ability.changes)
+}
+
+impl PluginTool {
+    fn definition(&self) -> Value {
+        json!({
+            "name": self.name,
+            "description": format!("{} (plugin {})", self.ability.description, self.plugin.name),
+            "inputSchema": schema_of(&self.ability.params),
+            "annotations": {
+                "title": format!("{}: {}", self.plugin.name, self.ability.description),
+                "readOnlyHint": !self.ability.changes,
+                "openWorldHint": false
+            }
+        })
+    }
+
+    fn run(&self, args: &Value) -> Result<Value, String> {
+        let empty = serde_json::Map::new();
+        let given = args.as_object().unwrap_or(&empty);
+        let ctx = get_context().map_err(|e| e.to_string())?;
+        let result = self
+            .plugin
+            .run(&ctx.repository, &self.ability, given, &ctx.config.currency);
+        let result = result.map_err(|e| format!("{e:#}"))?;
+        let named = result.rows.into_iter().map(|row| {
+            let columns = result.columns.iter().cloned();
+            Value::Object(columns.zip(row).collect())
+        });
+        Ok(json!({ "rows": named.collect::<Vec<Value>>() }))
+    }
+}
+
+/// What can be given, for an AI. A list can have entries with fields of their own.
+fn schema_of(params: &BTreeMap<String, Param>) -> Value {
+    let properties: serde_json::Map<String, Value> = params
+        .iter()
+        .map(|(name, param)| {
+            let mut schema = match param.kind {
+                Kind::Text => json!({ "type": "string" }),
+                Kind::Number => json!({ "type": "number" }),
+                Kind::Date => json!({ "type": "string", "format": "date" }),
+                Kind::Boolean => json!({ "type": "boolean" }),
+                Kind::List if param.fields.is_empty() => {
+                    json!({ "type": "array", "items": { "type": "string" } })
+                }
+                Kind::List => json!({ "type": "array", "items": schema_of(&param.fields) }),
+                Kind::Json => json!({}),
+            };
+            if !param.choices.is_empty() {
+                schema["enum"] = json!(param.choices);
+            }
+            if !param.description.is_empty() {
+                schema["description"] = json!(param.description);
+            }
+            if let Some(min) = param.min {
+                schema["minimum"] = json!(min);
+            }
+            if let Some(max) = param.max {
+                schema["maximum"] = json!(max);
+            }
+            (name.clone(), schema)
+        })
+        .collect();
+    let required = params.iter().filter(|p| !p.1.optional).map(|p| p.0);
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": required.collect::<Vec<_>>(),
+        "additionalProperties": false
+    })
 }
 
 /// Who asks: an app on the computer the data is on, or somebody who's connected to a hub
@@ -692,7 +815,10 @@ pub fn execute_tool(name: &str, args: &Value, caller: Caller) -> Result<Value, S
         }
         "encryption_status" => tool_encryption_status(),
         "version" => tool_version(),
-        _ => Err(format!("Unknown tool: {}", name)),
+        _ => match plugin_tools().iter().find(|tool| tool.name == name) {
+            Some(tool) => tool.run(args),
+            None => Err(format!("Unknown tool: {}", name)),
+        },
     }
 }
 

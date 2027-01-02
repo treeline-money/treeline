@@ -438,6 +438,10 @@ fn statements_are_read_only(statements: &[sqlparser::ast::Statement]) -> bool {
     !statements.is_empty() && statements.iter().all(statement_is_read_only)
 }
 
+pub fn is_read_only(sql: &str) -> Result<bool> {
+    Ok(parse_statements(sql)?.is_some_and(|statements| statements_are_read_only(&statements)))
+}
+
 fn statement_is_read_only(s: &sqlparser::ast::Statement) -> bool {
     use sqlparser::ast::Statement;
     match s {
@@ -2376,6 +2380,36 @@ impl DuckDbRepository {
                     Err(e)
                 }
             }
+        })
+    }
+
+    /// Several statements in a row, such as a plugin's tables
+    pub fn execute_script(&self, sql: &str) -> Result<()> {
+        self.with_connection_write(|conn| Ok(conn.execute_batch(sql)?))
+    }
+
+    /// Several changes, each with its parameters. Either all of them happen or none. Returns how
+    /// many rows were changed.
+    pub fn execute_all_with_params(
+        &self,
+        statements: &[(String, Vec<serde_json::Value>)],
+    ) -> Result<usize> {
+        self.with_connection_write(|conn| {
+            conn.execute_batch("BEGIN TRANSACTION")?;
+            let mut changed = 0;
+            for (sql, params) in statements {
+                let params: Vec<_> = params.iter().map(Self::json_to_duckdb_param).collect();
+                let params: Vec<&dyn duckdb::ToSql> = params.iter().map(|p| p.as_ref()).collect();
+                match conn.execute(sql, params.as_slice()) {
+                    Ok(rows) => changed += rows,
+                    Err(e) => {
+                        let _ = conn.execute_batch("ROLLBACK");
+                        return Err(e.into());
+                    }
+                }
+            }
+            conn.execute_batch("COMMIT")?;
+            Ok(changed)
         })
     }
 

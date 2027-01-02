@@ -12,6 +12,7 @@ Plugins have access to a powerful SDK that lets you:
 - **Query your data** - Read transactions, accounts, and balance history with SQL
 - **Create custom views** - Build Svelte components that appear in the app
 - **Store plugin data** - Create tables in your own schema for plugin-specific storage
+- **Add commands** - For the terminal and for AIs, also [without the app](/plugins/creating-plugins/#queries-and-commands)
 - **Show notifications** - Toast messages for success, error, warning, and info states
 - **React to changes** - Subscribe to data refresh events when syncs or imports complete
 - **Navigate the app** - Open other views, including built-in and plugin views
@@ -46,6 +47,12 @@ tl plugin install /path/to/my-plugin
 ```
 
 After installing via CLI, restart the desktop app to load the new plugin.
+
+`tl plugin update` updates the plugins that you've installed from GitHub.
+
+### In the Terminal and for AIs
+
+Some plugins bring commands of their own. `tl --help` lists them, and `tl plan --help` shows what one can do. An AI that's connected to Treeline, directly or through a hub, gets the same ones as tools.
 
 ## Plugin Architecture
 

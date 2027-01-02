@@ -120,6 +120,11 @@ impl Hub {
 
     /// Connect an AI, the way its owner does in the browser. Returns how to call a tool.
     fn connect_ai(&self) -> impl Fn(&str, Value) -> Value + '_ {
+        let ask = self.connect_ai_that_may("read write");
+        move |tool, args| answer(&ask(tool, args))
+    }
+
+    fn connect_ai_that_may(&self, scope: &str) -> impl Fn(&str, Value) -> Value + '_ {
         let post = |path: &str| self.http.post(format!("{}{path}", self.url));
         let back = "http://localhost/cb";
         let client = json!({"redirect_uris": [back], "client_name": "AI"});
@@ -147,7 +152,7 @@ impl Hub {
                 ),
                 ("code_challenge_method", "S256"),
                 ("client_id", id),
-                ("scope", "read write"),
+                ("scope", scope),
             ])
             .send()
             .unwrap();
@@ -166,7 +171,7 @@ impl Hub {
         move |tool, args| {
             let said = self.http.post(format!("{}/mcp", self.url));
             let said = said.bearer_auth(&token).json(&call(tool, args)).send();
-            answer(&said.unwrap().json().unwrap())
+            said.unwrap().json().unwrap()
         }
     }
 }
@@ -794,6 +799,133 @@ fn an_old_plugin_doesnt_replace_a_newer_one() {
     desktop.tl(&["hub", "push"]);
     laptop.tl(&["hub", "pull"]);
     assert_eq!(versions(), ["0.10.0", "0.10.0", "0.10.0"]);
+}
+
+/// A plugin with a table, a query and two commands, and no page that matters
+fn install_jots(device: &Treeline) {
+    let long = "add-with-a-name-that-is-longer-than-what-the-log-shows";
+    let dir = device.path().join("plugins/jots");
+    let add = "INSERT INTO plugin_jots.jots VALUES ($text)";
+    let files = [
+        ("index.js", "page"),
+        (
+            "migrations/001_create_jots.sql",
+            "CREATE TABLE plugin_jots.jots (text VARCHAR PRIMARY KEY)",
+        ),
+        (
+            "queries/all.sql",
+            "SELECT text FROM plugin_jots.jots ORDER BY text",
+        ),
+        ("commands/add.sql", add),
+        (&format!("commands/{long}.sql"), add),
+    ];
+    for (name, content) in files {
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+    let command =
+        json!({ "description": "Add", "then": "all", "params": { "text": { "type": "text" } } });
+    let manifest = json!({ "id": "jots", "name": "Jots", "version": "1.0.0", "complete": true,
+        "queries": { "all": { "description": "All" } }, "commands": { "add": command, long: command } });
+    std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+}
+
+#[test]
+fn an_ai_uses_a_plugin_through_the_hub() {
+    let (hub, laptop, desktop) = hub_with_two_devices();
+    install_jots(&laptop);
+    tag(&laptop, "Whole Foods Market", "food");
+    laptop.tl(&["hub", "push"]);
+    let jots = |device: &Treeline| {
+        let said: Value = json(&device.tl(&["jots", "all", "--json"]));
+        said["rows"].clone()
+    };
+
+    // Nobody has opened the plugin yet, so its table isn't there. Asking again changes nothing.
+    let ask = hub.connect_ai();
+    assert_eq!(ask("jots_all", json!({})), json!({ "rows": [] }));
+    let hash = || {
+        let meta = std::fs::read_to_string(hub._data.path().join("hub-sync.json"));
+        json(&meta.unwrap())["current_hash"].clone()
+    };
+    let before = hash();
+    ask("jots_all", json!({}));
+    assert_eq!(hash(), before);
+
+    // What an AI adds there gets to the devices, also to one that has created the table itself.
+    let added = ask("jots_add", json!({ "text": "from the AI" }));
+    assert_eq!(added, json!({ "rows": [{ "text": "from the AI" }] }));
+    desktop.tl(&["hub", "pull"]);
+    assert_eq!(jots(&desktop), json!([["from the AI"]]));
+    laptop.tl(&["jots", "add", "--text", "from the laptop"]);
+    laptop.tl(&["hub", "push"]);
+    desktop.tl(&["hub", "pull"]);
+    for device in [&laptop, &desktop] {
+        assert_eq!(jots(device), json!([["from the AI"], ["from the laptop"]]));
+    }
+
+    // Somebody who may only read can't use the commands.
+    let reader = hub.connect_ai_that_may("read");
+    let long = "jots_add_with_a_name_that_is_longer_than_what_the_log_shows";
+    assert_eq!(
+        answer(&reader("jots_all", json!({})))["rows"][1]["text"],
+        "from the laptop"
+    );
+    for tool in ["jots_add", long] {
+        let refused = reader(tool, json!({ "text": "not allowed" }));
+        assert!(
+            refused["result"].is_null() && refused.to_string().contains("insufficient_scope"),
+            "{refused}"
+        );
+    }
+    assert_eq!(
+        ask("jots_all", json!({}))["rows"].as_array().unwrap().len(),
+        2
+    );
+    assert!(
+        ask(long, json!({ "text": "allowed" }))["rows"]
+            .as_array()
+            .unwrap()
+            .len()
+            == 3
+    );
+}
+
+/// An earlier version of Treeline only downloads a plugin's page, and syncs that.
+#[test]
+fn a_complete_plugin_stays_complete() {
+    let (hub, laptop, desktop) = hub_with_two_devices();
+    let plugin = |place: &Treeline, complete: bool| {
+        let dir = place.path().join("plugins/demo");
+        std::fs::create_dir_all(dir.join("queries")).unwrap();
+        let manifest = json!({ "id": "demo", "name": "Demo", "version": "1.0.0", "complete": complete,
+            "queries": { "all": { "description": "All" } } });
+        std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+        std::fs::write(dir.join("index.js"), "page").unwrap();
+        std::fs::write(dir.join("queries/all.sql"), "SELECT 1").unwrap();
+        if !complete {
+            std::fs::remove_dir_all(dir.join("queries")).unwrap();
+        }
+    };
+    let has = |place: &Treeline| place.path().join("plugins/demo/queries/all.sql").exists();
+
+    plugin(&desktop, true);
+    tag(&desktop, "Whole Foods Market", "first");
+    desktop.tl(&["hub", "push"]);
+    plugin(&laptop, false);
+    laptop.tl(&["hub", "push"]);
+    tag(&laptop, "Netflix Subscription", "second");
+    laptop.tl(&["hub", "push"]);
+    desktop.tl(&["hub", "pull"]);
+    assert!(tags(&desktop, "Netflix Subscription").contains("second"));
+    assert!(has(&desktop) && has(&hub._data));
+
+    // And whoever doesn't have all of it gets it.
+    tag(&desktop, "Payroll Deposit", "pay");
+    desktop.tl(&["hub", "push"]);
+    laptop.tl(&["hub", "pull"]);
+    assert!(has(&laptop));
 }
 
 #[test]

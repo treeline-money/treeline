@@ -65,7 +65,18 @@ The GitHub Actions workflow then:
 1. Checks out the code
 2. Installs dependencies
 3. Builds the plugin
-4. Creates a GitHub release with `manifest.json` and `dist/index.js`
+4. Creates a GitHub release with `manifest.json`, `dist/index.js`, and `plugin.zip` if there are SQL files
+
+### Queries and Commands
+
+[Queries and commands](/plugins/creating-plugins/#queries-and-commands) are in `plugin.zip`. If your plugin is older than that, add this step to `.github/workflows/release.yml` after the build, and `plugin.zip` to the `files` of the release:
+
+```yaml
+      - name: Pack the SQL files
+        run: zip -qr plugin.zip INSTRUCTIONS.md migrations queries commands || true
+```
+
+Your plugin still works in earlier versions of Treeline. They only use the page, and the rest is downloaded once somebody updates Treeline.
 
 ## Version Management
 

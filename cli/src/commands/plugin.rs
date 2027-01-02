@@ -33,6 +33,11 @@ pub enum PluginCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Update the plugins that were installed from GitHub
+    Update {
+        /// Only this one
+        plugin_id: Option<String>,
+    },
     /// Uninstall a plugin
     Uninstall {
         /// Plugin ID to uninstall
@@ -143,6 +148,46 @@ pub fn run(command: PluginCommands) -> Result<()> {
                     "Restart the Treeline UI to load the plugin".cyan()
                 );
             }
+        }
+
+        PluginCommands::Update { plugin_id } => {
+            let installed = plugin_service.list_manifests()?;
+            if let Some(id) = &plugin_id {
+                let known = installed.iter().any(|m| m.id == *id);
+                anyhow::ensure!(known, "There's no plugin called {id}");
+            }
+            let mut failed = false;
+            let wanted = |id: &str| plugin_id.as_deref().is_none_or(|only| only == id);
+            for plugin in installed.iter().filter(|m| wanted(&m.id)) {
+                let update = plugin_service.check_update(&plugin.id)?;
+                let said = match (update.reason.as_deref(), update.latest_version) {
+                    (Some("no_source"), _) => "not from GitHub, so it stays as it is".to_string(),
+                    (None, Some(latest)) if update.has_update => {
+                        let result = plugin_service.upgrade_plugin(&plugin.id);
+                        match result.map(|r| r.error) {
+                            Ok(None) => format!("updated from {} to {latest}", plugin.version),
+                            Ok(Some(error)) => {
+                                failed = true;
+                                format!("couldn't be updated: {error}")
+                            }
+                            Err(error) => {
+                                failed = true;
+                                format!("couldn't be updated: {error:#}")
+                            }
+                        }
+                    }
+                    (None, Some(latest)) => format!("{latest} is the latest version"),
+                    _ => {
+                        failed = true;
+                        "couldn't be checked. Is there an internet connection?".to_string()
+                    }
+                };
+                println!("{}: {said}", plugin.name);
+            }
+            if installed.is_empty() {
+                println!("No plugins installed");
+            }
+            anyhow::ensure!(!failed, "Not every plugin is up to date");
         }
 
         PluginCommands::Uninstall { plugin_id, json } => {

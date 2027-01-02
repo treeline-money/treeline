@@ -26,10 +26,15 @@ jobs:
       - name: Build plugin
         run: npm run build
 
+      # Queries and commands for `tl` and AIs, if the plugin has any
+      - name: Pack the SQL files
+        run: zip -qr plugin.zip INSTRUCTIONS.md migrations queries commands || true
+
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             manifest.json
             dist/index.js
+            plugin.zip
           generate_release_notes: true

@@ -22,6 +22,8 @@ mod merge;
 pub mod migration;
 pub mod oauth;
 pub mod plugin;
+pub mod plugin_parts;
+pub mod plugin_permissions;
 mod query;
 pub mod replace_database;
 mod status;
@@ -48,6 +50,7 @@ pub use import_file::{HowToRead, Imported, IntoAccount};
 pub use keychain::KeychainService;
 pub use migration::{MigrationResult, MigrationService};
 pub use plugin::{PluginInfo, PluginManifest, PluginResult, PluginService, UpdateInfo};
+pub use plugin_parts::PluginParts;
 pub use query::QueryService;
 pub use status::{
     AccountSummary, DateRange, IntegrationStatus, StaleBalance, StatusService, StatusSummary,

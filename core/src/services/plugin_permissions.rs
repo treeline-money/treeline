@@ -61,6 +61,37 @@ pub fn validate_query_permissions(sql: &str, ctx: &PluginContext) -> Result<(), 
     Ok(())
 }
 
+/// Whether it only reads and changes data, or also creates tables and the like. Nothing else,
+/// such as `COPY` to a file, `ATTACH` or `INSTALL`: that reaches outside of the database.
+pub fn stays_in_database(sql: &str, can_create: bool) -> Result<bool, String> {
+    let statements =
+        Parser::parse_sql(&DuckDbDialect {}, sql).map_err(|e| format!("SQL parse error: {}", e))?;
+    Ok(statements.iter().all(|statement| {
+        let data = matches!(
+            statement,
+            Statement::Query(_)
+                | Statement::Insert(_)
+                | Statement::Update(_)
+                | Statement::Delete(_)
+        );
+        let creates = matches!(
+            statement,
+            Statement::CreateTable(_)
+                | Statement::CreateView(_)
+                | Statement::CreateIndex(_)
+                | Statement::CreateMacro { .. }
+                | Statement::CreateSequence { .. }
+                | Statement::CreateType { .. }
+                | Statement::CreateSchema { .. }
+                | Statement::AlterTable(_)
+                | Statement::AlterView { .. }
+                | Statement::Comment { .. }
+                | Statement::Drop { .. }
+        );
+        data || can_create && creates
+    }))
+}
+
 /// Extract all table references from a SQL statement.
 /// Returns a list of (table_name, is_write) pairs.
 fn extract_table_references(stmt: &Statement) -> Vec<TableRef> {

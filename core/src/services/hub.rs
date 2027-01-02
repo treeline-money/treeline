@@ -472,10 +472,19 @@ fn plugins_to_keep<R: Read + std::io::Seek>(
         if !plugin_dir.is_dir() {
             continue;
         }
-        let here = fs::read(plugin_dir.join("manifest.json")).ok();
-        let versions = [here.as_ref(), files.get("manifest.json")].map(|m| version(m?));
+        let manifest_here = fs::read(plugin_dir.join("manifest.json")).ok();
+        let versions = [manifest_here.as_ref(), files.get("manifest.json")].map(|m| version(m?));
         if let [Some(here), Some(incoming)] = versions {
-            if version_compare(&here, &incoming) > 0 {
+            // An earlier version of Treeline doesn't have all files of the same version.
+            let complete = |manifest: Option<&Vec<u8>>| {
+                let manifest =
+                    manifest.and_then(|m| serde_json::from_slice::<PluginManifest>(m).ok());
+                manifest.is_some_and(|m| m.complete)
+            };
+            let more_here =
+                complete(manifest_here.as_ref()) && !complete(files.get("manifest.json"));
+            let order = version_compare(&here, &incoming);
+            if order > 0 || order == 0 && more_here {
                 keep.insert(id.clone());
                 continue;
             }
