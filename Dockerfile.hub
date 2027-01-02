@@ -13,9 +13,23 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
-COPY . .
 
-RUN cargo build --release --bin tl
+# The dependencies first, so that they're only compiled again when they change. DuckDB alone
+# takes most of the time.
+COPY Cargo.toml Cargo.lock ./
+COPY core/Cargo.toml core/
+COPY cli/Cargo.toml cli/
+RUN mkdir -p core/src cli/src \
+    && touch core/src/lib.rs cli/src/lib.rs \
+    && echo "fn main() {}" > cli/src/main.rs \
+    && cargo build --release --bin tl
+
+COPY . .
+# After the dependencies, or they'd be compiled again for each version.
+ARG VERSION=""
+RUN if [ -n "$VERSION" ]; then sed -i "s/^version = .*/version = \"$VERSION\"/" Cargo.toml; fi
+# Otherwise Cargo takes the empty files from above for the real ones.
+RUN find core cli -name "*.rs" -exec touch {} + && cargo build --release --bin tl
 
 # Runtime stage
 FROM debian:bookworm-slim
