@@ -729,6 +729,16 @@ impl DuckDbRepository {
         Ok(())
     }
 
+    /// The same when Treeline starts, with the currency from Settings.
+    pub fn ensure_schema_with(&self, currency: &str) -> Result<()> {
+        self.set_up_new()?;
+        self.with_connection_write(|conn| {
+            let migration_service = MigrationService::new(conn);
+            migration_service.run_pending()?;
+            migration_service.use_currency_from_settings(currency)
+        })
+    }
+
     /// Set up a new database next to where it goes, and put it there when it's complete.
     /// Some migrations can't be repeated if only a part of them was done.
     /// Returns false if it isn't new.

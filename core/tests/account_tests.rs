@@ -5,7 +5,7 @@ use std::sync::Arc;
 use chrono::NaiveDate;
 use tempfile::TempDir;
 use treeline_core::services::{AccountFields, AccountService, BalanceService};
-use treeline_core::DuckDbRepository;
+use treeline_core::{DuckDbRepository, TreelineContext};
 
 fn fields(name: &str, classification: &str) -> AccountFields {
     AccountFields {
@@ -197,5 +197,83 @@ fn the_bank_says_what_currency_its_accounts_have() {
                 ("Mine", "BRL")
             );
         }
+    }
+}
+
+/// A computer with this currency in Settings, and accounts from before they had their own
+fn from_before(currency: &str) -> (TempDir, impl Fn(&str) -> String) {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("treeline.duckdb");
+    let repo = DuckDbRepository::new(&path, None).unwrap();
+    repo.ensure_schema().unwrap();
+    for (id, bank, its_currency) in [
+        ("giro", "NULL", "NULL"),
+        ("cash", "NULL", "NULL"),
+        ("bank", "'ACT-1'", "'USD'"),
+    ] {
+        repo.execute_sql(&format!(
+            "INSERT INTO sys_accounts (account_id, name, currency, is_manual, sf_id, sf_currency)
+             VALUES ('{id}', '{id}', 'USD', {bank} IS NULL, {bank}, {its_currency})"
+        ))
+        .unwrap();
+    }
+    repo.execute_sql(
+        "INSERT INTO sys_transactions (transaction_id, account_id, amount, transaction_date, posted_date)
+         VALUES ('rent', 'giro', -800, '2025-10-01', '2025-10-01')",
+    )
+    .unwrap();
+    set_currency(&dir, currency);
+    let currency_of = move |id: &str| repo.get_account_by_id(id).unwrap().unwrap().currency;
+    (dir, currency_of)
+}
+
+fn set_currency(dir: &TempDir, currency: &str) {
+    let settings = format!(r#"{{"app": {{"currency": "{currency}"}}}}"#);
+    std::fs::write(dir.path().join("settings.json"), settings).unwrap();
+}
+
+fn start(dir: &TempDir) -> TreelineContext {
+    TreelineContext::new(dir.path(), None).unwrap()
+}
+
+/// They all said USD, but were shown in the currency from Settings.
+#[test]
+fn accounts_from_before_get_the_currency_they_were_shown_in() {
+    let (dir, currency_of) = from_before("EUR");
+    let treeline = start(&dir);
+    assert_eq!(currency_of("giro"), "EUR");
+    assert_eq!(currency_of("cash"), "EUR");
+    assert_eq!(currency_of("bank"), "USD");
+
+    // From then on, it's up to people.
+    let service = AccountService::new(treeline.repository.clone());
+    for id in ["giro", "cash"] {
+        service.edit(id, in_currency(id, "USD")).unwrap();
+    }
+    start(&dir);
+    assert_eq!(currency_of("giro"), "USD");
+    assert_eq!(currency_of("cash"), "USD");
+}
+
+#[test]
+fn accounts_somebody_has_been_through_stay_as_they_are() {
+    let (dir, currency_of) = from_before("EUR");
+    let repo = DuckDbRepository::new(&dir.path().join("treeline.duckdb"), None).unwrap();
+    repo.execute_sql("UPDATE sys_accounts SET currency = 'EUR' WHERE account_id = 'giro'")
+        .unwrap();
+    start(&dir);
+    assert_eq!(currency_of("giro"), "EUR");
+    assert_eq!(currency_of("cash"), "USD");
+}
+
+#[test]
+fn another_currency_in_settings_later_changes_no_accounts() {
+    for before in ["USD", "", "euro"] {
+        let (dir, currency_of) = from_before(before);
+        start(&dir);
+        assert_eq!(currency_of("giro"), "USD");
+        set_currency(&dir, "EUR");
+        start(&dir);
+        assert_eq!(currency_of("giro"), "USD");
     }
 }

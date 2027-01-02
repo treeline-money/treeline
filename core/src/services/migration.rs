@@ -8,6 +8,9 @@ use duckdb::Connection;
 
 use crate::migrations::MIGRATIONS;
 
+/// Not a migration in SQL, because what it does depends on Settings
+const CURRENCY_FROM_SETTINGS: &str = "currency_from_settings";
+
 /// Result of running migrations
 #[derive(Debug)]
 pub struct MigrationResult {
@@ -88,6 +91,37 @@ impl<'a> MigrationService<'a> {
             applied: newly_applied,
             already_applied,
         })
+    }
+
+    /// Until 26.12.2605, an account somebody added had US dollars, whatever Settings said.
+    /// Nobody saw that, because every amount was shown in the currency from Settings. Now
+    /// that an account's own one counts, those accounts need the one they were shown in.
+    ///
+    /// Only once: after that, people decide. And not if one of them has another currency
+    /// already, because then somebody has looked at them.
+    pub fn use_currency_from_settings(&self, currency: &str) -> Result<()> {
+        if self
+            .get_applied()?
+            .iter()
+            .any(|name| name == CURRENCY_FROM_SETTINGS)
+        {
+            return Ok(());
+        }
+        // Rolled back when it's dropped before the commit
+        let changes = self.conn.unchecked_transaction()?;
+        changes.execute(
+            "UPDATE sys_accounts SET currency = upper($1)
+             WHERE coalesce(sf_id, lf_id, sf_currency, lf_currency) IS NULL
+               AND regexp_full_match(upper($1), '[A-Z]{3}')
+               AND NOT EXISTS (
+                   SELECT 1 FROM sys_accounts
+                   WHERE coalesce(sf_id, lf_id, sf_currency, lf_currency) IS NULL
+                     AND currency <> 'USD')",
+            [currency],
+        )?;
+        self.record_migration(CURRENCY_FROM_SETTINGS)?;
+        changes.commit()?;
+        Ok(())
     }
 
     /// Drop every index and create it again, also those of plugins. Not unique ones:
