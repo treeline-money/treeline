@@ -1,6 +1,7 @@
 //! Two devices that start with the same data and change it separately.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{NaiveDate, Utc};
 use rust_decimal::Decimal;
@@ -1571,6 +1572,19 @@ fn check(seed: u64) -> bool {
 fn whatever_two_devices_do_nothing_is_lost_or_there_twice() {
     let from = std::env::var("MERGE_SEED").map_or(0, |s| s.parse().unwrap());
     let count = std::env::var("MERGE_SEEDS").map_or(20, |s| s.parse().unwrap());
-    let asked = (from..from + count).filter(|seed| check(*seed)).count();
+    // Each core takes the next one.
+    let next = AtomicU64::new(from);
+    let asked: usize = std::thread::scope(|threads| {
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let work = (0..cores).map(|_| {
+            threads.spawn(|| {
+                let seeds = std::iter::repeat_with(|| next.fetch_add(1, Ordering::Relaxed));
+                let seeds = seeds.take_while(|seed| *seed < from + count);
+                seeds.filter(|seed| check(*seed)).count()
+            })
+        });
+        let work: Vec<_> = work.collect();
+        work.into_iter().map(|w| w.join().unwrap()).sum()
+    });
     println!("{asked} of {count} needed a decision");
 }
