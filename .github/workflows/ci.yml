@@ -99,15 +99,23 @@ jobs:
       - name: Get cache key
         id: cache-key
         shell: bash
-        run: echo "week=$(date -u +%Y-%W)" >> $GITHUB_OUTPUT
+        run: echo "month=$(date -u +%Y-%m)" >> $GITHUB_OUTPUT
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: "ci-core-${{ steps.cache-key.outputs.week }}"
+          prefix-key: "ci-core-${{ steps.cache-key.outputs.month }}"
           shared-key: "test-core-cli"
           # PRs reuse main's cache; saving their own would evict it (10 GB limit).
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # Drive D is much faster, and the tests write a lot of databases.
+      - name: Use the fast drive for temporary files (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          echo "TMP=$RUNNER_TEMP" >> $GITHUB_ENV
+          echo "TEMP=$RUNNER_TEMP" >> $GITHUB_ENV
 
       - name: Encryption diagnostic
         run: cargo test --test aaa_encryption_diagnostic -- --nocapture

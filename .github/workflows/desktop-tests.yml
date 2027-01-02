@@ -90,14 +90,25 @@ jobs:
       - name: Get cache key
         id: cache-key
         shell: bash
-        run: echo "week=$(date -u +%Y-%W)" >> $GITHUB_OUTPUT
+        run: echo "month=$(date -u +%Y-%m)" >> $GITHUB_OUTPUT
+
+      # For `tl`, which is its own workspace: what the core tests in ci.yml have compiled.
+      # Before the other cache, because that one changes a setting that's part of the key.
+      - name: Cache Rust dependencies of the CLI
+        uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: "ci-core-${{ steps.cache-key.outputs.month }}"
+          shared-key: "test-core-cli"
+          save-if: false
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "desktop/src-tauri -> target"
-          prefix-key: "ci-desktop-${{ steps.cache-key.outputs.week }}"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          prefix-key: "ci-desktop-${{ steps.cache-key.outputs.month }}"
+          # Not from the live tests: they skip the unit tests, and everything those need would
+          # be missing for as long as the cache lasts.
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.live }}
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -136,7 +147,12 @@ jobs:
       - name: Run tests
         if: ${{ !inputs.live }}
         working-directory: desktop/src-tauri
-        run: cargo test
+        env:
+          # Tauri sets this for the app. If it's different here, DuckDB is compiled twice.
+          MACOSX_DEPLOYMENT_TARGET: "10.13"
+        # With the same feature as the app below, or DuckDB is compiled twice on a Mac and on
+        # Windows: the feature changes a library its build needs.
+        run: cargo test --features e2e-testing
 
       - name: Build CLI (used by e2e seed)
         run: cargo build --bin tl
@@ -149,6 +165,14 @@ jobs:
         working-directory: desktop/e2e
         run: uv sync
 
+      # Drive D is much faster, and the tests write a lot of databases.
+      - name: Use the fast drive for temporary files (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          echo "TMP=$RUNNER_TEMP" >> $GITHUB_ENV
+          echo "TEMP=$RUNNER_TEMP" >> $GITHUB_ENV
+
       - name: Run e2e tests
         working-directory: desktop/e2e
         shell: bash
@@ -158,10 +182,12 @@ jobs:
           PYTHONUTF8: "1"
           TESTS: ${{ inputs.live && 'live' || 'not live' }}
         run: |
+          # Several apps side by side, each with its own data and port
+          pytest="uv run pytest -v -n 3 --dist loadfile --durations 15"
           if [ "$RUNNER_OS" = "Linux" ]; then
-            xvfb-run --auto-servernum --server-args="-screen 0 1280x720x24" uv run pytest -v -m "$TESTS"
+            xvfb-run --auto-servernum --server-args="-screen 0 1280x720x24" $pytest -m "$TESTS"
           else
-            uv run pytest -v -m "$TESTS"
+            $pytest -m "$TESTS"
           fi
 
       - name: Upload screenshots on failure
